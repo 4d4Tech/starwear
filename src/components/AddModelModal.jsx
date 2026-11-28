@@ -63,7 +63,8 @@ export default function AddModelModal({
   isOpen = false,
   onClose,
   onAddModel,
-  onSetRootModel
+  onSetRootModel,
+  onOpenSam2Modal
 }) {
   const [activeSource, setActiveSource] = useState('upload'); // 'upload' | 'url' | 'samples'
   const [selectedFile, setSelectedFile] = useState(null);
@@ -275,6 +276,18 @@ export default function AddModelModal({
             <span className="material-symbols-outlined text-sm">category</span>
             <span>Sample 3D Library ({SAMPLE_3D_MODELS.length})</span>
           </button>
+
+          {onOpenSam2Modal && (
+            <button
+              type="button"
+              onClick={onOpenSam2Modal}
+              className="px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer bg-gradient-to-r from-rose-600 to-purple-600 hover:from-rose-500 hover:to-purple-500 text-white shadow-sm border border-rose-400/40"
+              title="Convert 2D image to 3D model using Meta SAM 2.1"
+            >
+              <span className="material-symbols-outlined text-sm">auto_awesome</span>
+              <span>2D to 3D (Meta SAM 2.1)</span>
+            </button>
+          )}
         </div>
 
         {/* Modal Form Body */}

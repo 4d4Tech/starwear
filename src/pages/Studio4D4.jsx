@@ -18,6 +18,7 @@ import { storage } from '../firebase';
 import { isYouTubeUrl, isYouTubeShortUrl, extractYouTubeId, computeGeometrySurfaceFrame } from '../utils/aframe-components';
 import MeshTemplateBrowser from '../components/MeshTemplateBrowser';
 import ThreeDAIStudioModal from '../components/ThreeDAIStudioModal';
+import Sam2ImageTo3DModal from '../components/Sam2ImageTo3DModal';
 import InstagramIngestionModal from '../components/InstagramIngestionModal';
 import AddGeometryModal from '../components/AddGeometryModal';
 import PasteSvgModal from '../components/PasteSvgModal';
@@ -1878,6 +1879,7 @@ export default function Studio4D4() {
   const [videoModalOpen, setVideoModalOpen] = useState(false);
   const [instagramModalOpen, setInstagramModalOpen] = useState(false);
   const [geometryModalOpen, setGeometryModalOpen] = useState(false);
+  const [sam2ModalOpen, setSam2ModalOpen] = useState(false);
   const [pasteSvgModalOpen, setPasteSvgModalOpen] = useState(false);
   const [pastedSvgInitialCode, setPastedSvgInitialCode] = useState('');
   const [exportFileName, setExportFileName] = useState('Studio_Export');
@@ -4981,15 +4983,15 @@ export default function Studio4D4() {
 
             <button
               type="button"
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => setSam2ModalOpen(true)}
               className="p-2.5 border border-rose-500/40 hover:border-rose-400 bg-gradient-to-b from-rose-950/40 to-purple-950/30 hover:from-rose-900/50 hover:to-purple-900/40 rounded-xl text-center transition-all cursor-pointer group flex flex-col items-center justify-center gap-1 shadow-sm"
-              title="Tripo3D: Convert 2D image to 3D model with P-Series AI & clean quad topology"
+              title="Convert 2D image to 3D model with Meta SAM 2.1 (sam2.1_hiera_small)"
             >
               <span className="material-symbols-outlined text-2xl text-rose-400 group-hover:scale-110 transition-transform">
                 auto_awesome
               </span>
               <span className="text-[11px] font-bold text-rose-200">2D to 3D</span>
-              <span className="text-[8px] text-rose-400/90 font-mono">Tripo3D P-Series</span>
+              <span className="text-[8px] text-rose-400/90 font-mono">Meta SAM 2.1</span>
             </button>
 
             <button
@@ -6217,6 +6219,23 @@ export default function Studio4D4() {
           onClose={() => setThreeDAIModalData(null)}
           data={threeDAIModalData}
           appInstance={appRef.current}
+        />
+      )}
+
+      {/* Meta SAM 2.1 (sam2.1_hiera_small) 2D to 3D Conversion Studio */}
+      {sam2ModalOpen && (
+        <Sam2ImageTo3DModal
+          isOpen={sam2ModalOpen}
+          onClose={() => setSam2ModalOpen(false)}
+          onAddToScene={async (payload) => {
+            if (appRef.current && payload?.url) {
+              await appRef.current.import3DModelFromUrl(payload.url, payload.fileName, payload);
+              if (typeof appRef.current.updateDiagnostics === 'function') {
+                appRef.current.updateDiagnostics(`Added SAM 2.1 converted model "${payload.name}" to scene!`);
+              }
+            }
+            setSam2ModalOpen(false);
+          }}
         />
       )}
 

@@ -54,6 +54,7 @@ import ArSceneApiModal from '../components/ArSceneApiModal';
 import ARLightDiagnosticsDrawer from '../components/ARLightDiagnosticsDrawer';
 import FaceSketchExtrudeStudio from '../components/FaceSketchExtrudeStudio';
 import NormalMapConverterModal from '../components/NormalMapConverterModal';
+import Sam2ImageTo3DModal from '../components/Sam2ImageTo3DModal';
 import { generateNormalMap, convertImageFileToNormalMap } from '../utils/normalMapGenerator';
 import SaveAsInventoryModal, { MarkerLibrarySelector } from '../components/SaveAsInventoryModal';
 import ProductViewer from '../components/ProductViewer';
@@ -1946,6 +1947,7 @@ const ARTest = () => {
   const [customModels, setCustomModels] = useState([]);
   const [isAddModelModalOpen, setIsAddModelModalOpen] = useState(false);
   const [isArApiModalOpen, setIsArApiModalOpen] = useState(false);
+  const [isSam2ModalOpen, setIsSam2ModalOpen] = useState(false);
 
   const handleAddCustomModel = (payload) => {
     triggerUndoSnapshot();
@@ -12737,6 +12739,15 @@ const ARTest = () => {
                     </button>
                     <button
                       type="button"
+                      onClick={() => setIsSam2ModalOpen(true)}
+                      className="px-2 py-1 bg-gradient-to-r from-rose-600 to-purple-600 hover:from-rose-500 hover:to-purple-500 text-white rounded text-[10px] font-semibold flex items-center gap-1 cursor-pointer shadow-xs border border-rose-400/60 transition-all"
+                      title="Upload 2D image and convert to 3D with Meta SAM 2.1 (sam2.1_hiera_small)"
+                    >
+                      <span className="material-symbols-outlined text-xs">auto_awesome</span>
+                      <span>+ 2D to 3D</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setGeometryModalOpen(true)}
                       className="px-2 py-1 bg-sky-600 hover:bg-sky-500 text-white rounded text-[10px] font-semibold flex items-center gap-1 cursor-pointer shadow-xs border border-sky-400 transition-colors"
                       title="Add 3D Primitives (Cube, Sphere, Cylinder, Torus, etc.)"
@@ -14003,14 +14014,25 @@ const ARTest = () => {
                     <span className="material-symbols-outlined text-sm text-purple-400">view_in_ar</span>
                     External 3D Models ({customModels.length})
                   </h3>
-                  <button
-                    type="button"
-                    onClick={() => setIsAddModelModalOpen(true)}
-                    className="text-[10px] bg-purple-600/30 hover:bg-purple-600/50 text-purple-200 border border-purple-500/40 rounded px-2 py-0.5 font-semibold flex items-center gap-1 cursor-pointer transition-colors"
-                  >
-                    <span className="material-symbols-outlined text-xs">add</span>
-                    Add Model
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setIsSam2ModalOpen(true)}
+                      className="text-[10px] bg-gradient-to-r from-rose-600/40 to-purple-600/40 hover:from-rose-600/60 hover:to-purple-600/60 text-rose-200 border border-rose-500/40 rounded px-2 py-0.5 font-semibold flex items-center gap-1 cursor-pointer transition-colors"
+                      title="Convert 2D Image to 3D with Meta SAM 2.1"
+                    >
+                      <span className="material-symbols-outlined text-xs">auto_awesome</span>
+                      2D to 3D
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsAddModelModalOpen(true)}
+                      className="text-[10px] bg-purple-600/30 hover:bg-purple-600/50 text-purple-200 border border-purple-500/40 rounded px-2 py-0.5 font-semibold flex items-center gap-1 cursor-pointer transition-colors"
+                    >
+                      <span className="material-symbols-outlined text-xs">add</span>
+                      Add Model
+                    </button>
+                  </div>
                 </div>
 
                 {customModels.length === 0 ? (
@@ -14018,14 +14040,25 @@ const ARTest = () => {
                     <p className="text-[11px] text-neutral-400">
                       No external 3D models added to the scene yet.
                     </p>
-                    <button
-                      type="button"
-                      onClick={() => setIsAddModelModalOpen(true)}
-                      className="text-xs text-purple-400 hover:text-purple-300 font-bold underline cursor-pointer inline-flex items-center gap-1"
-                    >
-                      <span className="material-symbols-outlined text-xs">upload_file</span>
-                      Upload .GLB or Choose from 3D Library
-                    </button>
+                    <div className="flex items-center justify-center gap-3 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setIsAddModelModalOpen(true)}
+                        className="text-xs text-purple-400 hover:text-purple-300 font-bold underline cursor-pointer inline-flex items-center gap-1"
+                      >
+                        <span className="material-symbols-outlined text-xs">upload_file</span>
+                        Upload .GLB
+                      </button>
+                      <span className="text-neutral-600 text-xs">•</span>
+                      <button
+                        type="button"
+                        onClick={() => setIsSam2ModalOpen(true)}
+                        className="text-xs text-rose-400 hover:text-rose-300 font-bold underline cursor-pointer inline-flex items-center gap-1"
+                      >
+                        <span className="material-symbols-outlined text-xs">auto_awesome</span>
+                        Convert 2D Image (SAM 2.1)
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   <div className="space-y-1.5">
@@ -24969,6 +25002,22 @@ const ARTest = () => {
           onClose={() => setIsAddModelModalOpen(false)}
           onAddModel={handleAddCustomModel}
           onSetRootModel={handleSetRootModelFromModal}
+          onOpenSam2Modal={() => {
+            setIsAddModelModalOpen(false);
+            setIsSam2ModalOpen(true);
+          }}
+        />
+      )}
+
+      {/* Meta SAM 2.1 (sam2.1_hiera_small) 2D Image to 3D Model Modal */}
+      {isSam2ModalOpen && (
+        <Sam2ImageTo3DModal
+          isOpen={isSam2ModalOpen}
+          onClose={() => setIsSam2ModalOpen(false)}
+          onAddToScene={(payload) => {
+            handleAddCustomModel(payload);
+            setIsSam2ModalOpen(false);
+          }}
         />
       )}
 
