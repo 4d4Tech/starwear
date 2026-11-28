@@ -8,7 +8,7 @@
 import * as THREE from 'three';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { generateVolumetric3DMesh } from './threeDAIStudioService';
-import { segmentWithMetaSam2 } from './sam2Service';
+import { segmentWithMetaSam2, resolveSam2Model, DEFAULT_SAM2_MODEL } from './sam2Service';
 
 /**
  * Converts a 2D image into a full 3D volumetric model powered by Meta SAM 2.1
@@ -16,6 +16,7 @@ import { segmentWithMetaSam2 } from './sam2Service';
  * @param {string|File|Blob} imageSource
  * @param {Object} [options]
  * @param {Array} [options.points] - SAM 2.1 prompt points
+ * @param {string} [options.model] - SAM 2.1 checkpoint ('sam2.1_hiera_base_plus' | 'sam2.1_hiera_small')
  * @param {number} [options.depthInflation=1.0] - Z-axis inflation scale
  * @param {number} [options.featureRelief=0.6] - Surface crease & normal relief intensity
  * @param {string} [options.polyQuality='standard'] - 'low' | 'standard' | 'high'
@@ -28,6 +29,7 @@ export async function convert2DImageTo3DWithSam2(imageSource, options = {}) {
   const {
     points = [],
     tolerance = 38,
+    model = DEFAULT_SAM2_MODEL,
     depthInflation = 1.0,
     featureRelief = 0.6,
     polyQuality = 'standard',
@@ -36,11 +38,14 @@ export async function convert2DImageTo3DWithSam2(imageSource, options = {}) {
     onProgress = () => {}
   } = options;
 
+  const modelDef = resolveSam2Model(model);
+
   // Step 1: Segment foreground with Meta SAM 2.1
-  onProgress({ step: 'segmenting', message: 'Segmenting foreground with Meta SAM 2.1 (sam2.1_hiera_small)...' });
+  onProgress({ step: 'segmenting', message: `Segmenting foreground with ${modelDef.name}...` });
   const segResult = await segmentWithMetaSam2(imageSource, {
     points,
-    tolerance
+    tolerance,
+    model: modelDef.id
   });
 
   // Step 2: Volumetric 3D Poisson Inflation & PBR Map Synthesis
@@ -76,6 +81,8 @@ export async function convert2DImageTo3DWithSam2(imageSource, options = {}) {
     glbFile,
     glbUrl,
     segResult,
+    model: modelDef.id,
+    modelDef,
     stats: {
       triangles: volumetricData.triangleCount,
       vertices: volumetricData.vertexCount
@@ -124,7 +131,8 @@ export function createCustomModelPayload({
   glbUrl,
   name,
   scale = 0.5,
-  position = { x: 0, y: 0, z: 0 }
+  position = { x: 0, y: 0, z: 0 },
+  conversionModel = DEFAULT_SAM2_MODEL
 }) {
   const cleanName = (name || 'Converted_3D_Model').replace(/\.(glb|gltf)$/i, '');
   return {
@@ -148,6 +156,6 @@ export function createCustomModelPayload({
     autoRotate: false,
     rotationSpeed: 25,
     isConvertedFrom2D: true,
-    conversionModel: 'Meta SAM 2.1 (sam2.1_hiera_small)'
+    conversionModel: conversionModel || 'sam2.1_hiera_base_plus'
   };
 }

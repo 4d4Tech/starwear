@@ -3,7 +3,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { convert2DImageTo3DWithSam2, createCustomModelPayload } from '../services/imageTo3DService';
-import { segmentWithMetaSam2, META_SAM2_MODEL } from '../services/sam2Service';
+import { segmentWithMetaSam2, SAM2_MODELS, resolveSam2Model, DEFAULT_SAM2_MODEL } from '../services/sam2Service';
 
 const DEMO_2D_SAMPLES = [
   {
@@ -40,6 +40,7 @@ export default function Sam2ImageTo3DModal({
   const [selectedImageFile, setSelectedImageFile] = useState(null);
   const [selectedImageUrl, setSelectedImageUrl] = useState('');
   const [modelName, setModelName] = useState('New_3D_Asset');
+  const [selectedModel, setSelectedModel] = useState(DEFAULT_SAM2_MODEL);
   
   // SAM 2.1 Segmentation State
   const [promptPoints, setPromptPoints] = useState([]); // [{ x, y, label: 1|0 }]
@@ -89,7 +90,8 @@ export default function Sam2ImageTo3DModal({
         const source = selectedImageFile || selectedImageUrl;
         const res = await segmentWithMetaSam2(source, {
           points: promptPoints,
-          tolerance
+          tolerance,
+          model: selectedModel
         });
         if (isMounted) {
           setSegResult(res);
@@ -109,7 +111,7 @@ export default function Sam2ImageTo3DModal({
       isMounted = false;
       clearTimeout(timer);
     };
-  }, [isOpen, selectedImageUrl, selectedImageFile, promptPoints, tolerance]);
+  }, [isOpen, selectedImageUrl, selectedImageFile, promptPoints, tolerance, selectedModel]);
 
   // Three.js Interactive 3D Preview Viewport
   useEffect(() => {
@@ -191,6 +193,8 @@ export default function Sam2ImageTo3DModal({
 
   if (!isOpen) return null;
 
+  const currentModelDef = resolveSam2Model(selectedModel);
+
   const handleFileUpload = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -227,13 +231,15 @@ export default function Sam2ImageTo3DModal({
   const handleGenerate3D = async () => {
     setIsGenerating3D(true);
     setErrorMessage('');
-    setProgressMsg('Conditioning SAM 2.1 foreground & Poisson solver...');
+    const modelDef = resolveSam2Model(selectedModel);
+    setProgressMsg(`Conditioning SAM 2.1 (${modelDef.shortName}) foreground & Poisson solver...`);
 
     try {
       const source = selectedImageFile || selectedImageUrl;
       const result = await convert2DImageTo3DWithSam2(source, {
         points: promptPoints,
         tolerance,
+        model: selectedModel,
         depthInflation,
         featureRelief,
         polyQuality,
@@ -262,7 +268,8 @@ export default function Sam2ImageTo3DModal({
       glbUrl: generatedResult.glbUrl,
       name: modelName,
       scale: 0.6,
-      position: { x: 0, y: 0.1, z: 0 }
+      position: { x: 0, y: 0.1, z: 0 },
+      conversionModel: selectedModel
     });
 
     if (typeof onAddToScene === 'function') {
@@ -298,7 +305,7 @@ export default function Sam2ImageTo3DModal({
                 </h3>
                 <span className="text-[10px] bg-rose-500/20 text-rose-300 border border-rose-500/30 font-mono px-2 py-0.5 rounded-full font-bold flex items-center gap-1">
                   <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse" />
-                  Meta SAM 2.1 (sam2.1_hiera_small)
+                  {currentModelDef.name} ({currentModelDef.shortName})
                 </span>
               </div>
               <p className="text-xs text-slate-400">
@@ -527,6 +534,52 @@ export default function Sam2ImageTo3DModal({
               <div className="lg:col-span-5 flex flex-col justify-between space-y-4 p-4 rounded-xl bg-slate-950/70 border border-slate-800">
                 <div className="space-y-4">
                   
+                  {/* SAM 2.1 Model Backbone Selector */}
+                  <div className="space-y-1.5 p-2.5 rounded-xl bg-slate-900/90 border border-slate-800">
+                    <div className="flex items-center justify-between">
+                      <label className="text-[11px] font-bold text-slate-200 flex items-center gap-1.5">
+                        <span className="material-symbols-outlined text-sm text-rose-400">psychology</span>
+                        <span>SAM 2.1 Vision Backbone</span>
+                      </label>
+                      <span className="text-[10px] text-rose-300 font-mono font-medium">
+                        {currentModelDef.shortName}
+                      </span>
+                    </div>
+                    
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      {SAM2_MODELS.filter((m) => m.id !== 'sam2.1_hiera_large').map((m) => {
+                        const isSelected = selectedModel === m.id;
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => setSelectedModel(m.id)}
+                            className={`p-2 rounded-lg border text-left flex flex-col justify-between transition-all cursor-pointer ${
+                              isSelected
+                                ? 'bg-rose-950/70 border-rose-500 text-white shadow-md shadow-rose-950/50 ring-1 ring-rose-500/60'
+                                : 'bg-slate-950/80 border-slate-800 text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between w-full mb-1">
+                              <span className="text-[11px] font-bold tracking-tight text-white">{m.name.replace('Meta SAM 2.1 ', '')}</span>
+                              {m.recommended && (
+                                <span className="text-[9px] bg-rose-500/30 text-rose-300 px-1 py-0.2 rounded font-mono font-bold">
+                                  BEST
+                                </span>
+                              )}
+                            </div>
+                            <span className="text-[10px] text-slate-400 font-sans leading-tight">
+                              {m.badge}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="text-[10px] text-slate-500 pt-0.5">
+                      {currentModelDef.desc}
+                    </p>
+                  </div>
+
                   {/* File Upload Trigger */}
                   <div>
                     <label className="flex items-center justify-center gap-2 w-full py-2.5 px-3 bg-gradient-to-r from-rose-600 to-purple-600 hover:opacity-90 text-white rounded-xl text-xs font-bold cursor-pointer shadow-md transition-all">

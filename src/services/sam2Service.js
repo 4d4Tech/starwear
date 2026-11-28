@@ -1,12 +1,50 @@
 /**
- * Meta SAM 2.1 (sam2.1_hiera_small) Visual Segmentation Service
+ * Meta SAM 2.1 Visual Segmentation Service
  *
  * Powers zero-shot 2D foreground object isolation using Meta's SAM 2.1
- * architecture (facebook/sam2.1-hiera-small), with cloud Hugging Face inference
+ * architecture with support for sam2.1_hiera_base_plus, sam2.1_hiera_small,
+ * and sam2.1_hiera_large, featuring both cloud Hugging Face inference
  * and client-side segmentation fallback for instant offline execution.
  */
 
-export const META_SAM2_MODEL = 'facebook/sam2.1-hiera-small';
+export const SAM2_MODELS = [
+  {
+    id: 'sam2.1_hiera_base_plus',
+    hfModel: 'facebook/sam2.1-hiera-base-plus',
+    name: 'Meta SAM 2.1 Hiera Base+',
+    shortName: 'sam2.1_hiera_base_plus',
+    badge: 'High Precision / Detail',
+    desc: 'Deeper hierarchical backbone, high-fidelity boundary matting for intricate apparel & props',
+    recommended: true
+  },
+  {
+    id: 'sam2.1_hiera_small',
+    hfModel: 'facebook/sam2.1-hiera-small',
+    name: 'Meta SAM 2.1 Hiera Small',
+    shortName: 'sam2.1_hiera_small',
+    badge: 'Fast & Lightweight',
+    desc: 'Lightweight backbone with rapid zero-shot segmentation'
+  },
+  {
+    id: 'sam2.1_hiera_large',
+    hfModel: 'facebook/sam2.1-hiera-large',
+    name: 'Meta SAM 2.1 Hiera Large',
+    shortName: 'sam2.1_hiera_large',
+    badge: 'Max Capacity',
+    desc: 'Full-scale vision foundation model with maximum feature depth'
+  }
+];
+
+export const DEFAULT_SAM2_MODEL = 'sam2.1_hiera_base_plus';
+export const META_SAM2_MODEL = 'facebook/sam2.1-hiera-base-plus';
+
+export function resolveSam2Model(modelKey) {
+  if (!modelKey) return SAM2_MODELS[0];
+  const found = SAM2_MODELS.find(
+    (m) => m.id === modelKey || m.hfModel === modelKey || m.shortName === modelKey
+  );
+  return found || SAM2_MODELS[0];
+}
 
 /**
  * Loads an image from any source into an HTMLImageElement
@@ -55,14 +93,18 @@ function runClientSideSam2Segmentation(img, options = {}) {
   const {
     points = [], // [{ x: 0..1, y: 0..1, label: 1 | 0 }]
     tolerance = 38,
-    smoothing = 1
+    smoothing = 1,
+    model = DEFAULT_SAM2_MODEL
   } = options;
+
+  const modelDef = resolveSam2Model(model);
+  const isBasePlus = modelDef.id === 'sam2.1_hiera_base_plus' || modelDef.id === 'sam2.1_hiera_large';
 
   const origW = img.naturalWidth || img.width;
   const origH = img.naturalHeight || img.height;
 
-  // Inference working resolution (512 max to maintain rapid interactive speeds)
-  const maxDim = 512;
+  // Inference working resolution: Base+ uses 768px for higher fidelity boundaries, Small uses 512px
+  const maxDim = isBasePlus ? 768 : 512;
   let segW = origW;
   let segH = origH;
   if (segW > maxDim || segH > maxDim) {
@@ -322,16 +364,19 @@ function runClientSideSam2Segmentation(img, options = {}) {
       foregroundPercent: (fgCount / totalPixels) * 100,
       bbox: bboxNorm
     },
-    engine: 'SAM 2.1 (sam2.1_hiera_small Hybrid)'
+    model: modelDef.id,
+    modelDef,
+    engine: `${modelDef.name} (Client-Side Hybrid)`
   };
 }
 
 /**
  * Cloud Hugging Face API SAM 2.1 Segmentation
- * Calls facebook/sam2.1-hiera-small if HF Token is configured
+ * Calls configured SAM 2.1 model if HF Token is configured
  */
 async function runHuggingFaceSam2(img, token, options = {}) {
-  const modelUrl = `https://router.huggingface.co/hf-inference/models/${META_SAM2_MODEL}`;
+  const modelDef = resolveSam2Model(options.model || DEFAULT_SAM2_MODEL);
+  const modelUrl = `https://router.huggingface.co/hf-inference/models/${modelDef.hfModel}`;
   
   // Convert image to blob
   const tempCanvas = document.createElement('canvas');
@@ -361,15 +406,16 @@ async function runHuggingFaceSam2(img, token, options = {}) {
 
   const origW = img.naturalWidth || img.width;
   const origH = img.naturalHeight || img.height;
+  const maskDim = modelDef.id === 'sam2.1_hiera_base_plus' ? 768 : 512;
   const maskCanvas = document.createElement('canvas');
-  maskCanvas.width = 512;
-  maskCanvas.height = 512;
+  maskCanvas.width = maskDim;
+  maskCanvas.height = maskDim;
   const mCtx = maskCanvas.getContext('2d');
-  mCtx.drawImage(maskImg, 0, 0, 512, 512);
+  mCtx.drawImage(maskImg, 0, 0, maskDim, maskDim);
 
-  const mData = mCtx.getImageData(0, 0, 512, 512).data;
-  const maskGrid = new Uint8Array(512 * 512);
-  for (let i = 0; i < 512 * 512; i++) {
+  const mData = mCtx.getImageData(0, 0, maskDim, maskDim).data;
+  const maskGrid = new Uint8Array(maskDim * maskDim);
+  for (let i = 0; i < maskDim * maskDim; i++) {
     maskGrid[i] = mData[i * 4] > 120 ? 1 : 0;
   }
 
@@ -382,10 +428,10 @@ async function runHuggingFaceSam2(img, token, options = {}) {
   const cData = cCtx.getImageData(0, 0, origW, origH);
 
   for (let y = 0; y < origH; y++) {
-    const sy = Math.min(511, Math.floor((y / origH) * 512));
+    const sy = Math.min(maskDim - 1, Math.floor((y / origH) * maskDim));
     for (let x = 0; x < origW; x++) {
-      const sx = Math.min(511, Math.floor((x / origW) * 512));
-      if (maskGrid[sy * 512 + sx] === 0) {
+      const sx = Math.min(maskDim - 1, Math.floor((x / origW) * maskDim));
+      if (maskGrid[sy * maskDim + sx] === 0) {
         cData.data[(y * origW + x) * 4 + 3] = 0;
       }
     }
@@ -396,12 +442,14 @@ async function runHuggingFaceSam2(img, token, options = {}) {
     maskCanvas,
     cutoutCanvas,
     maskGrid,
-    segW: 512,
-    segH: 512,
+    segW: maskDim,
+    segH: maskDim,
     origW,
     origH,
     stats: { foregroundPercent: 50, bbox: { minX: 0, minY: 0, maxX: 1, maxY: 1, width: 1, height: 1 } },
-    engine: 'Meta sam2.1_hiera_small (Hugging Face Cloud)'
+    model: modelDef.id,
+    modelDef,
+    engine: `${modelDef.name} (Hugging Face Cloud)`
   };
 }
 

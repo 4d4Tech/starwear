@@ -12741,7 +12741,7 @@ const ARTest = () => {
                       type="button"
                       onClick={() => setIsSam2ModalOpen(true)}
                       className="px-2 py-1 bg-gradient-to-r from-rose-600 to-purple-600 hover:from-rose-500 hover:to-purple-500 text-white rounded text-[10px] font-semibold flex items-center gap-1 cursor-pointer shadow-xs border border-rose-400/60 transition-all"
-                      title="Upload 2D image and convert to 3D with Meta SAM 2.1 (sam2.1_hiera_small)"
+                      title="Upload 2D image and convert to 3D with Meta SAM 2.1 (sam2.1_hiera_base_plus)"
                     >
                       <span className="material-symbols-outlined text-xs">auto_awesome</span>
                       <span>+ 2D to 3D</span>
@@ -25009,7 +25009,7 @@ const ARTest = () => {
         />
       )}
 
-      {/* Meta SAM 2.1 (sam2.1_hiera_small) 2D Image to 3D Model Modal */}
+      {/* Meta SAM 2.1 (sam2.1_hiera_base_plus) 2D Image to 3D Model Modal */}
       {isSam2ModalOpen && (
         <Sam2ImageTo3DModal
           isOpen={isSam2ModalOpen}

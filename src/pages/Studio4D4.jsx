@@ -4985,7 +4985,7 @@ export default function Studio4D4() {
               type="button"
               onClick={() => setSam2ModalOpen(true)}
               className="p-2.5 border border-rose-500/40 hover:border-rose-400 bg-gradient-to-b from-rose-950/40 to-purple-950/30 hover:from-rose-900/50 hover:to-purple-900/40 rounded-xl text-center transition-all cursor-pointer group flex flex-col items-center justify-center gap-1 shadow-sm"
-              title="Convert 2D image to 3D model with Meta SAM 2.1 (sam2.1_hiera_small)"
+              title="Convert 2D image to 3D model with Meta SAM 2.1 (sam2.1_hiera_base_plus)"
             >
               <span className="material-symbols-outlined text-2xl text-rose-400 group-hover:scale-110 transition-transform">
                 auto_awesome
@@ -6222,7 +6222,7 @@ export default function Studio4D4() {
         />
       )}
 
-      {/* Meta SAM 2.1 (sam2.1_hiera_small) 2D to 3D Conversion Studio */}
+      {/* Meta SAM 2.1 (sam2.1_hiera_base_plus) 2D to 3D Conversion Studio */}
       {sam2ModalOpen && (
         <Sam2ImageTo3DModal
           isOpen={sam2ModalOpen}
