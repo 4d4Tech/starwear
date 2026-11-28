@@ -68,7 +68,7 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
         });
       }
 
-      const incomingParticles = bData.particleConfig || bData.ar_config?.particleConfig;
+      const incomingParticles = bData.particleConfig || bData.ar_config?.particleConfig || bData.particle_config || bData.ar_config?.particle_config || bData.particlesConfig || bData.particles;
       if (incomingParticles && typeof incomingParticles === 'object') {
         setLiveParticleConfig((prev) => {
           if (JSON.stringify(prev) !== JSON.stringify(incomingParticles)) {
@@ -445,7 +445,9 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
           (Array.isArray(docSource?.custom3DTexts) && docSource.custom3DTexts.length > 0) ||
           (Array.isArray(docSource?.ar_config?.custom3DTexts) && docSource.ar_config.custom3DTexts.length > 0) ||
           docSource?.video_url || docSource?.videoUrl || docSource?.ar_config?.videoUrl ||
-          docSource?.portalConfig?.enabled || docSource?.ar_config?.portalConfig?.enabled
+          docSource?.portalConfig?.enabled || docSource?.ar_config?.portalConfig?.enabled ||
+          docSource?.particleConfig?.enabled || docSource?.ar_config?.particleConfig?.enabled ||
+          batchDocData?.particleConfig?.enabled || batchDocData?.ar_config?.particleConfig?.enabled
         );
 
         if (!data || !data.arExperience || (!data.arExperience.modelUrl && !hasSceneContent)) {
@@ -468,8 +470,11 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
           if (docData.lightingConfig && typeof docData.lightingConfig === 'object') Object.assign(cfg, docData.lightingConfig);
           if (docData.ar_config?.lighting && typeof docData.ar_config.lighting === 'object') Object.assign(cfg, docData.ar_config.lighting);
           if (docData.ar_config?.lightingConfig && typeof docData.ar_config.lightingConfig === 'object') Object.assign(cfg, docData.ar_config.lightingConfig);
-          if (docData.portalConfig && typeof docData.portalConfig === 'object') cfg.portalConfig = docData.portalConfig;
-          if (docData.particleConfig && typeof docData.particleConfig === 'object') cfg.particleConfig = docData.particleConfig;
+          const pConfig = docData.portalConfig || docData.ar_config?.portalConfig || docData.portal_config;
+          if (pConfig && typeof pConfig === 'object') cfg.portalConfig = pConfig;
+
+          const partConfig = docData.particleConfig || docData.ar_config?.particleConfig || docData.particle_config || docData.ar_config?.particle_config || docData.particlesConfig || docData.particles;
+          if (partConfig && typeof partConfig === 'object') cfg.particleConfig = partConfig;
           if (Array.isArray(docData.additionalGeometries)) cfg.additionalGeometries = docData.additionalGeometries;
           if (Array.isArray(docData.custom3DTexts)) cfg.custom3DTexts = docData.custom3DTexts;
           if (Array.isArray(docData.customLights)) cfg.customLights = docData.customLights;
@@ -523,11 +528,17 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
 
         const mergedFsConfig = {
           ...assetCfg,
-          ...batchCfg,
+          ...(assetDocData?.ar_config?.portalConfig ? { portalConfig: assetDocData.ar_config.portalConfig } : {}),
           ...(assetDocData?.portalConfig ? { portalConfig: assetDocData.portalConfig } : {}),
+          ...(assetDocData?.ar_config?.particleConfig ? { particleConfig: assetDocData.ar_config.particleConfig } : {}),
           ...(assetDocData?.particleConfig ? { particleConfig: assetDocData.particleConfig } : {}),
+          ...batchCfg,
+          ...(batchDocData?.ar_config?.portalConfig ? { portalConfig: batchDocData.ar_config.portalConfig } : {}),
           ...(batchDocData?.portalConfig ? { portalConfig: batchDocData.portalConfig } : {}),
+          ...(batchDocData?.ar_config?.particleConfig ? { particleConfig: batchDocData.ar_config.particleConfig } : {}),
           ...(batchDocData?.particleConfig ? { particleConfig: batchDocData.particleConfig } : {}),
+          ...(batchDocData?.ar_config?.particle_config ? { particleConfig: batchDocData.ar_config.particle_config } : {}),
+          ...(batchDocData?.particle_config ? { particleConfig: batchDocData.particle_config } : {}),
           ...(Array.isArray(assetDocData?.additionalGeometries) ? { additionalGeometries: assetDocData.additionalGeometries } : {}),
           ...(Array.isArray(batchDocData?.additionalGeometries) ? { additionalGeometries: batchDocData.additionalGeometries } : {}),
           ...(Array.isArray(assetDocData?.custom3DTexts) ? { custom3DTexts: assetDocData.custom3DTexts } : {}),
@@ -726,25 +737,52 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
           data?.ar_config?.scatterLayers
         );
 
+        const resolvedBatchParticles =
+          batchDocData?.particleConfig ||
+          batchDocData?.ar_config?.particleConfig ||
+          batchDocData?.particle_config ||
+          batchDocData?.ar_config?.particle_config ||
+          batchCfg?.particleConfig ||
+          localPreviewConfig?.particleConfig ||
+          localPreviewConfig?.ar_config?.particleConfig ||
+          data?.particleConfig ||
+          data?.ar_config?.particleConfig ||
+          data?.arExperience?.config?.particleConfig ||
+          assetDocData?.particleConfig ||
+          assetDocData?.ar_config?.particleConfig ||
+          assetCfg?.particleConfig ||
+          null;
+
+        const resolvedBatchPortal =
+          batchDocData?.portalConfig ||
+          batchDocData?.ar_config?.portalConfig ||
+          batchCfg?.portalConfig ||
+          localPreviewConfig?.portalConfig ||
+          localPreviewConfig?.ar_config?.portalConfig ||
+          data?.portalConfig ||
+          data?.ar_config?.portalConfig ||
+          assetDocData?.portalConfig ||
+          assetDocData?.ar_config?.portalConfig ||
+          assetCfg?.portalConfig ||
+          null;
+
         const mergedConfig = {
           ...(data.arExperience?.config || {}),
           ...(data.ar_config || {}),
-          ...(data.portalConfig ? { portalConfig: data.portalConfig } : {}),
-          ...(data.particleConfig ? { particleConfig: data.particleConfig } : {}),
+          ...assetCfg,
+          ...batchCfg,
           ...(assetDocData?.ar_config?.portalConfig ? { portalConfig: assetDocData.ar_config.portalConfig } : {}),
-          ...(assetDocData?.ar_config?.particleConfig ? { particleConfig: assetDocData.ar_config.particleConfig } : {}),
           ...(assetDocData?.portalConfig ? { portalConfig: assetDocData.portalConfig } : {}),
+          ...(assetDocData?.ar_config?.particleConfig ? { particleConfig: assetDocData.ar_config.particleConfig } : {}),
           ...(assetDocData?.particleConfig ? { particleConfig: assetDocData.particleConfig } : {}),
           ...(batchDocData?.ar_config?.portalConfig ? { portalConfig: batchDocData.ar_config.portalConfig } : {}),
-          ...(batchDocData?.ar_config?.particleConfig ? { particleConfig: batchDocData.ar_config.particleConfig } : {}),
           ...(batchDocData?.portalConfig ? { portalConfig: batchDocData.portalConfig } : {}),
+          ...(batchDocData?.ar_config?.particleConfig ? { particleConfig: batchDocData.ar_config.particleConfig } : {}),
           ...(batchDocData?.particleConfig ? { particleConfig: batchDocData.particleConfig } : {}),
           ...(liveConfig || {}),
           ...(localPreviewConfig || {}),
-          ...(localPreviewConfig?.ar_config?.portalConfig ? { portalConfig: localPreviewConfig.ar_config.portalConfig } : {}),
-          ...(localPreviewConfig?.portalConfig ? { portalConfig: localPreviewConfig.portalConfig } : {}),
-          ...(localPreviewConfig?.ar_config?.particleConfig ? { particleConfig: localPreviewConfig.ar_config.particleConfig } : {}),
-          ...(localPreviewConfig?.particleConfig ? { particleConfig: localPreviewConfig.particleConfig } : {}),
+          ...(resolvedBatchPortal ? { portalConfig: resolvedBatchPortal } : {}),
+          ...(resolvedBatchParticles ? { particleConfig: resolvedBatchParticles } : {}),
           additionalGeometries: resolvedGeometries,
           customModels: resolvedCustomModels,
           custom3DTexts: resolved3DTexts,
@@ -755,6 +793,10 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
           videoFlipX: isFlipX,
           trackingConfig: mergedTracking
         };
+
+        if (resolvedBatchParticles && typeof resolvedBatchParticles === 'object') {
+          setLiveParticleConfig(resolvedBatchParticles);
+        }
         const mindUrl = data.trackingConfig?.mindUrl || '';
         const gltfUrl = data.arExperience?.modelUrl || '';
 
@@ -1109,6 +1151,9 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
           }
           if (comp.particlesObj) {
             comp.particlesObj.visible = true;
+          }
+          if (typeof comp.buildParticles === 'function' && (!comp.particlesObj || !comp.particlesObj.geometry)) {
+            comp.buildParticles();
           }
         }
       });
@@ -1936,9 +1981,12 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
     getValidParticleObj(arData?.config?.particleConfig) ||
     getValidParticleObj(arData?.config?.particle_config) ||
     getValidParticleObj(arData?.config?.ar_config?.particleConfig) ||
+    getValidParticleObj(arData?.config?.ar_config?.particle_config) ||
+    getValidParticleObj(arData?.config?.particlesConfig) ||
     getValidParticleObj(arData?.particleConfig) ||
     getValidParticleObj(arData?.particle_config) ||
     getValidParticleObj(arData?.arExperience?.config?.particleConfig) ||
+    getValidParticleObj(arData?.arExperience?.config?.particle_config) ||
     getValidParticleObj(arData?.arExperience?.particleConfig) ||
     getValidParticleObj(arData?.config?.particles) ||
     getValidParticleObj(arData?.particles) ||
@@ -2220,6 +2268,7 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
           {cameraEnabled && particleEnabled && (
             <a-entity
               id="ar-particle-system-anchor"
+              position="0 0 0"
               ar-particle-system={particleAttr}
             ></a-entity>
           )}

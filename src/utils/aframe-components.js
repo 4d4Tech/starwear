@@ -4215,6 +4215,9 @@ if (typeof AFRAME !== 'undefined') {
     }
 
     const texture = new THREE_LIB.CanvasTexture(canvas);
+    if (THREE_LIB.SRGBColorSpace) {
+      texture.colorSpace = THREE_LIB.SRGBColorSpace;
+    }
     texture.needsUpdate = true;
     return texture;
   }
@@ -4268,13 +4271,16 @@ if (typeof AFRAME !== 'undefined') {
         const sceneEl = this.el.sceneEl;
         if (sceneEl) {
           sceneEl.addEventListener('targetFound', this.onTargetFound);
+          sceneEl.addEventListener('targetUpdate', this.onTargetFound);
         }
         if (this.el.parentEl) {
           this.el.parentEl.addEventListener('targetFound', this.onTargetFound);
+          this.el.parentEl.addEventListener('targetUpdate', this.onTargetFound);
         }
         const targetEl = document.getElementById('target-entity');
         if (targetEl && targetEl !== this.el.parentEl) {
           targetEl.addEventListener('targetFound', this.onTargetFound);
+          targetEl.addEventListener('targetUpdate', this.onTargetFound);
         }
 
         this.buildParticles();
@@ -4312,7 +4318,7 @@ if (typeof AFRAME !== 'undefined') {
           this.buildParticles();
         } else {
           if (this.particlesObj && this.particlesObj.material) {
-            this.particlesObj.material.size = Math.max(0.01, Number(this.data.size) || 0.04);
+            this.particlesObj.material.size = Math.max(0.02, Number(this.data.size) || 0.06);
             this.particlesObj.material.opacity = Math.max(0.05, Number(this.data.opacity) || 0.85);
           }
         }
@@ -4386,17 +4392,34 @@ if (typeof AFRAME !== 'undefined') {
         geom.setAttribute('color', new THREE_LIB.BufferAttribute(colArr, 3));
 
         const spriteTex = generateParticleSprite(this.data.shape, THREE_LIB);
+        const particleSize = Math.max(0.04, Number(this.data.size) || 0.08);
+
         const pMat = new THREE_LIB.PointsMaterial({
-          size: Math.max(0.02, Number(this.data.size) || 0.06),
+          size: particleSize,
           map: spriteTex,
           vertexColors: true,
           transparent: true,
-          opacity: Math.max(0.05, Number(this.data.opacity) || 0.85),
-          blending: this.data.blending === 'normal' ? THREE_LIB.NormalBlending : THREE_LIB.AdditiveBlending,
+          opacity: Math.max(0.1, Number(this.data.opacity) || 0.85),
           depthWrite: false,
-          depthTest: true,
-          fog: false // Crucial: particles shine brightly through atmospheric fog instead of being darkened
+          depthTest: false, // In AR camera feed mode, prevent depth occluders from hiding floating particles
+          fog: false
         });
+
+        if (this.data.blending === 'normal') {
+          pMat.blending = THREE_LIB.NormalBlending;
+        } else {
+          // Additive blending for transparent WebGL canvas over live camera feed:
+          // blendSrcAlpha = OneFactor and blendDstAlpha = OneMinusSrcAlphaFactor
+          // ensures alpha writes to the canvas framebuffer so phone compositors
+          // properly render particle luminance on top of real-world camera video.
+          pMat.blending = THREE_LIB.CustomBlending;
+          pMat.blendSrc = THREE_LIB.SrcAlphaFactor;
+          pMat.blendDst = THREE_LIB.OneFactor;
+          pMat.blendSrcAlpha = THREE_LIB.OneFactor;
+          pMat.blendDstAlpha = THREE_LIB.OneMinusSrcAlphaFactor;
+          pMat.blendEquation = THREE_LIB.AddEquation;
+          pMat.blendEquationAlpha = THREE_LIB.AddEquation;
+        }
 
         const pointsMesh = new THREE_LIB.Points(geom, pMat);
         pointsMesh.frustumCulled = false;
@@ -4407,6 +4430,9 @@ if (typeof AFRAME !== 'undefined') {
 
       tick: function (time, timeDelta) {
         if (!this.data.enabled || !this.particlesObj || !this.particlesObj.geometry) return;
+        if (!this.el.object3D.visible) {
+          this.el.object3D.visible = true;
+        }
         if (!this.particleGroup.visible) {
           this.particleGroup.visible = true;
         }

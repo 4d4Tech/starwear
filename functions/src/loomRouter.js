@@ -81,7 +81,9 @@ app.get("/s/:batchId", async (req, res) => {
       (Array.isArray(batchData.custom3DTexts) && batchData.custom3DTexts.length > 0) ||
       (Array.isArray(arConfig.custom3DTexts) && arConfig.custom3DTexts.length > 0) ||
       batchData.video_url || batchData.videoUrl || arConfig.videoUrl ||
-      batchData.portalConfig?.enabled || arConfig.portalConfig?.enabled
+      batchData.portalConfig?.enabled || arConfig.portalConfig?.enabled ||
+      batchData.particleConfig?.enabled || arConfig.particleConfig?.enabled ||
+      batchData.particlesConfig?.enabled || arConfig.particlesConfig?.enabled
     );
 
     if (!gltf_file_path && !hasAuxExperience) {
@@ -103,7 +105,10 @@ app.get("/s/:batchId", async (req, res) => {
         modelUrl: gltfFileUrl,
         // Send the full ar_config directly
         config: arConfig
-      }
+      },
+      particleConfig: batchData.particleConfig || arConfig.particleConfig || null,
+      portalConfig: batchData.portalConfig || arConfig.portalConfig || null,
+      ar_config: arConfig
     });
 
   } catch (error) {
