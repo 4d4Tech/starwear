@@ -3,7 +3,8 @@ import { useState } from 'react';
 import {
   GEOMETRY_DEFINITIONS,
   MATERIAL_PRESETS,
-  COLOR_SWATCHES
+  COLOR_SWATCHES,
+  INFLATION_PROFILES
 } from '../utils/geometryHelper';
 import VectorPenModal from './VectorPenModal';
 import PasteSvgModal from './PasteSvgModal';
@@ -22,6 +23,17 @@ export default function AddGeometryModal({
   const [materialPreset, setMaterialPreset] = useState('standard');
   const [isWireframe, setIsWireframe] = useState(false);
   const [isFlatShading, setIsFlatShading] = useState(false);
+  const [roundBevelEnabled, setRoundBevelEnabled] = useState(false);
+  const [roundBevelRadius, setRoundBevelRadius] = useState(0.08);
+  const [roundBevelSegments, setRoundBevelSegments] = useState(4);
+  const [roundBevelThickness, setRoundBevelThickness] = useState(0.06);
+  const [shapeInflateEnabled, setShapeInflateEnabled] = useState(false);
+  const [inflateAmount, setInflateAmount] = useState(0.18);
+  const [inflateProfile, setInflateProfile] = useState('elliptic');
+  const [inflateSmoothPasses, setInflateSmoothPasses] = useState(2);
+  const [inflateResolution, setInflateResolution] = useState(16);
+  const [inflateEdgePuff, setInflateEdgePuff] = useState(0.25);
+  const [inflateSymmetric, setInflateSymmetric] = useState(true);
   const [isVectorPenOpen, setIsVectorPenOpen] = useState(false);
   const [isPasteSvgOpen, setIsPasteSvgOpen] = useState(false);
 
@@ -67,7 +79,25 @@ export default function AddGeometryModal({
       setIsVectorPenOpen(true);
       return;
     }
-    const paramsToUse = overrideDef ? overrideDef.defaultParams : params;
+    const baseParams = overrideDef ? overrideDef.defaultParams : params;
+    const modifierParams = {};
+    if (roundBevelEnabled) {
+      modifierParams.roundBevelEnabled = true;
+      modifierParams.roundBevelRadius = Number(roundBevelRadius);
+      modifierParams.roundBevelSegments = Number(roundBevelSegments);
+      modifierParams.roundBevelThickness = Number(roundBevelThickness);
+    }
+    if (shapeInflateEnabled) {
+      modifierParams.shapeInflateEnabled = true;
+      modifierParams.inflateEnabled = true;
+      modifierParams.inflateAmount = Number(inflateAmount);
+      modifierParams.inflateProfile = inflateProfile;
+      modifierParams.inflateSmoothPasses = Number(inflateSmoothPasses);
+      modifierParams.inflateResolution = Number(inflateResolution);
+      modifierParams.inflateEdgePuff = Number(inflateEdgePuff);
+      modifierParams.inflateSymmetric = Boolean(inflateSymmetric);
+    }
+    const paramsToUse = { ...baseParams, ...modifierParams };
     const matPresetObj = MATERIAL_PRESETS.find((m) => m.id === materialPreset) || MATERIAL_PRESETS[0];
 
     const geomPayload = {
@@ -291,6 +321,213 @@ export default function AddGeometryModal({
                       </div>
                     );
                   })}
+                </div>
+              </div>
+            )}
+
+            {/* Round Beveled Edges & Inflate Modifiers (All Primitive Shapes) */}
+            {!isVectorTool(currentDef.id) && currentDef.id !== 'svg' && (
+              <div className="space-y-3">
+                {/* Round Beveled Edges */}
+                <div className="bg-slate-950/60 border border-sky-500/30 rounded-xl p-3.5 space-y-2.5">
+                  <label className="flex items-center justify-between cursor-pointer">
+                    <div className="flex items-center gap-2">
+                      <span className="material-symbols-outlined text-base text-sky-400">rounded_corner</span>
+                      <div>
+                        <span className="text-xs font-bold uppercase tracking-wider text-slate-200 block">
+                          Round Beveled Edges
+                        </span>
+                        <span className="text-[10px] text-slate-400 block">
+                          Add smooth circular edge fillets & rounded corners
+                        </span>
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={roundBevelEnabled}
+                      onChange={(e) => setRoundBevelEnabled(e.target.checked)}
+                      className="rounded bg-slate-900 border-slate-700 text-sky-500 w-4 h-4 cursor-pointer"
+                    />
+                  </label>
+
+                  {roundBevelEnabled && (
+                    <div className="space-y-2 pt-2 border-t border-slate-800">
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-xs">
+                          <span className="text-slate-300 font-medium">Bevel Radius</span>
+                          <span className="font-mono text-sky-400 font-semibold">{Number(roundBevelRadius).toFixed(3)}m</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.005}
+                          max={0.35}
+                          step={0.005}
+                          value={roundBevelRadius}
+                          onChange={(e) => setRoundBevelRadius(parseFloat(e.target.value))}
+                          className="w-full accent-sky-500 cursor-pointer h-1.5 bg-slate-800 rounded-lg"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-xs">
+                          <span className="text-slate-300 font-medium">Bevel Segments (Roundness)</span>
+                          <span className="font-mono text-sky-400 font-semibold">{roundBevelSegments}</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={1}
+                          max={8}
+                          step={1}
+                          value={roundBevelSegments}
+                          onChange={(e) => setRoundBevelSegments(parseInt(e.target.value, 10))}
+                          className="w-full accent-sky-500 cursor-pointer h-1.5 bg-slate-800 rounded-lg"
+                        />
+                      </div>
+
+                      {(currentDef.id === 'plane' || currentDef.id === 'ring') && (
+                        <div className="space-y-1">
+                          <div className="flex justify-between text-xs">
+                            <span className="text-slate-300 font-medium">Bevel Depth / Thickness</span>
+                            <span className="font-mono text-sky-400 font-semibold">{Number(roundBevelThickness).toFixed(3)}m</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.005}
+                            max={0.3}
+                            step={0.005}
+                            value={roundBevelThickness}
+                            onChange={(e) => setRoundBevelThickness(parseFloat(e.target.value))}
+                            className="w-full accent-sky-500 cursor-pointer h-1.5 bg-slate-800 rounded-lg"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Inflate Controls */}
+                <div className="bg-slate-950/60 border border-teal-500/30 rounded-xl p-3.5 space-y-2.5">
+                  <label className="flex items-center justify-between cursor-pointer">
+                    <div className="flex items-center gap-2">
+                      <span className="material-symbols-outlined text-base text-teal-400">bubble_chart</span>
+                      <div>
+                        <span className="text-xs font-bold uppercase tracking-wider text-slate-200 block">
+                          Inflate Controls
+                        </span>
+                        <span className="text-[10px] text-slate-400 block">
+                          Puff, balloon, or pillow this shape into an organic volume
+                        </span>
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={shapeInflateEnabled}
+                      onChange={(e) => setShapeInflateEnabled(e.target.checked)}
+                      className="rounded bg-slate-900 border-slate-700 text-teal-500 w-4 h-4 cursor-pointer"
+                    />
+                  </label>
+
+                  {shapeInflateEnabled && (
+                    <div className="space-y-2.5 pt-2 border-t border-slate-800">
+                      <div className="grid grid-cols-5 gap-1">
+                        {(Array.isArray(INFLATION_PROFILES) ? INFLATION_PROFILES : []).map((prof) => (
+                          <button
+                            key={prof.id}
+                            type="button"
+                            onClick={() => setInflateProfile(prof.id)}
+                            className={`p-1.5 rounded-lg border flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer ${
+                              inflateProfile === prof.id
+                                ? 'bg-teal-500/20 border-teal-400 text-teal-300'
+                                : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                            }`}
+                            title={prof.description}
+                          >
+                            <span className="material-symbols-outlined text-sm">{prof.icon}</span>
+                            <span className="text-[9px] font-medium truncate max-w-full">{prof.name.split(' ')[0]}</span>
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-xs">
+                          <span className="text-slate-300 font-medium">Inflate Amount</span>
+                          <span className="font-mono text-teal-400 font-semibold">
+                            {inflateAmount >= 0 ? '+' : ''}{Number(inflateAmount).toFixed(2)}m
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={currentDef.id === 'plane' || currentDef.id === 'ring' ? 0.02 : -0.35}
+                          max={1.0}
+                          step={0.02}
+                          value={inflateAmount}
+                          onChange={(e) => setInflateAmount(parseFloat(e.target.value))}
+                          className="w-full accent-teal-500 cursor-pointer h-1.5 bg-slate-800 rounded-lg"
+                        />
+                      </div>
+
+                      {!(currentDef.id === 'plane' || currentDef.id === 'ring') ? (
+                        <div className="space-y-1">
+                          <div className="flex justify-between text-xs">
+                            <span className="text-slate-300 font-medium">Edge / Seam Puff</span>
+                            <span className="font-mono text-teal-400 font-semibold">{Number(inflateEdgePuff).toFixed(2)}</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.0}
+                            max={1.0}
+                            step={0.05}
+                            value={inflateEdgePuff}
+                            onChange={(e) => setInflateEdgePuff(parseFloat(e.target.value))}
+                            className="w-full accent-teal-500 cursor-pointer h-1.5 bg-slate-800 rounded-lg"
+                          />
+                        </div>
+                      ) : (
+                        <label className="flex items-center justify-between text-xs text-slate-300 cursor-pointer pt-0.5">
+                          <span>Dual-Sided Symmetric Pillow</span>
+                          <input
+                            type="checkbox"
+                            checked={inflateSymmetric}
+                            onChange={(e) => setInflateSymmetric(e.target.checked)}
+                            className="rounded bg-slate-900 border-slate-700 text-teal-500 cursor-pointer"
+                          />
+                        </label>
+                      )}
+
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div className="space-y-1">
+                          <div className="flex justify-between text-[11px]">
+                            <span className="text-slate-400">Smooth Passes</span>
+                            <span className="font-mono text-teal-400">{inflateSmoothPasses}</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={6}
+                            step={1}
+                            value={inflateSmoothPasses}
+                            onChange={(e) => setInflateSmoothPasses(parseInt(e.target.value, 10))}
+                            className="w-full accent-teal-500 cursor-pointer h-1.5 bg-slate-800 rounded-lg"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <div className="flex justify-between text-[11px]">
+                            <span className="text-slate-400">Density</span>
+                            <span className="font-mono text-teal-400">{inflateResolution}</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={8}
+                            max={32}
+                            step={2}
+                            value={inflateResolution}
+                            onChange={(e) => setInflateResolution(parseInt(e.target.value, 10))}
+                            className="w-full accent-teal-500 cursor-pointer h-1.5 bg-slate-800 rounded-lg"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             )}

@@ -1129,7 +1129,7 @@ export default function Shop() {
                       'modelPosX', 'modelPosY', 'modelPosZ', 'modelRotSpeed',
                       'matMetalness', 'matRoughness', 'matEmissive', 'matEmissiveIntensity',
                       'matWireframe', 'matOpacity', 'meshOverrides',
-                      'portalConfig', 'particleConfig'
+                      'portalConfig', 'particleConfig', 'animationConfig'
                     ];
                     keys.forEach((k) => {
                       if (bCfg[k] !== undefined && bCfg[k] !== null) res[k] = bCfg[k];

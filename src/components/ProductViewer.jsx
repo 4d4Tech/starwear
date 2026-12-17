@@ -13,6 +13,7 @@ import { createGeometriesGroup, createCustomModelsGroup } from '../utils/geometr
 import { createCustomLightsGroup } from '../utils/lightingHelper';
 import { create3DTextsGroup } from '../utils/text3DHelper';
 import { generateSurfaceScatterMesh } from '../utils/surfaceScatter';
+import { AnimationManager } from '../utils/AnimationManager';
 
 // Module-level helper: Parse 3-element vector coordinates from array or whitespace-delimited string
 export function parseVector3(pos, fallback = [0, 0, 0]) {
@@ -654,7 +655,9 @@ function SceneContent({
   youTubeId,
   resolvedVideoUrl,
   iframeRef,
-  isMuted
+  isMuted,
+  onAnimationManagerReady,
+  onAnimationSnapshot
 }) {
   const { camera, gl, scene } = useThree();
 
@@ -723,7 +726,8 @@ function SceneContent({
           : (Array.isArray(subCfg.custom3DTexts) && subCfg.custom3DTexts.length > 0)
             ? subCfg.custom3DTexts
             : (raw.custom3DTexts || subAr.custom3DTexts || subCfg.custom3DTexts || []),
-      meshOverrides: raw.meshOverrides || subAr.meshOverrides || subCfg.meshOverrides || {}
+      meshOverrides: raw.meshOverrides || subAr.meshOverrides || subCfg.meshOverrides || {},
+      animationConfig: raw.animationConfig || subAr.animationConfig || subCfg.animationConfig || subExp.animationConfig || null
     };
   }, [config]);
 
@@ -1184,6 +1188,11 @@ function SceneContent({
             (rotZ * Math.PI) / 180
           );
           instancedMesh.scale.set(scaleX, scaleY, scaleZ);
+          instancedMesh.userData = {
+            ...(instancedMesh.userData || {}),
+            scatterLayerId: layer.id || 'default',
+            prototype: layer.prototype || 'leaf'
+          };
           group.add(instancedMesh);
         }
       } catch (err) {
@@ -1227,7 +1236,221 @@ function SceneContent({
     updateMaterials(scatterGroup);
   }, [modelGroup, geometriesGroup, customModelsGroup, texts3DGroup, scatterGroup, customLightsGroup]);
 
+  // Unified Three.js AnimationManager for saved batch animations & embedded GLB clips
+  const animManagerRef = useRef(null);
+  const lastImportedAnimConfigRef = useRef('');
+
+  useEffect(() => {
+    const mgr = new AnimationManager({ THREE_LIB: THREE, isPlaying: false });
+    animManagerRef.current = mgr;
+    onAnimationManagerReady?.(mgr);
+    onAnimationSnapshot?.(mgr.getSnapshot());
+    const unsub = mgr.subscribe((snap) => {
+      onAnimationSnapshot?.(snap);
+    });
+    return () => {
+      unsub();
+      mgr.dispose();
+      animManagerRef.current = null;
+      lastImportedAnimConfigRef.current = '';
+      onAnimationManagerReady?.(null);
+      onAnimationSnapshot?.(null);
+    };
+  }, [onAnimationManagerReady, onAnimationSnapshot]);
+
+  const animConfigStr = useMemo(() => {
+    try {
+      return normCfg?.animationConfig ? JSON.stringify(normCfg.animationConfig) : '';
+    } catch {
+      return '';
+    }
+  }, [normCfg?.animationConfig]);
+
+  // Register all mounted ProductViewer objects into AnimationManager & hydrate saved batch animationConfig
+  useEffect(() => {
+    const mgr = animManagerRef.current;
+    if (!mgr) return;
+
+    // 1. Import saved animationConfig when it changes (populates pendingConfigs for async objects too)
+    if (animConfigStr && animConfigStr !== lastImportedAnimConfigRef.current) {
+      lastImportedAnimConfigRef.current = animConfigStr;
+      try {
+        const parsed = JSON.parse(animConfigStr);
+        if (parsed && typeof parsed === 'object') {
+          mgr.importStateJSON(parsed);
+        }
+      } catch (err) {
+        console.warn('[ProductViewer] Animation config parse notice:', err);
+      }
+    }
+
+    const validKeys = new Set();
+
+    // 2. Primary 3D Model + individual Sub-Meshes
+    if (modelGroup) {
+      validKeys.add('model');
+      const embedded = Array.isArray(modelGroup.userData?.animations)
+        ? modelGroup.userData.animations
+        : (Array.isArray(modelGroup.animations) ? modelGroup.animations : []);
+      const innerModel = modelGroup.userData?.innerModel || modelGroup;
+      const animRoot = embedded.length > 0 ? innerModel : modelGroup;
+      mgr.registerObject('model', animRoot, {
+        name: 'Primary 3D Model',
+        type: 'model',
+        embeddedClips: embedded,
+        THREE_LIB: THREE
+      });
+
+      if (innerModel && typeof innerModel.traverse === 'function') {
+        let meshIndex = 0;
+        const usedNames = new Map();
+        innerModel.traverse((node) => {
+          if (!node.isMesh || node.userData?.isHelper || node.userData?.isGizmo) return;
+          meshIndex++;
+          if (meshIndex > 60) return;
+          const baseName = (node.name && node.name.trim()) ? node.name.trim() : `Part_${meshIndex}`;
+          const seenCount = usedNames.get(baseName) || 0;
+          usedNames.set(baseName, seenCount + 1);
+          const stableKey = seenCount === 0 ? baseName : `${baseName}__${seenCount + 1}`;
+          const key = `mesh:${stableKey}`;
+          validKeys.add(key);
+          mgr.registerObject(key, node, {
+            name: baseName,
+            type: 'mesh',
+            meshUuid: node.uuid,
+            THREE_LIB: THREE
+          });
+        });
+      }
+    }
+
+    // 3. Studio Shapes & Procedural Geometries
+    if (geometriesGroup && Array.isArray(geometriesGroup.children)) {
+      geometriesGroup.children.forEach((mesh) => {
+        const id = mesh.userData?.geometryId;
+        if (!id) return;
+        const key = `geometry:${id}`;
+        validKeys.add(key);
+        mgr.registerObject(key, mesh, {
+          name: mesh.userData?.name || mesh.userData?.type || mesh.name || 'Shape',
+          type: 'geometry',
+          THREE_LIB: THREE
+        });
+      });
+    }
+
+    // 4. External Custom 3D Models (with embedded GLB animations)
+    if (customModelsGroup && Array.isArray(customModelsGroup.children)) {
+      customModelsGroup.children.forEach((wrapper) => {
+        const id = wrapper.userData?.modelId;
+        if (!id) return;
+        const key = `customModel:${id}`;
+        validKeys.add(key);
+        const embedded = Array.isArray(wrapper.userData?.animations)
+          ? wrapper.userData.animations
+          : (Array.isArray(wrapper.animations) ? wrapper.animations : []);
+        mgr.registerObject(key, wrapper, {
+          name: wrapper.userData?.name || wrapper.name || 'External Model',
+          type: 'customModel',
+          embeddedClips: embedded,
+          THREE_LIB: THREE
+        });
+      });
+    }
+
+    // 5. Extruded 3D Typography Texts
+    if (texts3DGroup && Array.isArray(texts3DGroup.children)) {
+      texts3DGroup.children.forEach((mesh) => {
+        const id = mesh.userData?.textId;
+        if (!id) return;
+        const key = `text3d:${id}`;
+        validKeys.add(key);
+        mgr.registerObject(key, mesh, {
+          name: mesh.userData?.name || mesh.userData?.text || mesh.name || '3D Text',
+          type: 'text3d',
+          THREE_LIB: THREE
+        });
+      });
+    }
+
+    // 6. Custom Lights
+    if (customLightsGroup && Array.isArray(customLightsGroup.children)) {
+      customLightsGroup.children.forEach((node) => {
+        if (!node.isLight) return;
+        const id = node.userData?.lightId;
+        if (!id) return;
+        const key = `light:${id}`;
+        validKeys.add(key);
+        mgr.registerObject(key, node, {
+          name: node.userData?.name || node.name || 'Custom Light',
+          type: 'light',
+          THREE_LIB: THREE
+        });
+      });
+    }
+
+    // 7. Surface Scatter Layers
+    if (scatterGroup && Array.isArray(scatterGroup.children)) {
+      scatterGroup.children.forEach((mesh) => {
+        const id = mesh.userData?.scatterLayerId;
+        if (!id) return;
+        const key = `scatterLayer:${id}`;
+        validKeys.add(key);
+        mgr.registerObject(key, mesh, {
+          name: `Scatter: ${mesh.userData?.prototype || 'Layer'}`,
+          type: 'scatterLayer',
+          THREE_LIB: THREE
+        });
+      });
+    }
+
+    // 8. AR Portal & Particle System
+    if (portalInstance?.group) {
+      validKeys.add('portal');
+      mgr.registerObject('portal', portalInstance.group, {
+        name: 'AR Portal',
+        type: 'portal',
+        THREE_LIB: THREE
+      });
+    }
+    if (particleInstance?.group) {
+      validKeys.add('particles');
+      mgr.registerObject('particles', particleInstance.group, {
+        name: 'Particle System',
+        type: 'particles',
+        THREE_LIB: THREE
+      });
+    }
+
+    mgr.pruneTargets(validKeys);
+
+    // Auto-play batch animations in Product Preview unless user explicitly paused
+    const snap = mgr.getSnapshot();
+    if (snap.hasAnyAnimation && !mgr.__userPausedPreview && !mgr.isPlaying) {
+      mgr.play();
+    }
+  }, [
+    animConfigStr,
+    modelGroup,
+    geometriesGroup,
+    customModelsGroup,
+    texts3DGroup,
+    customLightsGroup,
+    scatterGroup,
+    portalInstance,
+    particleInstance
+  ]);
+
   useFrame((state, delta) => {
+    const animMgr = animManagerRef.current;
+    if (animMgr) {
+      animMgr.update(Math.min(delta, 0.1));
+    }
+    const isTargetAnimated = (key) => {
+      const entry = animMgr?.targets?.get(key);
+      return Boolean(entry && entry.clips.some((c) => c.enabled));
+    };
+
     if (portalInstance) {
       portalInstance.update(state.clock.elapsedTime * 1000, delta * 1000, state.camera);
     }
@@ -1237,6 +1460,8 @@ function SceneContent({
     if (geometriesGroup) {
       for (let i = 0; i < geometriesGroup.children.length; i++) {
         const mesh = geometriesGroup.children[i];
+        const gKey = mesh?.userData?.geometryId ? `geometry:${mesh.userData.geometryId}` : null;
+        if (gKey && isTargetAnimated(gKey)) continue;
         if (mesh && mesh.userData && Number(mesh.userData.rotationSpeed)) {
           mesh.rotation.y += Number(mesh.userData.rotationSpeed) * delta;
         }
@@ -1245,6 +1470,8 @@ function SceneContent({
     if (customModelsGroup) {
       for (let i = 0; i < customModelsGroup.children.length; i++) {
         const wrapper = customModelsGroup.children[i];
+        const mKey = wrapper?.userData?.modelId ? `customModel:${wrapper.userData.modelId}` : null;
+        if (mKey && isTargetAnimated(mKey)) continue;
         if (wrapper && wrapper.userData) {
           if (Number(wrapper.userData.rotationSpeed)) {
             wrapper.rotation.y += Number(wrapper.userData.rotationSpeed) * delta;
@@ -1262,6 +1489,8 @@ function SceneContent({
     if (texts3DGroup) {
       for (let i = 0; i < texts3DGroup.children.length; i++) {
         const mesh = texts3DGroup.children[i];
+        const tKey = mesh?.userData?.textId ? `text3d:${mesh.userData.textId}` : null;
+        if (tKey && isTargetAnimated(tKey)) continue;
         if (mesh && mesh.userData) {
           if (Number(mesh.userData.rotationSpeed)) {
             mesh.rotation.y += Number(mesh.userData.rotationSpeed) * delta;
@@ -1421,6 +1650,8 @@ export default function ProductViewer({
   const [modelBoundingData, setModelBoundingData] = useState(null);
   const [targetNode, setTargetNode] = useState(null);
   const [youTubeId, setYouTubeId] = useState('');
+  const [animManager, setAnimManager] = useState(null);
+  const [animSnapshot, setAnimSnapshot] = useState(null);
 
   const configKey = useMemo(() => {
     try {
@@ -1669,6 +1900,13 @@ export default function ProductViewer({
 
         const anchorGroup = new THREE.Group();
         anchorGroup.name = 'product_anchor_group';
+        const embeddedAnims = Array.isArray(gltf.animations) ? gltf.animations : [];
+        anchorGroup.animations = embeddedAnims;
+        anchorGroup.userData = {
+          ...(anchorGroup.userData || {}),
+          animations: embeddedAnims,
+          innerModel: model
+        };
         anchorGroup.add(model);
 
         // Apply scale matching ARTest (<a-gltf-model scale="s s s">)
@@ -1855,6 +2093,8 @@ export default function ProductViewer({
                 resolvedVideoUrl={resolvedVideoUrl}
                 iframeRef={iframeRef}
                 isMuted={isMuted}
+                onAnimationManagerReady={setAnimManager}
+                onAnimationSnapshot={setAnimSnapshot}
               />
             </Canvas>
           </WebGLErrorBoundary>
@@ -1875,6 +2115,42 @@ export default function ProductViewer({
             <span className="bg-black/60 backdrop-blur-md px-2.5 py-1 rounded text-[10px] font-mono text-neutral-400 border border-white/10">
               {meshCount} Mesh{meshCount > 1 ? 'es' : ''}
             </span>
+          )}
+
+          {animSnapshot?.hasAnyAnimation && animManager && (
+            <div className="flex items-center gap-1 bg-black/70 backdrop-blur-md px-2 py-1 rounded-full border border-indigo-400/40 shadow-md">
+              <button
+                type="button"
+                onClick={() => {
+                  if (animManager.isPlaying) {
+                    animManager.__userPausedPreview = true;
+                    animManager.pause();
+                  } else {
+                    animManager.__userPausedPreview = false;
+                    animManager.play();
+                  }
+                }}
+                className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold flex items-center gap-1 transition-colors cursor-pointer ${
+                  animSnapshot.isPlaying
+                    ? 'bg-amber-500 text-black'
+                    : 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                }`}
+                title={animSnapshot.isPlaying ? 'Pause Animation' : 'Play Animation'}
+              >
+                <span className="material-symbols-outlined text-xs">
+                  {animSnapshot.isPlaying ? 'pause' : 'play_arrow'}
+                </span>
+                <span>{animSnapshot.isPlaying ? 'Pause' : 'Play'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => animManager.reset()}
+                className="w-5 h-5 rounded-full bg-white/10 hover:bg-white/20 text-neutral-200 flex items-center justify-center cursor-pointer"
+                title="Restart Animation"
+              >
+                <span className="material-symbols-outlined text-xs">restart_alt</span>
+              </button>
+            </div>
           )}
 
           {hasActiveVideo && (

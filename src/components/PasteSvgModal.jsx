@@ -5,7 +5,8 @@ import { SVGLoader } from 'three/examples/jsm/loaders/SVGLoader.js';
 import {
   MATERIAL_PRESETS,
   COLOR_SWATCHES,
-  createGeometryFromSvgPath
+  INFLATION_PROFILES,
+  createPrimitiveThreeGeometry
 } from '../utils/geometryHelper';
 
 export const SAMPLE_SVG_PRESETS = [
@@ -74,6 +75,11 @@ export default function PasteSvgModal({
   const [bevelEnabled, setBevelEnabled] = useState(true);
   const [bevelThickness, setBevelThickness] = useState(0.02);
   const [bevelSize, setBevelSize] = useState(0.015);
+  const [bevelSegments, setBevelSegments] = useState(4);
+  const [shapeInflateEnabled, setShapeInflateEnabled] = useState(false);
+  const [inflateAmount, setInflateAmount] = useState(0.14);
+  const [inflateProfile, setInflateProfile] = useState('elliptic');
+  const [inflateSmoothPasses, setInflateSmoothPasses] = useState(2);
   const [curveSegments, setCurveSegments] = useState(24);
   const [invertY, setInvertY] = useState(true);
 
@@ -255,16 +261,23 @@ export default function PasteSvgModal({
       grid.position.y = -0.7;
       scene.add(grid);
 
-      // Construct Extruded Mesh from SVG
-      const geom = createGeometryFromSvgPath(svgCode, {
+      // Construct Extruded Mesh from SVG (with Round Bevel + optional Inflate)
+      const geom = createPrimitiveThreeGeometry('svg', {
+        svg: svgCode,
         depth: extrudeDepth,
         targetSize: targetSize,
         bevelEnabled: bevelEnabled,
         bevelThickness: bevelThickness,
         bevelSize: bevelSize,
+        bevelSegments: bevelSegments,
         curveSegments: curveSegments,
         invertY: invertY,
-        autoScale: true
+        autoScale: true,
+        shapeInflateEnabled: shapeInflateEnabled,
+        inflateAmount: inflateAmount,
+        inflateProfile: inflateProfile,
+        inflateSmoothPasses: inflateSmoothPasses,
+        inflateResolution: 16
       }, THREE);
 
       if (geom) {
@@ -358,6 +371,11 @@ export default function PasteSvgModal({
     bevelEnabled,
     bevelThickness,
     bevelSize,
+    bevelSegments,
+    shapeInflateEnabled,
+    inflateAmount,
+    inflateProfile,
+    inflateSmoothPasses,
     curveSegments,
     invertY,
     selectedColor,
@@ -386,7 +404,15 @@ export default function PasteSvgModal({
         bevelEnabled: Boolean(bevelEnabled),
         bevelThickness: Number(bevelThickness),
         bevelSize: Number(bevelSize),
-        bevelSegments: 3,
+        bevelSegments: Number(bevelSegments),
+        roundBevelEnabled: Boolean(bevelEnabled),
+        roundBevelRadius: Number(bevelSize),
+        roundBevelSegments: Number(bevelSegments),
+        shapeInflateEnabled: Boolean(shapeInflateEnabled),
+        inflateAmount: Number(inflateAmount),
+        inflateProfile: inflateProfile,
+        inflateSmoothPasses: Number(inflateSmoothPasses),
+        inflateResolution: 16,
         curveSegments: Number(curveSegments),
         invertY: Boolean(invertY)
       },
@@ -668,46 +694,137 @@ export default function PasteSvgModal({
                       onChange={(e) => setBevelEnabled(e.target.checked)}
                       className="rounded border-slate-700 text-purple-600 focus:ring-0 cursor-pointer"
                     />
-                    <span>Chamfer / Bevel Edges</span>
+                    <span>Round Beveled Edges</span>
                   </label>
                   {bevelEnabled && (
                     <span className="text-[10px] text-slate-400 font-mono">
-                      Smooth radius: {(bevelSize * 100).toFixed(1)}cm
+                      Radius: {(bevelSize * 100).toFixed(1)}cm • {bevelSegments} segs
                     </span>
                   )}
                 </div>
 
                 {bevelEnabled && (
-                  <div className="grid grid-cols-2 gap-3 text-xs">
-                    <div>
-                      <div className="flex justify-between text-slate-400 mb-1">
-                        <span>Bevel Thickness:</span>
-                        <span className="font-mono text-slate-300">{bevelThickness.toFixed(3)}</span>
+                  <div className="space-y-2 text-xs">
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <div className="flex justify-between text-slate-400 mb-1">
+                          <span>Bevel Thickness:</span>
+                          <span className="font-mono text-slate-300">{bevelThickness.toFixed(3)}</span>
+                        </div>
+                        <input
+                          type="range"
+                          min="0.005"
+                          max="0.12"
+                          step="0.005"
+                          value={bevelThickness}
+                          onChange={(e) => setBevelThickness(parseFloat(e.target.value))}
+                          className="w-full accent-purple-500 cursor-pointer"
+                        />
                       </div>
-                      <input
-                        type="range"
-                        min="0.005"
-                        max="0.08"
-                        step="0.005"
-                        value={bevelThickness}
-                        onChange={(e) => setBevelThickness(parseFloat(e.target.value))}
-                        className="w-full accent-purple-500 cursor-pointer"
-                      />
+                      <div>
+                        <div className="flex justify-between text-slate-400 mb-1">
+                          <span>Bevel Radius:</span>
+                          <span className="font-mono text-slate-300">{bevelSize.toFixed(3)}</span>
+                        </div>
+                        <input
+                          type="range"
+                          min="0.005"
+                          max="0.12"
+                          step="0.005"
+                          value={bevelSize}
+                          onChange={(e) => setBevelSize(parseFloat(e.target.value))}
+                          className="w-full accent-purple-500 cursor-pointer"
+                        />
+                      </div>
                     </div>
                     <div>
                       <div className="flex justify-between text-slate-400 mb-1">
-                        <span>Bevel Size:</span>
-                        <span className="font-mono text-slate-300">{bevelSize.toFixed(3)}</span>
+                        <span>Bevel Smoothness (Segments):</span>
+                        <span className="font-mono text-slate-300">{bevelSegments}</span>
                       </div>
                       <input
                         type="range"
-                        min="0.005"
-                        max="0.08"
-                        step="0.005"
-                        value={bevelSize}
-                        onChange={(e) => setBevelSize(parseFloat(e.target.value))}
+                        min="1"
+                        max="8"
+                        step="1"
+                        value={bevelSegments}
+                        onChange={(e) => setBevelSegments(parseInt(e.target.value, 10))}
                         className="w-full accent-purple-500 cursor-pointer"
                       />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Inflate Controls */}
+              <div className="pt-2 border-t border-slate-800/80 space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="flex items-center gap-1.5 text-xs text-slate-200 font-semibold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={shapeInflateEnabled}
+                      onChange={(e) => setShapeInflateEnabled(e.target.checked)}
+                      className="rounded border-slate-700 text-teal-500 focus:ring-0 cursor-pointer"
+                    />
+                    <span>Inflate SVG Volume</span>
+                  </label>
+                  {shapeInflateEnabled && (
+                    <span className="text-[10px] text-teal-400 font-mono">
+                      {inflateAmount >= 0 ? '+' : ''}{inflateAmount.toFixed(2)}m
+                    </span>
+                  )}
+                </div>
+
+                {shapeInflateEnabled && (
+                  <div className="space-y-2 text-xs">
+                    <div className="grid grid-cols-5 gap-1">
+                      {(Array.isArray(INFLATION_PROFILES) ? INFLATION_PROFILES : []).map((prof) => (
+                        <button
+                          key={prof.id}
+                          type="button"
+                          onClick={() => setInflateProfile(prof.id)}
+                          className={`p-1 rounded border text-[9px] font-semibold truncate cursor-pointer ${
+                            inflateProfile === prof.id
+                              ? 'bg-teal-500/20 border-teal-400 text-teal-300'
+                              : 'bg-slate-900 border-slate-800 text-slate-400'
+                          }`}
+                          title={prof.description}
+                        >
+                          {prof.name.split(' ')[0]}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <div className="flex justify-between text-slate-400 mb-1">
+                          <span>Inflate Amount:</span>
+                          <span className="font-mono text-teal-300">{inflateAmount.toFixed(2)}m</span>
+                        </div>
+                        <input
+                          type="range"
+                          min="-0.2"
+                          max="0.6"
+                          step="0.02"
+                          value={inflateAmount}
+                          onChange={(e) => setInflateAmount(parseFloat(e.target.value))}
+                          className="w-full accent-teal-500 cursor-pointer"
+                        />
+                      </div>
+                      <div>
+                        <div className="flex justify-between text-slate-400 mb-1">
+                          <span>Smooth Passes:</span>
+                          <span className="font-mono text-teal-300">{inflateSmoothPasses}</span>
+                        </div>
+                        <input
+                          type="range"
+                          min="0"
+                          max="6"
+                          step="1"
+                          value={inflateSmoothPasses}
+                          onChange={(e) => setInflateSmoothPasses(parseInt(e.target.value, 10))}
+                          className="w-full accent-teal-500 cursor-pointer"
+                        />
+                      </div>
                     </div>
                   </div>
                 )}

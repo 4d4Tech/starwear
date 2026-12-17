@@ -4060,121 +4060,12 @@ export default function Studio4D4() {
           ...(svgContent ? { svg: svgContent, svgCode: svgContent, svgPath: svgContent } : {})
         };
 
-        if (
-          type === 'svg' ||
-          type === 'svgExtrude' ||
-          type === 'svgPath' ||
-          type === 'vectorExtrude' ||
-          type === 'vectorInflate' ||
-          type === 'vectorRevolve' ||
-          type === 'vectorSweep' ||
-          type === 'vectorCarve' ||
-          svgContent
-        ) {
-          try {
-            geometry = createPrimitiveThreeGeometry(type, p, THREE);
-          } catch (err) {
-            console.error('[Studio4D4] createPrimitiveThreeGeometry error:', err);
-            geometry = new THREE.BoxGeometry(1, 1, 0.2);
-          }
-        } else {
-          switch (type) {
-            case 'box':
-            geometry = new THREE.BoxGeometry(
-              p.width || 1,
-              p.height || 1,
-              p.depth || 1,
-              p.widthSegments || 1,
-              p.heightSegments || 1,
-              p.depthSegments || 1
-            );
-            break;
-          case 'sphere':
-            geometry = new THREE.SphereGeometry(
-              p.radius || 0.6,
-              p.widthSegments || 32,
-              p.heightSegments || 32
-            );
-            break;
-          case 'cylinder':
-            geometry = new THREE.CylinderGeometry(
-              p.radiusTop !== undefined ? p.radiusTop : 0.5,
-              p.radiusBottom !== undefined ? p.radiusBottom : 0.5,
-              p.height || 1.2,
-              p.radialSegments || 32
-            );
-            break;
-          case 'cone':
-            geometry = new THREE.ConeGeometry(
-              p.radius || 0.6,
-              p.height || 1.3,
-              p.radialSegments || 32
-            );
-            break;
-          case 'torus':
-            geometry = new THREE.TorusGeometry(
-              p.radius || 0.65,
-              p.tube || 0.22,
-              p.radialSegments || 24,
-              p.tubularSegments || 48
-            );
-            break;
-          case 'torusKnot':
-            geometry = new THREE.TorusKnotGeometry(
-              p.radius || 0.55,
-              p.tube || 0.16,
-              p.tubularSegments || 80,
-              p.radialSegments || 16,
-              p.p || 2,
-              p.q || 3
-            );
-            break;
-          case 'capsule':
-            geometry = new THREE.CapsuleGeometry(
-              p.radius || 0.4,
-              p.length || 0.9,
-              p.capSegments || 8,
-              p.radialSegments || 24
-            );
-            break;
-          case 'plane':
-            geometry = new THREE.PlaneGeometry(
-              p.width || 2.5,
-              p.height || 2.5,
-              p.widthSegments || 1,
-              p.heightSegments || 1
-            );
-            break;
-          case 'ring':
-            geometry = new THREE.RingGeometry(
-              p.innerRadius || 0.35,
-              p.outerRadius || 0.85,
-              p.thetaSegments || 32
-            );
-            break;
-          case 'icosahedron':
-            geometry = new THREE.IcosahedronGeometry(
-              p.radius || 0.7,
-              p.detail || 0
-            );
-            break;
-          case 'dodecahedron':
-            geometry = new THREE.DodecahedronGeometry(
-              p.radius || 0.7,
-              p.detail || 0
-            );
-            break;
-          case 'tetrahedron':
-            geometry = new THREE.TetrahedronGeometry(
-              p.radius || 0.75,
-              p.detail || 0
-            );
-            break;
-          default:
-            geometry = new THREE.BoxGeometry(1, 1, 1);
-            break;
+        try {
+          geometry = createPrimitiveThreeGeometry(type, p, THREE);
+        } catch (err) {
+          console.error('[Studio4D4] createPrimitiveThreeGeometry error:', err);
+          geometry = new THREE.BoxGeometry(1, 1, 1);
         }
-      }
 
         const color = options.color || '#526373';
         const roughness = options.roughness !== undefined ? options.roughness : 0.35;

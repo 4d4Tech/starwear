@@ -647,6 +647,48 @@ export function validateArSceneInput(data) {
         ...(s.bevelSize !== undefined ? { bevelSize: s.bevelSize } : {}),
         ...(s.bevelOffset !== undefined ? { bevelOffset: s.bevelOffset } : {}),
         ...(s.bevelSegments !== undefined ? { bevelSegments: s.bevelSegments } : {}),
+        ...(s.roundBevelEnabled !== undefined || s.params?.roundBevelEnabled !== undefined
+          ? { roundBevelEnabled: Boolean(s.roundBevelEnabled ?? s.params?.roundBevelEnabled) }
+          : {}),
+        ...(s.roundBevelRadius !== undefined || s.params?.roundBevelRadius !== undefined
+          ? { roundBevelRadius: Number(s.roundBevelRadius ?? s.params?.roundBevelRadius) }
+          : {}),
+        ...(s.roundBevelSegments !== undefined || s.params?.roundBevelSegments !== undefined
+          ? { roundBevelSegments: Number(s.roundBevelSegments ?? s.params?.roundBevelSegments) }
+          : {}),
+        ...(s.roundBevelThickness !== undefined || s.params?.roundBevelThickness !== undefined
+          ? { roundBevelThickness: Number(s.roundBevelThickness ?? s.params?.roundBevelThickness) }
+          : {}),
+        ...(s.roundBevelAngleThreshold !== undefined || s.params?.roundBevelAngleThreshold !== undefined
+          ? { roundBevelAngleThreshold: Number(s.roundBevelAngleThreshold ?? s.params?.roundBevelAngleThreshold) }
+          : {}),
+        ...(s.shapeInflateEnabled !== undefined || s.params?.shapeInflateEnabled !== undefined
+          ? { shapeInflateEnabled: Boolean(s.shapeInflateEnabled ?? s.params?.shapeInflateEnabled) }
+          : {}),
+        ...(s.inflateEnabled !== undefined || s.params?.inflateEnabled !== undefined
+          ? { inflateEnabled: Boolean(s.inflateEnabled ?? s.params?.inflateEnabled) }
+          : {}),
+        ...(s.inflateAmount !== undefined || s.params?.inflateAmount !== undefined
+          ? { inflateAmount: Number(s.inflateAmount ?? s.params?.inflateAmount) }
+          : {}),
+        ...(s.inflateProfile !== undefined || s.params?.inflateProfile !== undefined
+          ? { inflateProfile: s.inflateProfile || s.params?.inflateProfile }
+          : {}),
+        ...(s.inflateSmoothPasses !== undefined || s.params?.inflateSmoothPasses !== undefined
+          ? { inflateSmoothPasses: Number(s.inflateSmoothPasses ?? s.params?.inflateSmoothPasses) }
+          : {}),
+        ...(s.inflateResolution !== undefined || s.params?.inflateResolution !== undefined
+          ? { inflateResolution: Number(s.inflateResolution ?? s.params?.inflateResolution) }
+          : {}),
+        ...(s.inflateEdgePuff !== undefined || s.params?.inflateEdgePuff !== undefined
+          ? { inflateEdgePuff: Number(s.inflateEdgePuff ?? s.params?.inflateEdgePuff) }
+          : {}),
+        ...(s.inflateSymmetric !== undefined || s.params?.inflateSymmetric !== undefined
+          ? { inflateSymmetric: Boolean(s.inflateSymmetric ?? s.params?.inflateSymmetric) }
+          : {}),
+        ...(s.inflateRimDepth !== undefined || s.params?.inflateRimDepth !== undefined
+          ? { inflateRimDepth: Number(s.inflateRimDepth ?? s.params?.inflateRimDepth) }
+          : {}),
         ...(s.scaleFactor !== undefined ? { scaleFactor: s.scaleFactor } : {}),
         curveSegments: typeof (s.curveSegments ?? s.params?.curveSegments) === 'number' ? (s.curveSegments ?? s.params?.curveSegments) : 24,
 

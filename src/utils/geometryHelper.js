@@ -33,6 +33,21 @@ import {
   deleteVertex,
   recomputeTopologyEdges
 } from './geometryTopologyEngine.js';
+import {
+  DEFAULT_ROUND_BEVEL_PARAMS,
+  DEFAULT_SHAPE_INFLATE_PARAMS,
+  createRoundedBoxGeometry,
+  createRoundedCylinderGeometry,
+  createRoundedConeGeometry,
+  createRoundedPlaneGeometry,
+  createRoundedRingGeometry,
+  createInflatedPlaneGeometry,
+  createInflatedRingGeometry,
+  applyPolyhedralRoundBevel,
+  applyUniversalMeshInflate,
+  applyRoundBevelToGeometry,
+  applyInflateToGeometry
+} from './shapeModifierEngine.js';
 
 export {
   INFLATION_PROFILES,
@@ -57,7 +72,20 @@ export {
   insetFace,
   deleteFace,
   deleteVertex,
-  recomputeTopologyEdges
+  recomputeTopologyEdges,
+  DEFAULT_ROUND_BEVEL_PARAMS,
+  DEFAULT_SHAPE_INFLATE_PARAMS,
+  createRoundedBoxGeometry,
+  createRoundedCylinderGeometry,
+  createRoundedConeGeometry,
+  createRoundedPlaneGeometry,
+  createRoundedRingGeometry,
+  createInflatedPlaneGeometry,
+  createInflatedRingGeometry,
+  applyPolyhedralRoundBevel,
+  applyUniversalMeshInflate,
+  applyRoundBevelToGeometry,
+  applyInflateToGeometry
 };
 
 export const GEOMETRY_DEFINITIONS = [
@@ -607,11 +635,13 @@ export function createGeometryFromSvgPath(svgPathStr, options = {}, THREE_LIB = 
     }
 
     const depth = Math.max(0.005, Number(options.depth ?? 0.25) || 0.25);
-    const reqBevelEnabled = options.bevelEnabled !== false;
-    let bevelThickness = Number(options.bevelThickness ?? 0.02);
-    let bevelSize = Number(options.bevelSize ?? 0.015);
+    const reqBevelEnabled = options.bevelEnabled !== undefined
+      ? options.bevelEnabled !== false
+      : (options.roundBevelEnabled !== undefined ? Boolean(options.roundBevelEnabled) : true);
+    let bevelThickness = Number(options.bevelThickness ?? options.roundBevelThickness ?? options.roundBevelRadius ?? 0.02);
+    let bevelSize = Number(options.bevelSize ?? options.roundBevelRadius ?? 0.015);
     const bevelOffset = Number(options.bevelOffset ?? 0) || 0;
-    const bevelSegments = Math.max(1, Math.min(8, Number(options.bevelSegments ?? 2) || 2));
+    const bevelSegments = Math.max(1, Math.min(8, Number(options.bevelSegments ?? options.roundBevelSegments ?? 3) || 3));
     const curveSegments = Math.max(6, Number(options.curveSegments ?? 24) || 24);
 
     if (isNaN(bevelThickness)) bevelThickness = 0.02;
@@ -1036,28 +1066,31 @@ export function createProceduralPatternTexture(patternType, options = {}, THREE_
 
 export function createPrimitiveThreeGeometry(type, params, THREE_LIB = THREE) {
   const p = params || {};
-  let geom;
+  let geom = null;
+
+  // Use native THREE when universal modifiers (round bevel / inflate) are active,
+  // then convert at the end via ensureCompatibleBufferGeometry(geom, THREE_LIB)
+  const hasUniversalModifiers = Boolean(p.roundBevelEnabled || p.shapeInflateEnabled || p.inflateEnabled);
+  const BUILD_THREE = hasUniversalModifiers ? THREE : THREE_LIB;
 
   // Custom Topology (Sub-element edited vertices, edges, faces)
   const customTopo = p.customTopology || p.customMesh || (type === 'customMesh' ? p : null);
+  let builtFromCustomTopo = false;
   if (customTopo && Array.isArray(customTopo.vertices) && customTopo.vertices.length > 0) {
     try {
-      geom = buildBufferGeometryFromTopology(customTopo, THREE_LIB);
+      geom = buildBufferGeometryFromTopology(customTopo, BUILD_THREE);
       if (geom) {
-        if (!p.preserveOrigin && !p.keepOrigin && typeof geom.center === 'function') {
-          geom.center();
-        }
-        geom.computeVertexNormals();
-        return geom;
+        builtFromCustomTopo = true;
       }
     } catch (topoErr) {
       console.warn('[geometryHelper] Failed to build geometry from customTopology:', topoErr);
     }
   }
 
+  if (!builtFromCustomTopo) {
   switch (type) {
     case 'box':
-      geom = new THREE_LIB.BoxGeometry(
+      geom = new BUILD_THREE.BoxGeometry(
         p.width || 1,
         p.height || 1,
         p.depth || 1,
@@ -1067,14 +1100,14 @@ export function createPrimitiveThreeGeometry(type, params, THREE_LIB = THREE) {
       );
       break;
     case 'sphere':
-      geom = new THREE_LIB.SphereGeometry(
+      geom = new BUILD_THREE.SphereGeometry(
         p.radius || 0.6,
         p.widthSegments || 32,
         p.heightSegments || 32
       );
       break;
     case 'cylinder':
-      geom = new THREE_LIB.CylinderGeometry(
+      geom = new BUILD_THREE.CylinderGeometry(
         p.radiusTop !== undefined ? p.radiusTop : 0.5,
         p.radiusBottom !== undefined ? p.radiusBottom : 0.5,
         p.height || 1.2,
@@ -1082,14 +1115,14 @@ export function createPrimitiveThreeGeometry(type, params, THREE_LIB = THREE) {
       );
       break;
     case 'cone':
-      geom = new THREE_LIB.ConeGeometry(
+      geom = new BUILD_THREE.ConeGeometry(
         p.radius || 0.6,
         p.height || 1.3,
         p.radialSegments || 32
       );
       break;
     case 'torus':
-      geom = new THREE_LIB.TorusGeometry(
+      geom = new BUILD_THREE.TorusGeometry(
         p.radius || 0.65,
         p.tube || 0.22,
         p.radialSegments || 24,
@@ -1097,7 +1130,7 @@ export function createPrimitiveThreeGeometry(type, params, THREE_LIB = THREE) {
       );
       break;
     case 'torusKnot':
-      geom = new THREE_LIB.TorusKnotGeometry(
+      geom = new BUILD_THREE.TorusKnotGeometry(
         p.radius || 0.55,
         p.tube || 0.16,
         p.tubularSegments || 80,
@@ -1107,15 +1140,15 @@ export function createPrimitiveThreeGeometry(type, params, THREE_LIB = THREE) {
       );
       break;
     case 'capsule':
-      if (typeof THREE_LIB.CapsuleGeometry === 'function') {
-        geom = new THREE_LIB.CapsuleGeometry(
+      if (typeof BUILD_THREE.CapsuleGeometry === 'function') {
+        geom = new BUILD_THREE.CapsuleGeometry(
           p.radius || 0.4,
           p.length || 0.9,
           p.capSegments || 8,
           p.radialSegments || 24
         );
       } else {
-        geom = new THREE_LIB.CylinderGeometry(
+        geom = new BUILD_THREE.CylinderGeometry(
           p.radius || 0.4,
           p.radius || 0.4,
           (p.length || 0.9) + (p.radius || 0.4) * 2,
@@ -1124,7 +1157,7 @@ export function createPrimitiveThreeGeometry(type, params, THREE_LIB = THREE) {
       }
       break;
     case 'plane':
-      geom = new THREE_LIB.PlaneGeometry(
+      geom = new BUILD_THREE.PlaneGeometry(
         p.width || 2.5,
         p.height || 2.5,
         p.widthSegments || 1,
@@ -1132,26 +1165,26 @@ export function createPrimitiveThreeGeometry(type, params, THREE_LIB = THREE) {
       );
       break;
     case 'ring':
-      geom = new THREE_LIB.RingGeometry(
+      geom = new BUILD_THREE.RingGeometry(
         p.innerRadius || 0.35,
         p.outerRadius || 0.85,
         p.thetaSegments || 32
       );
       break;
     case 'icosahedron':
-      geom = new THREE_LIB.IcosahedronGeometry(
+      geom = new BUILD_THREE.IcosahedronGeometry(
         p.radius || 0.7,
         p.detail || 0
       );
       break;
     case 'dodecahedron':
-      geom = new THREE_LIB.DodecahedronGeometry(
+      geom = new BUILD_THREE.DodecahedronGeometry(
         p.radius || 0.7,
         p.detail || 0
       );
       break;
     case 'tetrahedron':
-      geom = new THREE_LIB.TetrahedronGeometry(
+      geom = new BUILD_THREE.TetrahedronGeometry(
         p.radius || 0.75,
         p.detail || 0
       );
@@ -1159,34 +1192,34 @@ export function createPrimitiveThreeGeometry(type, params, THREE_LIB = THREE) {
     case 'vectorRevolve': {
       let rawPoints = p.points || [];
       if ((!Array.isArray(rawPoints) || rawPoints.length < 2) && (p.svgPath || p.svg)) {
-        rawPoints = samplePointsFromSvgPath(p.svgPath || p.svg, p.curveSegments || 32, THREE_LIB);
+        rawPoints = samplePointsFromSvgPath(p.svgPath || p.svg, p.curveSegments || 32, BUILD_THREE);
       }
       if (!Array.isArray(rawPoints) || rawPoints.length < 2) {
-        geom = new THREE_LIB.CylinderGeometry(0.5, 0.5, 1, 32);
+        geom = new BUILD_THREE.CylinderGeometry(0.5, 0.5, 1, 32);
         break;
       }
       try {
-        geom = createRevolvedGeometryFromPoints(rawPoints, p, THREE_LIB);
+        geom = createRevolvedGeometryFromPoints(rawPoints, p, BUILD_THREE);
       } catch (err) {
         console.warn('[geometryHelper] Revolve generation fallback:', err);
-        geom = new THREE_LIB.CylinderGeometry(0.5, 0.5, 1, 32);
+        geom = new BUILD_THREE.CylinderGeometry(0.5, 0.5, 1, 32);
       }
       break;
     }
     case 'vectorSweep': {
       let rawPoints = p.points || [];
       if ((!Array.isArray(rawPoints) || rawPoints.length < 3) && (p.svgPath || p.svg)) {
-        rawPoints = samplePointsFromSvgPath(p.svgPath || p.svg, p.curveSegments || 24, THREE_LIB);
+        rawPoints = samplePointsFromSvgPath(p.svgPath || p.svg, p.curveSegments || 24, BUILD_THREE);
       }
       if (!Array.isArray(rawPoints) || rawPoints.length < 3) {
-        geom = new THREE_LIB.TorusGeometry(0.5, 0.15, 16, 32);
+        geom = new BUILD_THREE.TorusGeometry(0.5, 0.15, 16, 32);
         break;
       }
       try {
-        geom = createSweptGeometryFromPath(rawPoints, p, THREE_LIB);
+        geom = createSweptGeometryFromPath(rawPoints, p, BUILD_THREE);
       } catch (err) {
         console.warn('[geometryHelper] Sweep generation fallback:', err);
-        geom = new THREE_LIB.TorusGeometry(0.5, 0.15, 16, 32);
+        geom = new BUILD_THREE.TorusGeometry(0.5, 0.15, 16, 32);
       }
       break;
     }
@@ -1194,30 +1227,30 @@ export function createPrimitiveThreeGeometry(type, params, THREE_LIB = THREE) {
       let frontPts = p.frontPoints || p.points || [];
       let topPts = p.topSidePoints || p.topPoints || [];
       if ((!Array.isArray(frontPts) || frontPts.length < 3) && (p.frontSvgPath || p.frontSvg || p.svgPath || p.svg)) {
-        frontPts = samplePointsFromSvgPath(p.frontSvgPath || p.frontSvg || p.svgPath || p.svg, p.curveSegments || 24, THREE_LIB);
+        frontPts = samplePointsFromSvgPath(p.frontSvgPath || p.frontSvg || p.svgPath || p.svg, p.curveSegments || 24, BUILD_THREE);
       }
       if ((!Array.isArray(topPts) || topPts.length < 3) && (p.topSvgPath || p.topSvg || p.topSideSvgPath)) {
-        topPts = samplePointsFromSvgPath(p.topSvgPath || p.topSvg || p.topSideSvgPath, p.curveSegments || 24, THREE_LIB);
+        topPts = samplePointsFromSvgPath(p.topSvgPath || p.topSvg || p.topSideSvgPath, p.curveSegments || 24, BUILD_THREE);
       }
       if (!Array.isArray(frontPts) || frontPts.length < 3 || !Array.isArray(topPts) || topPts.length < 3) {
-        geom = new THREE_LIB.BoxGeometry(1, 0.6, 1);
+        geom = new BUILD_THREE.BoxGeometry(1, 0.6, 1);
         break;
       }
       try {
-        geom = createOrthogonalCarveGeometry(frontPts, topPts, p, THREE_LIB);
+        geom = createOrthogonalCarveGeometry(frontPts, topPts, p, BUILD_THREE);
       } catch (err) {
         console.warn('[geometryHelper] Carve generation fallback:', err);
-        geom = new THREE_LIB.BoxGeometry(1, 0.6, 1);
+        geom = new BUILD_THREE.BoxGeometry(1, 0.6, 1);
       }
       break;
     }
     case 'vectorInflate': {
       let rawPoints = p.points || [];
       if ((!Array.isArray(rawPoints) || rawPoints.length < 3) && (p.svgPath || p.svg)) {
-        rawPoints = samplePointsFromSvgPath(p.svgPath || p.svg, p.curveSegments || 24, THREE_LIB);
+        rawPoints = samplePointsFromSvgPath(p.svgPath || p.svg, p.curveSegments || 24, BUILD_THREE);
       }
       if (!Array.isArray(rawPoints) || rawPoints.length < 3) {
-        geom = new THREE_LIB.BoxGeometry(1, 1, 0.2);
+        geom = new BUILD_THREE.BoxGeometry(1, 1, 0.2);
         break;
       }
       try {
@@ -1233,10 +1266,10 @@ export function createPrimitiveThreeGeometry(type, params, THREE_LIB = THREE) {
           scaleFactor: p.scaleFactor !== undefined ? Number(p.scaleFactor) : null,
           curveSegments: Number(p.curveSegments ?? 24),
           connectEdges: p.connectEdges !== false
-        }, THREE_LIB);
+        }, BUILD_THREE);
       } catch (inflateErr) {
         console.warn('[geometryHelper] Inflation generation fallback:', inflateErr);
-        geom = new THREE_LIB.BoxGeometry(1, 1, 0.2);
+        geom = new BUILD_THREE.BoxGeometry(1, 1, 0.2);
       }
       break;
     }
@@ -1245,14 +1278,14 @@ export function createPrimitiveThreeGeometry(type, params, THREE_LIB = THREE) {
     case 'svgPath': {
       const svgCode = p.svg || p.svgCode || p.svgPath || p.params?.svg || p.params?.svgCode || p.params?.svgPath;
       if (svgCode && typeof svgCode === 'string') {
-        geom = createGeometryFromSvgPath(svgCode, p, THREE_LIB);
+        geom = createGeometryFromSvgPath(svgCode, p, BUILD_THREE);
       }
       if (!geom && svgCode && typeof svgCode === 'string') {
         console.warn('[geometryHelper] createGeometryFromSvgPath returned null. Attempting samplePoints fallback.');
         const samplePts = samplePointsFromSvgPath(svgCode, p.curveSegments || 32, THREE);
         if (Array.isArray(samplePts) && samplePts.length >= 3) {
           try {
-            geom = createAdvancedExtrudeGeometry(samplePts, p, THREE_LIB);
+            geom = createAdvancedExtrudeGeometry(samplePts, p, BUILD_THREE);
           } catch (sampleErr) {
             console.warn('[geometryHelper] samplePoints extrusion fallback failed:', sampleErr);
           }
@@ -1260,14 +1293,14 @@ export function createPrimitiveThreeGeometry(type, params, THREE_LIB = THREE) {
       }
       if (!geom) {
         console.error('[geometryHelper] SVG geometry creation failed for type:', type, p);
-        geom = new THREE_LIB.BoxGeometry(1, 1, 0.2);
+        geom = new BUILD_THREE.BoxGeometry(1, 1, 0.2);
       }
       break;
     }
     case 'vectorExtrude':
     case 'extrude': {
       if (p.svgPath || p.svg || p.svgCode) {
-        geom = createGeometryFromSvgPath(p.svgPath || p.svg || p.svgCode, p, THREE_LIB);
+        geom = createGeometryFromSvgPath(p.svgPath || p.svg || p.svgCode, p, BUILD_THREE);
       }
 
       if (!geom) {
@@ -1285,7 +1318,7 @@ export function createPrimitiveThreeGeometry(type, params, THREE_LIB = THREE) {
           ];
         }
 
-        const isInflateMode = Boolean(p.inflateEnabled);
+        const isInflateMode = Boolean(p.inflateEnabled) && !p.shapeInflateEnabled;
 
         if (isInflateMode) {
           try {
@@ -1301,7 +1334,7 @@ export function createPrimitiveThreeGeometry(type, params, THREE_LIB = THREE) {
               scaleFactor: p.scaleFactor !== undefined ? Number(p.scaleFactor) : null,
               curveSegments: Number(p.curveSegments ?? 24),
               connectEdges: p.connectEdges !== false
-            }, THREE_LIB);
+            }, BUILD_THREE);
           } catch (inflateErr) {
             console.warn('[geometryHelper] Inflation generation fallback in extrude mode:', inflateErr);
           }
@@ -1309,7 +1342,7 @@ export function createPrimitiveThreeGeometry(type, params, THREE_LIB = THREE) {
 
         if (!geom || hasNaNPositions(geom)) {
           try {
-            geom = createAdvancedExtrudeGeometry(rawPoints, p, THREE_LIB);
+            geom = createAdvancedExtrudeGeometry(rawPoints, p, BUILD_THREE);
             if (p.domeWarpEnabled && geom && !hasNaNPositions(geom)) {
               applyDomeDeformation(geom, {
                 depth: Number(p.domeCurvature ?? p.domeWarpDepth ?? 0.2),
@@ -1321,15 +1354,26 @@ export function createPrimitiveThreeGeometry(type, params, THREE_LIB = THREE) {
             }
           } catch (err) {
             console.warn('[geometryHelper] ExtrudeGeometry creation fallback:', err);
-            geom = new THREE_LIB.BoxGeometry(1, 1, 0.2);
+            geom = new BUILD_THREE.BoxGeometry(1, 1, 0.2);
           }
         }
       }
       break;
     }
     default:
-      geom = new THREE_LIB.BoxGeometry(1, 1, 1);
+      geom = new BUILD_THREE.BoxGeometry(1, 1, 1);
       break;
+  }
+  }
+
+  // Apply Universal Modifiers (1. Round Beveled Edges -> 2. Volumetric Inflate)
+  if (geom && !hasNaNPositions(geom)) {
+    if (p.roundBevelEnabled) {
+      geom = applyRoundBevelToGeometry(geom, type, p);
+    }
+    if (p.shapeInflateEnabled || p.inflateEnabled) {
+      geom = applyInflateToGeometry(geom, type, p);
+    }
   }
 
   // Sanity check: Ensure geometry exists and has no NaN coordinates
@@ -1342,7 +1386,9 @@ export function createPrimitiveThreeGeometry(type, params, THREE_LIB = THREE) {
     if (!p.preserveOrigin && !p.keepOrigin && typeof geom.center === 'function') {
       geom.center();
     }
-    geom.computeVertexNormals();
+    if (!geom.userData?._preserveNormals || !geom.attributes?.normal) {
+      geom.computeVertexNormals();
+    }
   }
 
   // Ensure UV coordinates exist for texture mapping across all geometry types
@@ -1361,14 +1407,14 @@ export function createPrimitiveThreeGeometry(type, params, THREE_LIB = THREE) {
           uvs[i * 2] = (x - bb.min.x) / rangeX;
           uvs[i * 2 + 1] = (y - bb.min.y) / rangeY;
         }
-        geom.setAttribute('uv', new THREE_LIB.BufferAttribute(uvs, 2));
+        geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
       }
     } catch (e) {
       console.warn('[geometryHelper] Auto UV generation fallback failed:', e);
     }
   }
 
-  return geom;
+  return ensureCompatibleBufferGeometry(geom, THREE_LIB);
 }
 
 export function createPrimitiveMaterial(options = {}, THREE_LIB = THREE) {
@@ -1682,11 +1728,14 @@ export async function createCustomModelsGroup(modelsList = [], THREE_LIB = THREE
 
       const wrapper = new THREE_LIB.Group();
       wrapper.name = `custom_model_${item.name || item.id}`;
+      const embeddedAnims = Array.isArray(gltf.animations) ? gltf.animations : [];
+      wrapper.animations = embeddedAnims;
       wrapper.userData = {
         ...(item || {}),
         isCustomModel: true,
         modelId: item.id,
-        initialY: Number(item.posY ?? 0)
+        initialY: Number(item.posY ?? 0),
+        animations: embeddedAnims
       };
 
       // Auto-center geometry inside wrapper so pivot matches ar-custom-models in aframe

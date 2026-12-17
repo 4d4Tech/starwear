@@ -55,6 +55,8 @@ import ARLightDiagnosticsDrawer from '../components/ARLightDiagnosticsDrawer';
 import FaceSketchExtrudeStudio from '../components/FaceSketchExtrudeStudio';
 import NormalMapConverterModal from '../components/NormalMapConverterModal';
 import Sam2ImageTo3DModal from '../components/Sam2ImageTo3DModal';
+import AnimationTimelineDock from '../components/AnimationTimelineDock';
+import AnimationInspectorPanel from '../components/AnimationInspectorPanel';
 import { generateNormalMap, convertImageFileToNormalMap } from '../utils/normalMapGenerator';
 import SaveAsInventoryModal, { MarkerLibrarySelector } from '../components/SaveAsInventoryModal';
 import ProductViewer from '../components/ProductViewer';
@@ -879,6 +881,69 @@ const ARTest = () => {
   // Active Control Panel Tab: 'transform' | 'hierarchy' | 'lighting' | 'materials' | 'scene'
   const [activeTab, setActiveTab] = useState('transform');
 
+  // Native Three.js Animation System State (Timeline Dock + Animation Inspector + AR Persistence)
+  const [animationManager, setAnimationManager] = useState(null);
+  const animationManagerRef = useRef(null);
+  const [animSnapshot, setAnimSnapshot] = useState(null);
+  const [isTimelineOpen, setIsTimelineOpen] = useState(false);
+  const [animationConfig, setAnimationConfig] = useState(null);
+  const [manualAnimTargetKey, setManualAnimTargetKey] = useState(null);
+
+  useEffect(() => {
+    let unsub = null;
+    let subscribedMgr = null;
+
+    const attachManager = (mgr) => {
+      if (!mgr || subscribedMgr === mgr) return;
+      subscribedMgr = mgr;
+      animationManagerRef.current = mgr;
+      setAnimationManager(mgr);
+      const animEl = document.getElementById('ar-animation-system-anchor');
+      animEl?.components?.['ar-animation-system']?.syncSceneTargets?.();
+      setAnimSnapshot(mgr.getSnapshot());
+      if (unsub) unsub();
+      unsub = mgr.subscribe((snap) => setAnimSnapshot(snap));
+    };
+
+    const tryAttach = () => {
+      const animEl = document.getElementById('ar-animation-system-anchor');
+      const domMgr = animEl?.components?.['ar-animation-system']?.manager;
+      const existing = domMgr || window.__starwearAnimationManagers?.artest || window.__starwearAnimationManager;
+      if (existing) {
+        attachManager(existing);
+        return true;
+      }
+      return false;
+    };
+
+    tryAttach();
+    const pollTimer = setInterval(() => {
+      if (tryAttach()) {
+        clearInterval(pollTimer);
+      }
+    }, 250);
+
+    const onReady = (e) => {
+      if (e.detail?.manager && (!e.detail?.instanceId || e.detail.instanceId === 'artest')) {
+        attachManager(e.detail.manager);
+      }
+    };
+    window.addEventListener('starwear-animation-manager-ready', onReady);
+    return () => {
+      clearInterval(pollTimer);
+      window.removeEventListener('starwear-animation-manager-ready', onReady);
+      if (unsub) unsub();
+      subscribedMgr = null;
+    };
+  }, []);
+
+  const getCurrentAnimationConfig = useCallback(() => {
+    if (animationManagerRef.current) {
+      return animationManagerRef.current.exportStateJSON();
+    }
+    return animationConfig || null;
+  }, [animationConfig]);
+
   // Multi-Mesh & Object Selection State
   const [meshList, setMeshList] = useState([]);
   const [selectedMeshUuid, setSelectedMeshUuid] = useState(null); // null = entire model (root)
@@ -1318,13 +1383,23 @@ const ARTest = () => {
   // Synchronize A-Frame canvas resolution and aspect ratio with container dimensions
   useEffect(() => {
     const handleResize = () => {
-      const sceneEl = sceneRef.current || document.querySelector('a-scene');
-      if (sceneEl && typeof sceneEl.resize === 'function') {
-        sceneEl.resize();
+      try {
+        const sceneEl = sceneRef.current || document.querySelector('a-scene');
+        if (
+          sceneEl &&
+          sceneEl.hasLoaded &&
+          sceneEl.renderer &&
+          sceneEl.camera &&
+          typeof sceneEl.resize === 'function'
+        ) {
+          sceneEl.resize();
+        }
+      } catch {
+        // Ignore resize calls before A-Frame WebGLRenderer finishes initializing
       }
     };
     window.addEventListener('resize', handleResize);
-    const timer = setTimeout(handleResize, 150);
+    const timer = setTimeout(handleResize, 250);
     return () => {
       window.removeEventListener('resize', handleResize);
       clearTimeout(timer);
@@ -3043,6 +3118,153 @@ const ARTest = () => {
     return null;
   }, [selectedScatterLayerId]);
 
+  // Re-sync scene targets in AnimationManager whenever any studio object, shape, text, light, or effect changes
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      const animEl = document.getElementById('ar-animation-system-anchor');
+      animEl?.components?.['ar-animation-system']?.syncSceneTargets?.();
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [
+    additionalGeometries,
+    customModels,
+    custom3DTexts,
+    customLights,
+    scatterLayers,
+    scatterEnabled,
+    portalEnabled,
+    particleSystemEnabled,
+    websiteEnabled,
+    meshList,
+    localGlbUrl
+  ]);
+
+  // Clear manual fallback target & immediately sync animation targets whenever the user selects an object in the 3D scene/hierarchy
+  useEffect(() => {
+    setManualAnimTargetKey(null);
+    const animEl = document.getElementById('ar-animation-system-anchor');
+    const comp = animEl?.components?.['ar-animation-system'];
+    if (comp?.syncSceneTargets) {
+      comp.syncSceneTargets();
+      if (comp.manager) {
+        setAnimSnapshot(comp.manager.getSnapshot());
+      }
+    }
+  }, [
+    selectedTargetType,
+    selectedGeometryId,
+    selectedCustomModelId,
+    selectedText3DId,
+    selectedLightId,
+    selectedScatterLayerId,
+    selectedMeshUuid,
+    isTimelineOpen
+  ]);
+
+  const selectedAnimTargetKey = useMemo(() => {
+    if (manualAnimTargetKey) return manualAnimTargetKey;
+    if (selectedTargetType === 'geometry' && selectedGeometryId) return `geometry:${selectedGeometryId}`;
+    if (selectedTargetType === 'customModel' && selectedCustomModelId) return `customModel:${selectedCustomModelId}`;
+    if (selectedTargetType === 'text3d' && selectedText3DId) return `text3d:${selectedText3DId}`;
+    if (selectedTargetType === 'light' && selectedLightId) return `light:${selectedLightId}`;
+    if (selectedTargetType === 'scatterLayer' && selectedScatterLayerId) return `scatterLayer:${selectedScatterLayerId}`;
+    if (selectedTargetType === 'mesh' && selectedMeshUuid) {
+      const match = animSnapshot?.targets?.find((t) => t.type === 'mesh' && t.meshUuid === selectedMeshUuid);
+      if (match) return match.targetKey;
+    }
+    if (selectedTargetType === 'model') return 'model';
+    return null;
+  }, [
+    manualAnimTargetKey,
+    selectedTargetType,
+    selectedGeometryId,
+    selectedCustomModelId,
+    selectedText3DId,
+    selectedLightId,
+    selectedScatterLayerId,
+    selectedMeshUuid,
+    animSnapshot
+  ]);
+
+  const handleSelectAnimTargetKey = useCallback((targetKey) => {
+    if (!targetKey) return;
+    if (targetKey === 'portal' || targetKey === 'particles' || targetKey === 'websiteLayer') {
+      setManualAnimTargetKey(targetKey);
+      return;
+    }
+    setManualAnimTargetKey(null);
+    if (targetKey === 'model') {
+      selectSceneObject('model');
+    } else if (targetKey.startsWith('geometry:')) {
+      selectSceneObject('geometry', targetKey.slice('geometry:'.length));
+    } else if (targetKey.startsWith('customModel:')) {
+      selectSceneObject('customModel', targetKey.slice('customModel:'.length));
+    } else if (targetKey.startsWith('text3d:')) {
+      selectSceneObject('text3d', targetKey.slice('text3d:'.length));
+    } else if (targetKey.startsWith('light:')) {
+      selectSceneObject('light', targetKey.slice('light:'.length));
+    } else if (targetKey.startsWith('scatterLayer:')) {
+      selectSceneObject('scatterLayer', targetKey.slice('scatterLayer:'.length));
+    } else if (targetKey.startsWith('mesh:')) {
+      const match = animSnapshot?.targets?.find((t) => t.targetKey === targetKey);
+      if (match?.meshUuid) {
+        selectSceneObject('mesh', match.meshUuid);
+      } else {
+        setManualAnimTargetKey(targetKey);
+      }
+    }
+  }, [selectSceneObject, animSnapshot]);
+
+  // Add currently selected scene object(s) (including multi-select or group members) directly to the animation timeline
+  const handleAddSelectedToTimeline = useCallback(() => {
+    const animEl = document.getElementById('ar-animation-system-anchor');
+    const comp = animEl?.components?.['ar-animation-system'];
+    comp?.syncSceneTargets?.();
+    const mgr = animationManagerRef.current || comp?.manager || window.__starwearAnimationManagers?.artest;
+    if (!mgr) {
+      setIsTimelineOpen(true);
+      return;
+    }
+
+    const latestSnap = mgr.getSnapshot();
+    const keysToAdd = [];
+    const resolveItemToKey = (type, id) => {
+      if (type === 'model') return 'model';
+      if (type === 'geometry' && id) return `geometry:${id}`;
+      if (type === 'customModel' && id) return `customModel:${id}`;
+      if (type === 'text3d' && id) return `text3d:${id}`;
+      if (type === 'light' && id) return `light:${id}`;
+      if (type === 'scatterLayer' && id) return `scatterLayer:${id}`;
+      if (type === 'mesh' && id) {
+        const match = latestSnap?.targets?.find((t) => t.type === 'mesh' && t.meshUuid === id);
+        return match?.targetKey || null;
+      }
+      return null;
+    };
+
+    if (selectedTargetType === 'group' && selectedGroupId) {
+      const grp = sceneGroups.find((g) => g.id === selectedGroupId);
+      const groupMembers = Array.isArray(grp?.itemIds) ? grp.itemIds : (Array.isArray(grp?.members) ? grp.members : []);
+      groupMembers.forEach((m) => {
+        const k = resolveItemToKey(m.type, m.id);
+        if (k) keysToAdd.push(k);
+      });
+    } else if (Array.isArray(selectedObjects) && selectedObjects.length > 0) {
+      selectedObjects.forEach((item) => {
+        const k = resolveItemToKey(item.type, item.id);
+        if (k) keysToAdd.push(k);
+      });
+    } else if (selectedAnimTargetKey) {
+      keysToAdd.push(selectedAnimTargetKey);
+    }
+
+    if (keysToAdd.length > 0) {
+      mgr.addTargetsToTimeline(keysToAdd);
+    }
+    setAnimSnapshot(mgr.getSnapshot());
+    setIsTimelineOpen(true);
+  }, [selectedTargetType, selectedGroupId, sceneGroups, selectedObjects, selectedAnimTargetKey]);
+
   // Export any scene shape, extruded vector, 3D text, model, submesh, multi-selection, or group as a standard binary .GLB file
   const handleExportShapeAsGLB = useCallback(async (targetParam = null) => {
     try {
@@ -3418,6 +3640,13 @@ const ARTest = () => {
       exportScene.add(targetMesh);
       sanitizeHierarchyForGLTFExport(exportScene, THREE);
 
+      // Include active Three.js AnimationClips when exporting to .GLB
+      const exportAnimClips = animationManagerRef.current
+        ? animationManagerRef.current.collectExportClips(
+            selectedAnimTargetKey ? [selectedAnimTargetKey] : null
+          )
+        : [];
+
       exporter.parse(
         exportScene,
         (result) => {
@@ -3442,7 +3671,7 @@ const ARTest = () => {
           console.error('[ARTest] GLTFExporter error:', error);
           alert('Error exporting .GLB: ' + (error?.message || error));
         },
-        { binary: true, embedImages: true }
+        { binary: true, embedImages: true, ...(exportAnimClips.length > 0 ? { animations: exportAnimClips } : {}) }
       );
     } catch (err) {
       console.error('[ARTest] Could not initialize GLTFExporter:', err);
@@ -3463,7 +3692,8 @@ const ARTest = () => {
     selectedScatterLayerId,
     sceneGroups,
     meshList,
-    findThreeObject
+    findThreeObject,
+    selectedAnimTargetKey
   ]);
 
   const handleGizmoObjectChange = useCallback((obj) => {
@@ -5397,13 +5627,13 @@ const ARTest = () => {
 
           if (parentGroup && groupSelectionMode === 'group' && !isCtrlOrCmd) {
             selectSceneObject('group', parentGroup.id);
-            setActiveTab('hierarchy');
+            setActiveTab((prev) => (prev === 'animate' ? prev : 'hierarchy'));
             return;
           }
 
           // Single selection (either via direct click OR holding Ctrl/Cmd)
           selectSceneObject(hitType, hitId);
-          if (targetTab) setActiveTab(targetTab);
+          if (targetTab) setActiveTab((prev) => (prev === 'animate' ? prev : targetTab));
 
           let label = hitType.charAt(0).toUpperCase() + hitType.slice(1);
           if (hitType === 'geometry') label = '3D Shape';
@@ -5561,6 +5791,29 @@ const ARTest = () => {
                 );
               }
               activeGroupDragRef.current = null;
+            } else if (tc.object && animationManagerRef.current) {
+              // Auto-Key Recording or Rest Pose Capture after TransformControls drag finishes
+              const mgr = animationManagerRef.current;
+              const obj = tc.object;
+              let tk = mgr.uuidToTargetKey?.get(obj.uuid) || null;
+              if (!tk) {
+                if (obj.userData?.geometryId) tk = `geometry:${obj.userData.geometryId}`;
+                else if (obj.userData?.modelId) tk = `customModel:${obj.userData.modelId}`;
+                else if (obj.userData?.textId) tk = `text3d:${obj.userData.textId}`;
+                else if (obj.userData?.lightId) tk = `light:${obj.userData.lightId}`;
+                else if (obj.userData?.scatterLayerId) tk = `scatterLayer:${obj.userData.scatterLayerId}`;
+                else if (obj.el?.id === 'ar-model') tk = 'model';
+              }
+              if (tk) {
+                if (mgr.autoKeyEnabled) {
+                  mgr.insertTransformKeyframes(tk);
+                } else {
+                  const entry = mgr.targets?.get(tk);
+                  if (entry && entry.clips.length === 0) {
+                    mgr.captureRestPose(tk);
+                  }
+                }
+              }
             }
           }
         });
@@ -5591,6 +5844,35 @@ const ARTest = () => {
 
         const helper = tc.getHelper ? tc.getHelper() : tc;
         helper.name = 'starwear-transform-gizmo-helper';
+
+        // Guard TransformControlsRoot.updateMatrixWorld so detached/rebuilt objects never spam
+        // "TransformControls: The attached 3D object must be a part of the scene graph."
+        if (typeof helper.updateMatrixWorld === 'function') {
+          const origHelperUpdateMatrixWorld = helper.updateMatrixWorld.bind(helper);
+          helper.updateMatrixWorld = function guardedHelperUpdateMatrixWorld(force) {
+            if (tc.object) {
+              let curr = tc.object;
+              let connectedToScene = false;
+              while (curr) {
+                if (curr === threeScene) {
+                  connectedToScene = true;
+                  break;
+                }
+                curr = curr.parent;
+              }
+              if (!connectedToScene || !tc.object.parent) {
+                if (window.__activeGizmoTarget === tc.object) {
+                  window.__activeGizmoTarget = null;
+                }
+                tc.detach();
+                helper.visible = false;
+                return;
+              }
+            }
+            return origHelperUpdateMatrixWorld(force);
+          };
+        }
+
         threeScene.add(helper);
         transformControlsRef.current = tc;
         setGizmoReady(true);
@@ -5778,11 +6060,30 @@ const ARTest = () => {
       return null;
     };
 
-    const applyAttachment = (targetObj) => {
-      if (cancelled || !targetObj) return;
+    const isInSceneGraph = (obj, rootScene) => {
+      if (!obj || !rootScene) return false;
+      let curr = obj;
+      while (curr) {
+        if (curr === rootScene) return true;
+        curr = curr.parent;
+      }
+      return false;
+    };
 
-      // Keep camera synchronized with scene camera
+    const applyAttachment = (targetObj) => {
+      if (cancelled || !targetObj) return false;
+
+      // Keep camera synchronized with scene camera and verify object is mounted in the Three.js scene graph
       const sceneEl = document.querySelector('a-scene');
+      const threeScene = sceneEl?.object3D;
+      if (!targetObj.parent || !isInSceneGraph(targetObj, threeScene)) {
+        tc.detach();
+        window.__activeGizmoTarget = null;
+        const h = tc.getHelper ? tc.getHelper() : tc;
+        if (h) h.visible = false;
+        return false;
+      }
+
       const cam = sceneEl?.camera || (typeof window !== 'undefined' && window.__arOrbitCamera);
       if (cam && tc.camera !== cam) {
         tc.camera = cam;
@@ -5816,16 +6117,16 @@ const ARTest = () => {
       window.__activeGizmoTarget = targetObj;
       const helper = tc.getHelper ? tc.getHelper() : tc;
       if (helper) {
-        helper.visible = true;
+        helper.visible = !faceSketchStudioOpen && !isRenderPreviewActive;
         helper.updateMatrixWorld(true);
       }
+      return true;
     };
 
     const initialTarget = resolveTargetObject();
-    if (initialTarget) {
-      applyAttachment(initialTarget);
-    } else if (selectedTargetType) {
-      // Target object might be loading asynchronously (e.g. GLTF / font / geometry mount)
+    const attachedInitially = initialTarget ? applyAttachment(initialTarget) : false;
+    if (!attachedInitially && selectedTargetType) {
+      // Target object might be loading asynchronously (e.g. GLTF / font / geometry / light mount)
       let attempts = 0;
       const maxAttempts = 60; // 60 * 50ms = 3000ms
       retryInterval = setInterval(() => {
@@ -5835,10 +6136,9 @@ const ARTest = () => {
         }
         attempts++;
         const candidate = resolveTargetObject();
-        if (candidate) {
+        if (candidate && applyAttachment(candidate)) {
           clearInterval(retryInterval);
           retryInterval = null;
-          applyAttachment(candidate);
         } else if (attempts >= maxAttempts) {
           clearInterval(retryInterval);
           retryInterval = null;
@@ -5848,23 +6148,22 @@ const ARTest = () => {
           if (helper) helper.visible = false;
         }
       }, 50);
-    } else {
+    } else if (!attachedInitially) {
       tc.detach();
       window.__activeGizmoTarget = null;
       const helper = tc.getHelper ? tc.getHelper() : tc;
       if (helper) helper.visible = false;
     }
 
-    // Also listen for immediate model loaded events
+    // Also listen for immediate model loaded & rebuilt scene object events
     const onModelLoadedEvent = () => {
       if (cancelled) return;
       const t = resolveTargetObject();
-      if (t) {
+      if (t && applyAttachment(t)) {
         if (retryInterval) {
           clearInterval(retryInterval);
           retryInterval = null;
         }
-        applyAttachment(t);
       }
     };
 
@@ -5874,6 +6173,7 @@ const ARTest = () => {
       sceneEl.addEventListener('custom-model-loaded', onModelLoadedEvent);
     }
     window.addEventListener('starwear-custom-model-loaded', onModelLoadedEvent);
+    window.addEventListener('starwear-scene-objects-updated', onModelLoadedEvent);
 
     return () => {
       cancelled = true;
@@ -5883,6 +6183,7 @@ const ARTest = () => {
         sceneEl.removeEventListener('custom-model-loaded', onModelLoadedEvent);
       }
       window.removeEventListener('starwear-custom-model-loaded', onModelLoadedEvent);
+      window.removeEventListener('starwear-scene-objects-updated', onModelLoadedEvent);
     };
   }, [gizmoReady, selectedTargetType, selectedGroupId, selectedObjects, sceneGroups, selectedCustomModelId, selectedText3DId, selectedLightId, selectedGeometryId, selectedMeshUuid, selectedScatterLayerId, scatterLayers, customModels, custom3DTexts, customLights, additionalGeometries, computeObjectsCentroid]);
 
@@ -6018,6 +6319,15 @@ const ARTest = () => {
     customModels.length
   ]);
 
+  // Auto-play batch animations when entering in-studio Product Preview or AR Experience Preview mode
+  useEffect(() => {
+    if (!isRenderPreviewActive) return;
+    const mgr = animationManagerRef.current || document.getElementById('ar-animation-system-anchor')?.components?.['ar-animation-system']?.manager;
+    if (mgr && mgr.getSnapshot().hasAnyAnimation && !mgr.isPlaying) {
+      mgr.play();
+    }
+  }, [isRenderPreviewActive]);
+
   // Trigger A-Frame canvas & camera aspect ratio resize when toggling Fullscreen Preview
   useEffect(() => {
     if (!isRenderPreviewActive && previewFullscreen) {
@@ -6027,10 +6337,12 @@ const ARTest = () => {
     const raf1 = requestAnimationFrame(() => {
       const raf2 = requestAnimationFrame(() => {
         try {
-          window.dispatchEvent(new Event('resize'));
           const sceneEl = sceneRef.current || document.querySelector('a-scene');
-          if (sceneEl && typeof sceneEl.resize === 'function') {
-            sceneEl.resize();
+          if (sceneEl && sceneEl.hasLoaded && sceneEl.renderer && sceneEl.camera) {
+            window.dispatchEvent(new Event('resize'));
+            if (typeof sceneEl.resize === 'function') {
+              sceneEl.resize();
+            }
           }
         } catch { }
       });
@@ -6661,6 +6973,7 @@ const ARTest = () => {
         customLights: JSON.parse(JSON.stringify(customLights)),
         scatterLayers: JSON.parse(JSON.stringify(scatterLayers)),
         sceneGroups: JSON.parse(JSON.stringify(sceneGroups)),
+        animationState: animationManagerRef.current ? animationManagerRef.current.exportStateJSON() : null,
         deletedMeshNames: [...deletedMeshNames],
         meshOverrides: JSON.parse(JSON.stringify(arData?.config?.meshOverrides || {})),
         modelScale,
@@ -6879,6 +7192,9 @@ const ARTest = () => {
       if (snap.customLights) setCustomLights(JSON.parse(JSON.stringify(snap.customLights)));
       if (snap.scatterLayers) setScatterLayers(JSON.parse(JSON.stringify(snap.scatterLayers)));
       if (snap.sceneGroups) setSceneGroups(JSON.parse(JSON.stringify(snap.sceneGroups)));
+      if (snap.animationState && animationManagerRef.current) {
+        animationManagerRef.current.importStateJSON(snap.animationState);
+      }
       if (snap.deletedMeshNames) {
         deletedMeshNames.forEach((n) => {
           if (!snap.deletedMeshNames.includes(n) && handleRestoreMeshRef.current) {
@@ -9248,6 +9564,17 @@ const ARTest = () => {
         setCustomModels([]);
       }
 
+      // Populate Saved Animation System Configuration if present
+      const loadedAnimConfig = cfg.animationConfig || data.animationConfig || data.arExperience?.animationConfig || null;
+      if (loadedAnimConfig && typeof loadedAnimConfig === 'object') {
+        setAnimationConfig(loadedAnimConfig);
+        if (animationManagerRef.current) {
+          animationManagerRef.current.importStateJSON(loadedAnimConfig);
+        }
+      } else {
+        setAnimationConfig(null);
+      }
+
       // Populate Scene Groups if configured on batch
       const loadedGroups = cfg.sceneGroups || data.sceneGroups || data.arExperience?.sceneGroups || null;
       if (Array.isArray(loadedGroups)) {
@@ -9569,6 +9896,7 @@ const ARTest = () => {
       customLights: customLights || [],
       scatterLayers: scatterLayers || [],
       sceneGroups: sceneGroups || [],
+      animationConfig: getCurrentAnimationConfig(),
       updatedAt: new Date().toISOString()
     };
   };
@@ -9600,7 +9928,8 @@ const ARTest = () => {
           custom3DTexts: currentConfig.custom3DTexts || [],
           customLights: currentConfig.customLights || [],
           scatterLayers: currentConfig.scatterLayers || [],
-          sceneGroups: currentConfig.sceneGroups || []
+          sceneGroups: currentConfig.sceneGroups || [],
+          animationConfig: currentConfig.animationConfig || null
         };
         const launchBatch = writeBatch(db);
         launchBatch.set(batchRef, syncPayload, { merge: true });
@@ -10065,6 +10394,7 @@ const ARTest = () => {
         customLights: customLights || [],
         scatterLayers: scatterLayers || [],
         sceneGroups: sceneGroups || [],
+        animationConfig: getCurrentAnimationConfig(),
         updatedAt: new Date().toISOString()
       };
 
@@ -10091,6 +10421,7 @@ const ARTest = () => {
         customLights: customLights || [],
         scatterLayers: scatterLayers || [],
         sceneGroups: sceneGroups || [],
+        animationConfig: arConfigPayload.animationConfig || null,
         ambientColor,
         ambientIntensity,
         dir1Color,
@@ -11013,6 +11344,7 @@ const ARTest = () => {
         customLights: customLights || [],
         scatterLayers: scatterLayers || [],
         sceneGroups: sceneGroups || [],
+        animationConfig: getCurrentAnimationConfig(),
         ...(finalThumbnailUrl ? { thumbnailUrl: finalThumbnailUrl, thumbnail_url: finalThumbnailUrl } : {}),
         updatedAt: nowIso
       };
@@ -11043,6 +11375,7 @@ const ARTest = () => {
         customLights: customLights || [],
         scatterLayers: scatterLayers || [],
         sceneGroups: sceneGroups || [],
+        animationConfig: arConfigPayload.animationConfig || null,
         ambientColor,
         ambientIntensity,
         dir1Color,
@@ -11710,7 +12043,8 @@ const ARTest = () => {
       customModels: customModels || [],
       custom3DTexts: custom3DTexts || [],
       customLights: customLights || [],
-      scatterLayers: scatterLayers || []
+      scatterLayers: scatterLayers || [],
+      animationConfig: getCurrentAnimationConfig()
     };
   }, [
     meshList,
@@ -11849,7 +12183,9 @@ const ARTest = () => {
     customModels,
     custom3DTexts,
     customLights,
-    scatterLayers
+    scatterLayers,
+    getCurrentAnimationConfig,
+    animSnapshot?.revision
   ]);
 
   return (
@@ -12363,6 +12699,25 @@ const ARTest = () => {
           </button>
           <button
             type="button"
+            onClick={() => setActiveTab('animate')}
+            className={`shrink-0 py-1.5 px-3 rounded-lg font-semibold text-xs transition-all flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${activeTab === 'animate'
+              ? 'bg-neutral-800 text-indigo-300 shadow border border-indigo-500/50'
+              : 'text-neutral-400 hover:text-neutral-200 hover:bg-neutral-900/50'
+              }`}
+          >
+            <span className="material-symbols-outlined text-sm text-indigo-400">animation</span>
+            <span>Animate</span>
+            {animSnapshot?.totalClips > 0 && (
+              <span className="text-[10px] bg-indigo-500/25 text-indigo-200 px-1.5 py-0.2 rounded-full font-mono ml-0.5">
+                {animSnapshot.totalClips}
+              </span>
+            )}
+            {animSnapshot?.isPlaying && (
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse ml-0.5" />
+            )}
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab('portal')}
             className={`shrink-0 py-1.5 px-3 rounded-lg font-semibold text-xs transition-all flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${activeTab === 'portal'
               ? 'bg-neutral-800 text-sky-300 shadow border border-sky-500/50'
@@ -12768,6 +13123,21 @@ const ARTest = () => {
                       <span className="material-symbols-outlined text-xs">code_blocks</span>
                       <span>+ SVG</span>
                     </button>
+                    {(selectedAnimTargetKey || selectedObjects.length > 0 || (selectedTargetType === 'group' && selectedGroupId)) && (
+                      <button
+                        type="button"
+                        onClick={handleAddSelectedToTimeline}
+                        className="px-2 py-1 bg-emerald-600/90 hover:bg-emerald-500 text-white rounded text-[10px] font-semibold flex items-center gap-1 cursor-pointer shadow-xs border border-emerald-400 transition-colors"
+                        title="Add the currently selected object(s) in the scene to the Animation Timeline"
+                      >
+                        <span className="material-symbols-outlined text-xs">movie_edit</span>
+                        <span>
+                          {selectedObjects.length > 1
+                            ? `+ Timeline (${selectedObjects.length})`
+                            : '+ Timeline'}
+                        </span>
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -15169,7 +15539,7 @@ const ARTest = () => {
                                       onChange={(e) => handleUpdateGeometryParam(currentGeom.id, 'bevelEnabled', e.target.checked)}
                                       className="rounded text-purple-500 focus:ring-purple-400"
                                     />
-                                    <span>Chamfer Beveling</span>
+                                    <span>Round Beveled Edges</span>
                                   </label>
 
                                   {currentGeom.params?.bevelEnabled !== false && (
@@ -15635,6 +16005,417 @@ const ARTest = () => {
                                     step={1}
                                     color="purple"
                                   />
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
+
+                        {/* Universal Round Beveled Edges Modifier (All Shape Geometries) */}
+                        {(() => {
+                          const hasCustomTopo = Boolean(currentGeom.params?.customTopology || currentGeom.customTopology);
+                          const isVectorExtrudeMode =
+                            !hasCustomTopo &&
+                            currentGeom.type === 'vectorExtrude' &&
+                            !currentGeom.params?.inflateEnabled;
+                          // vectorExtrude in Extrude mode already displays its native Round Beveled Edges panel above
+                          if (isVectorExtrudeMode) return null;
+
+                          const isSvgShape = !hasCustomTopo && ['svg', 'svgExtrude', 'svgPath'].includes(currentGeom.type);
+                          const is2DSurface = !hasCustomTopo && ['plane', 'ring'].includes(currentGeom.type);
+                          const isPolyhedralBevel =
+                            hasCustomTopo ||
+                            ['icosahedron', 'dodecahedron', 'tetrahedron', 'sphere', 'torus', 'torusKnot', 'capsule', 'vectorRevolve', 'vectorSweep', 'vectorCarve', 'vectorInflate'].includes(currentGeom.type) ||
+                            (['cylinder', 'cone'].includes(currentGeom.type) && Number(currentGeom.params?.radialSegments ?? 32) < 12);
+                          const supportsDualToneBevel =
+                            isSvgShape ||
+                            currentGeom.type === 'plane' ||
+                            hasCustomTopo ||
+                            ['icosahedron', 'dodecahedron', 'tetrahedron'].includes(currentGeom.type) ||
+                            (['cylinder', 'cone'].includes(currentGeom.type) && Number(currentGeom.params?.radialSegments ?? 32) < 12);
+
+                          const bevelOn = isSvgShape
+                            ? currentGeom.params?.bevelEnabled !== false
+                            : Boolean(currentGeom.params?.roundBevelEnabled);
+                          const bevelRad = isSvgShape
+                            ? Number(currentGeom.params?.bevelSize ?? 0.015)
+                            : Number(currentGeom.params?.roundBevelRadius ?? 0.08);
+                          const bevelSegs = isSvgShape
+                            ? Number(currentGeom.params?.bevelSegments ?? 3)
+                            : Number(currentGeom.params?.roundBevelSegments ?? 4);
+                          const bevelThick = isSvgShape
+                            ? Number(currentGeom.params?.bevelThickness ?? 0.02)
+                            : Number(currentGeom.params?.roundBevelThickness ?? 0.06);
+                          const angleThresh = Number(currentGeom.params?.roundBevelAngleThreshold ?? 20);
+
+                          return (
+                            <div className="p-3 bg-gradient-to-br from-sky-950/35 via-neutral-900 to-indigo-950/25 border border-sky-500/35 rounded-xl space-y-2.5 shadow-sm">
+                              <label className="flex items-center justify-between cursor-pointer">
+                                <div className="flex items-center gap-2">
+                                  <span className="material-symbols-outlined text-base text-sky-400">rounded_corner</span>
+                                  <div>
+                                    <div className="text-xs font-bold text-neutral-100 flex items-center gap-1.5">
+                                      <span>Round Beveled Edges</span>
+                                      <span className={`text-[9px] px-1.5 py-0.2 rounded font-mono font-bold ${bevelOn ? 'bg-sky-500/25 text-sky-300' : 'bg-neutral-800 text-neutral-500'}`}>
+                                        {bevelOn ? `${bevelRad.toFixed(3)}m` : 'OFF'}
+                                      </span>
+                                    </div>
+                                    <span className="text-[10px] text-neutral-400 block">
+                                      Smooth circular edge fillets & rounded corners on any shape
+                                    </span>
+                                  </div>
+                                </div>
+                                <input
+                                  type="checkbox"
+                                  checked={bevelOn}
+                                  onChange={(e) => {
+                                    const checked = e.target.checked;
+                                    if (isSvgShape) {
+                                      handleUpdateGeometry(currentGeom.id, {
+                                        params: {
+                                          ...(currentGeom.params || {}),
+                                          bevelEnabled: checked,
+                                          roundBevelEnabled: checked,
+                                          bevelSize: currentGeom.params?.bevelSize ?? 0.015,
+                                          bevelThickness: currentGeom.params?.bevelThickness ?? 0.02,
+                                          bevelSegments: currentGeom.params?.bevelSegments ?? 4
+                                        }
+                                      });
+                                    } else {
+                                      handleUpdateGeometry(currentGeom.id, {
+                                        params: {
+                                          ...(currentGeom.params || {}),
+                                          roundBevelEnabled: checked,
+                                          roundBevelRadius: currentGeom.params?.roundBevelRadius ?? 0.08,
+                                          roundBevelSegments: currentGeom.params?.roundBevelSegments ?? 4,
+                                          roundBevelThickness: currentGeom.params?.roundBevelThickness ?? 0.06,
+                                          roundBevelAngleThreshold: currentGeom.params?.roundBevelAngleThreshold ?? 20
+                                        }
+                                      });
+                                    }
+                                  }}
+                                  className="rounded text-sky-500 focus:ring-sky-400 w-4 h-4 cursor-pointer"
+                                />
+                              </label>
+
+                              {bevelOn && (
+                                <div className="space-y-2.5 pt-2 border-t border-sky-500/20">
+                                  <NumberSliderInput
+                                    label="Bevel Radius"
+                                    value={bevelRad}
+                                    onChange={(val) => {
+                                      if (isSvgShape) {
+                                        handleUpdateGeometryParam(currentGeom.id, 'bevelSize', val);
+                                      } else {
+                                        handleUpdateGeometryParam(currentGeom.id, 'roundBevelRadius', val);
+                                      }
+                                    }}
+                                    min={0.005}
+                                    max={isSvgShape ? 0.15 : 0.35}
+                                    step={0.005}
+                                    unit="m"
+                                    color="sky"
+                                  />
+
+                                  <NumberSliderInput
+                                    label="Bevel Smoothness (Segments)"
+                                    value={bevelSegs}
+                                    onChange={(val) => {
+                                      if (isSvgShape) {
+                                        handleUpdateGeometryParam(currentGeom.id, 'bevelSegments', val);
+                                      } else {
+                                        handleUpdateGeometryParam(currentGeom.id, 'roundBevelSegments', val);
+                                      }
+                                    }}
+                                    min={1}
+                                    max={8}
+                                    step={1}
+                                    color="indigo"
+                                    description="1 = crisp chamfer, 3-8 = silky smooth circular round bevel"
+                                  />
+
+                                  {(is2DSurface || isSvgShape) && (
+                                    <NumberSliderInput
+                                      label="Bevel Depth / Thickness"
+                                      value={bevelThick}
+                                      onChange={(val) => {
+                                        if (isSvgShape) {
+                                          handleUpdateGeometryParam(currentGeom.id, 'bevelThickness', val);
+                                        } else {
+                                          handleUpdateGeometryParam(currentGeom.id, 'roundBevelThickness', val);
+                                        }
+                                      }}
+                                      min={0.005}
+                                      max={0.3}
+                                      step={0.005}
+                                      unit="m"
+                                      color="sky"
+                                    />
+                                  )}
+
+                                  {isPolyhedralBevel && (
+                                    <NumberSliderInput
+                                      label="Edge Angle Threshold"
+                                      value={angleThresh}
+                                      onChange={(val) => handleUpdateGeometryParam(currentGeom.id, 'roundBevelAngleThreshold', val)}
+                                      min={5}
+                                      max={60}
+                                      step={5}
+                                      unit="°"
+                                      color="purple"
+                                      description="Minimum crease angle between faces to apply round beveling"
+                                    />
+                                  )}
+
+                                  {supportsDualToneBevel && (
+                                    <div className="p-2 rounded-lg bg-neutral-950/80 border border-neutral-800 space-y-2 mt-1">
+                                      <div className="flex items-center justify-between">
+                                        <span className="text-[10px] font-bold text-neutral-300 uppercase tracking-wider flex items-center gap-1">
+                                          <span className="material-symbols-outlined text-xs text-sky-400">palette</span>
+                                          <span>Dual-Tone Bevel Material</span>
+                                        </span>
+                                        {(currentGeom.params?.bevelColor || currentGeom.bevelColor) && (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              handleUpdateGeometry(currentGeom.id, {
+                                                bevelColor: null,
+                                                bevelMetalness: undefined,
+                                                bevelRoughness: undefined,
+                                                params: {
+                                                  ...(currentGeom.params || {}),
+                                                  bevelColor: null,
+                                                  bevelMetalness: undefined,
+                                                  bevelRoughness: undefined
+                                                }
+                                              });
+                                            }}
+                                            className="text-[9px] text-red-400 hover:text-red-300 cursor-pointer"
+                                          >
+                                            Clear
+                                          </button>
+                                        )}
+                                      </div>
+                                      <div className="grid grid-cols-2 gap-2 items-center">
+                                        <div className="space-y-1">
+                                          <span className="text-[10px] text-neutral-400 block">Bevel Edge Color</span>
+                                          <div className="flex items-center gap-1.5">
+                                            <input
+                                              type="color"
+                                              value={currentGeom.params?.bevelColor || currentGeom.bevelColor || '#e2e8f0'}
+                                              onChange={(e) => {
+                                                const col = e.target.value;
+                                                handleUpdateGeometry(currentGeom.id, {
+                                                  bevelColor: col,
+                                                  params: { ...(currentGeom.params || {}), bevelColor: col }
+                                                });
+                                              }}
+                                              className="w-7 h-6 rounded border border-neutral-700 bg-transparent cursor-pointer"
+                                            />
+                                            <span className="text-[10px] font-mono text-neutral-300 uppercase">
+                                              {currentGeom.params?.bevelColor || currentGeom.bevelColor || '#e2e8f0'}
+                                            </span>
+                                          </div>
+                                        </div>
+                                        <NumberSliderInput
+                                          label="Bevel Metal"
+                                          value={currentGeom.params?.bevelMetalness ?? currentGeom.bevelMetalness ?? 0.95}
+                                          onChange={(val) => {
+                                            handleUpdateGeometry(currentGeom.id, {
+                                              bevelMetalness: val,
+                                              params: { ...(currentGeom.params || {}), bevelMetalness: val }
+                                            });
+                                          }}
+                                          min={0.0}
+                                          max={1.0}
+                                          step={0.05}
+                                          color="sky"
+                                        />
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
+
+                        {/* Universal Inflate & Curvature Controls (All Shape Geometries) */}
+                        {(() => {
+                          const hasCustomTopo = Boolean(currentGeom.params?.customTopology || currentGeom.customTopology);
+                          const isDedicatedVectorInflate =
+                            !hasCustomTopo &&
+                            (currentGeom.type === 'vectorInflate' ||
+                              (currentGeom.type === 'vectorExtrude' && Boolean(currentGeom.params?.inflateEnabled) && !currentGeom.params?.shapeInflateEnabled));
+                          // Dedicated vectorInflate Mode 2 already displays its Poisson inflation panel above
+                          if (isDedicatedVectorInflate) return null;
+
+                          const is2DSurface = !hasCustomTopo && ['plane', 'ring'].includes(currentGeom.type);
+                          const inflateOn = Boolean(currentGeom.params?.shapeInflateEnabled || (!['vectorExtrude', 'vectorInflate'].includes(currentGeom.type) && currentGeom.params?.inflateEnabled));
+                          const inflateAmt = Number(currentGeom.params?.inflateAmount ?? 0.18);
+                          const activeProfKey = currentGeom.params?.inflateProfile || currentGeom.params?.curvatureProfile || 'elliptic';
+                          const activeProf =
+                            (Array.isArray(INFLATION_PROFILES)
+                              ? INFLATION_PROFILES.find((p) => p.id === activeProfKey) || INFLATION_PROFILES[0]
+                              : INFLATION_PROFILES?.[activeProfKey]) || {
+                              id: 'elliptic',
+                              name: 'Elliptic Balloon',
+                              icon: 'bubble_chart',
+                              description: 'Classic organic puff with vertical boundary tangents and soft central dome'
+                            };
+
+                          return (
+                            <div className="p-3 bg-gradient-to-br from-teal-950/40 via-neutral-900 to-fuchsia-950/25 border border-teal-500/35 rounded-xl space-y-2.5 shadow-sm">
+                              <label className="flex items-center justify-between cursor-pointer">
+                                <div className="flex items-center gap-2">
+                                  <span className="material-symbols-outlined text-base text-teal-400">bubble_chart</span>
+                                  <div>
+                                    <div className="text-xs font-bold text-neutral-100 flex items-center gap-1.5">
+                                      <span>Inflate Controls</span>
+                                      <span className={`text-[9px] px-1.5 py-0.2 rounded font-mono font-bold ${inflateOn ? 'bg-teal-500/25 text-teal-300' : 'bg-neutral-800 text-neutral-500'}`}>
+                                        {inflateOn ? `${inflateAmt >= 0 ? '+' : ''}${inflateAmt.toFixed(2)}m` : 'OFF'}
+                                      </span>
+                                    </div>
+                                    <span className="text-[10px] text-neutral-400 block">
+                                      {is2DSurface
+                                        ? 'Puff flat surface into a watertight 3D balloon cushion'
+                                        : 'Balloon, pillow, or deflate any 3D shape along smooth normals'}
+                                    </span>
+                                  </div>
+                                </div>
+                                <input
+                                  type="checkbox"
+                                  checked={inflateOn}
+                                  onChange={(e) => {
+                                    const checked = e.target.checked;
+                                    handleUpdateGeometry(currentGeom.id, {
+                                      params: {
+                                        ...(currentGeom.params || {}),
+                                        shapeInflateEnabled: checked,
+                                        ...(!['vectorExtrude', 'vectorInflate'].includes(currentGeom.type) ? { inflateEnabled: checked } : {}),
+                                        inflateAmount: currentGeom.params?.inflateAmount ?? 0.18,
+                                        inflateProfile: currentGeom.params?.inflateProfile || 'elliptic',
+                                        inflateSmoothPasses: currentGeom.params?.inflateSmoothPasses ?? 2,
+                                        inflateResolution: currentGeom.params?.inflateResolution ?? 16,
+                                        inflateEdgePuff: currentGeom.params?.inflateEdgePuff ?? 0.25,
+                                        inflateSymmetric: currentGeom.params?.inflateSymmetric !== false,
+                                        inflateRimDepth: currentGeom.params?.inflateRimDepth ?? 0.0
+                                      }
+                                    });
+                                  }}
+                                  className="rounded text-teal-500 focus:ring-teal-400 w-4 h-4 cursor-pointer"
+                                />
+                              </label>
+
+                              {inflateOn && (
+                                <div className="space-y-2.5 pt-2 border-t border-teal-500/20">
+                                  {/* Curvature Profile Selector */}
+                                  <div className="space-y-1.5">
+                                    <div className="flex items-center justify-between">
+                                      <span className="text-[10px] font-bold text-neutral-300 uppercase tracking-wider">
+                                        Inflation Profile
+                                      </span>
+                                      <span className="text-[10px] text-teal-400 font-mono">
+                                        {activeProf?.name || 'Elliptic Balloon'}
+                                      </span>
+                                    </div>
+                                    <div className="grid grid-cols-5 gap-1">
+                                      {(Array.isArray(INFLATION_PROFILES) ? INFLATION_PROFILES : []).map((prof) => {
+                                        const isSelected = activeProfKey === prof.id;
+                                        return (
+                                          <button
+                                            key={prof.id}
+                                            type="button"
+                                            onClick={() => handleUpdateGeometryParam(currentGeom.id, 'inflateProfile', prof.id)}
+                                            className={`p-1.5 rounded-lg border flex flex-col items-center justify-center gap-1 transition-all cursor-pointer ${
+                                              isSelected
+                                                ? 'bg-teal-500/20 border-teal-400 text-teal-300 shadow-sm'
+                                                : 'bg-neutral-900/80 border-neutral-800 text-neutral-400 hover:text-neutral-200 hover:border-neutral-700'
+                                            }`}
+                                            title={`${prof.name}: ${prof.description}`}
+                                          >
+                                            <span className="material-symbols-outlined text-base">{prof.icon}</span>
+                                            <span className="text-[9px] font-medium truncate max-w-full">{prof.name.split(' ')[0]}</span>
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                    <p className="text-[10px] text-neutral-400 italic bg-neutral-950/50 p-1.5 rounded border border-neutral-800/60">
+                                      {activeProf?.description || ''}
+                                    </p>
+                                  </div>
+
+                                  <NumberSliderInput
+                                    label="Inflate Amount (Pressure / Depth)"
+                                    value={inflateAmt}
+                                    onChange={(val) => handleUpdateGeometryParam(currentGeom.id, 'inflateAmount', val)}
+                                    min={is2DSurface ? 0.02 : -0.35}
+                                    max={1.0}
+                                    step={0.02}
+                                    unit="m"
+                                    color="teal"
+                                    description={is2DSurface ? 'Peak pillow elevation at center' : 'Positive = inflate/balloon outward, Negative = deflate inward'}
+                                  />
+
+                                  {!is2DSurface && (
+                                    <NumberSliderInput
+                                      label="Edge / Seam Puff"
+                                      value={currentGeom.params?.inflateEdgePuff ?? 0.25}
+                                      onChange={(val) => handleUpdateGeometryParam(currentGeom.id, 'inflateEdgePuff', val)}
+                                      min={0.0}
+                                      max={1.0}
+                                      step={0.05}
+                                      color="purple"
+                                      description="0.0 = anchored tufted seams, 0.25 = plush balloon, 1.0 = full uniform puff"
+                                    />
+                                  )}
+
+                                  <NumberSliderInput
+                                    label="Curvature Smoothing"
+                                    value={currentGeom.params?.inflateSmoothPasses ?? 2}
+                                    onChange={(val) => handleUpdateGeometryParam(currentGeom.id, 'inflateSmoothPasses', val)}
+                                    min={0}
+                                    max={6}
+                                    step={1}
+                                    color="emerald"
+                                    description="Volume-preserving smoothing passes to relax crease seams"
+                                  />
+
+                                  <NumberSliderInput
+                                    label="Subdivision Density"
+                                    value={currentGeom.params?.inflateResolution ?? 16}
+                                    onChange={(val) => handleUpdateGeometryParam(currentGeom.id, 'inflateResolution', val)}
+                                    min={8}
+                                    max={32}
+                                    step={2}
+                                    color="sky"
+                                  />
+
+                                  {is2DSurface && (
+                                    <>
+                                      <NumberSliderInput
+                                        label="Rim Wall Depth"
+                                        value={currentGeom.params?.inflateRimDepth ?? 0.0}
+                                        onChange={(val) => handleUpdateGeometryParam(currentGeom.id, 'inflateRimDepth', val)}
+                                        min={0.0}
+                                        max={0.4}
+                                        step={0.02}
+                                        unit="m"
+                                        color="indigo"
+                                      />
+                                      <label className="flex items-center justify-between p-2 rounded-lg bg-neutral-950 border border-neutral-800 cursor-pointer hover:bg-neutral-900">
+                                        <span className="text-xs font-semibold text-neutral-200">
+                                          Dual-Sided Symmetric Pillow
+                                        </span>
+                                        <input
+                                          type="checkbox"
+                                          checked={currentGeom.params?.inflateSymmetric !== false}
+                                          onChange={(e) => handleUpdateGeometryParam(currentGeom.id, 'inflateSymmetric', e.target.checked)}
+                                          className="rounded text-teal-500 focus:ring-teal-400 w-4 h-4"
+                                        />
+                                      </label>
+                                    </>
+                                  )}
                                 </div>
                               )}
                             </div>
@@ -20335,6 +21116,20 @@ const ARTest = () => {
           )}
 
           {/* ========================================================================= */}
+          {/* TAB: NATIVE 3D ANIMATION STUDIO & KEYFRAME INSPECTOR                       */}
+          {/* ========================================================================= */}
+          {activeTab === 'animate' && (
+            <AnimationInspectorPanel
+              manager={animationManager}
+              snapshot={animSnapshot}
+              selectedTargetKey={selectedAnimTargetKey}
+              onSelectTargetKey={handleSelectAnimTargetKey}
+              onBeforeMutate={triggerUndoSnapshot}
+              onOpenTimeline={() => setIsTimelineOpen(true)}
+            />
+          )}
+
+          {/* ========================================================================= */}
           {/* TAB 6: CAMERA TARGET TRACKING & PRECISION CONTROLS                         */}
           {/* ========================================================================= */}
           {activeTab === 'tracking' && (
@@ -24739,7 +25534,25 @@ const ARTest = () => {
               surface-scatter={`enabled: ${scatterEnabled}; target: ${scatterTarget}; prototype: ${scatterPrototype}; count: ${scatterCount}; minScale: ${scatterMinScale}; maxScale: ${scatterMaxScale}; randomRotation: ${scatterRandomRotation}; normalAlign: ${scatterNormalAlign}; normalOffset: ${scatterNormalOffset}; color: ${scatterColor}; colorVariation: ${scatterColorVariation}; roughness: ${scatterRoughness}; metalness: ${scatterMetalness}; seed: ${scatterSeed};`}
             ></a-entity>
           ) : null}
+          {/* Unified Native Three.js Animation Engine Anchor */}
+          <a-entity
+            id="ar-animation-system-anchor"
+            ar-animation-system={`config: ${animationConfig ? encodeURIComponent(JSON.stringify(animationConfig)) : ''}; autoPlay: false; instanceId: artest;`}
+          ></a-entity>
         </a-scene>
+
+        {/* Collapsible & Resizable Bottom Animation Timeline / Dope Sheet Dock */}
+        {!isRenderPreviewActive && (
+          <AnimationTimelineDock
+            manager={animationManager}
+            snapshot={animSnapshot}
+            selectedTargetKey={selectedAnimTargetKey}
+            onSelectTargetKey={handleSelectAnimTargetKey}
+            onBeforeMutate={triggerUndoSnapshot}
+            isOpen={isTimelineOpen}
+            onToggleOpen={setIsTimelineOpen}
+          />
+        )}
 
         {!loading && !(localGlbUrl || arData?.arExperience?.modelUrl || arData?.gltfPath || portalEnabled || particleSystemEnabled || additionalGeometries.length > 0 || customModels.length > 0 || custom3DTexts.length > 0 || customLights.length > 0 || scatterEnabled || (scatterLayers.length > 0 && scatterLayers.some((l) => l.enabled)) || (markerVisible && markerImageUrl) || (websiteEnabled && websiteUrl)) && (
           <div className="absolute inset-0 flex flex-col items-center justify-center text-neutral-500 space-y-4 p-8 text-center pointer-events-none z-10">
@@ -24856,8 +25669,42 @@ const ARTest = () => {
         )}
 
         {/* Bottom Floating Interactive Control Pill (matching ProductViewer) */}
-        {(localGlbUrl || arData?.arExperience?.modelUrl || arData?.gltfPath) && (
+        {(localGlbUrl || arData?.arExperience?.modelUrl || arData?.gltfPath || animSnapshot?.hasAnyAnimation) && (
           <div className="absolute bottom-6 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 bg-black/85 backdrop-blur-lg px-3 py-1.5 rounded-full border border-white/15 shadow-2xl whitespace-nowrap flex-nowrap max-w-[95vw] overflow-x-auto scrollbar-none">
+            {animSnapshot?.hasAnyAnimation && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const mgr = animationManagerRef.current || animationManager;
+                    mgr?.togglePlay();
+                  }}
+                  className={`px-3 py-1.5 rounded-full text-[11px] font-mono font-bold flex items-center gap-1 transition-all cursor-pointer ${
+                    animSnapshot.isPlaying
+                      ? 'bg-amber-500 text-black'
+                      : 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                  }`}
+                  title={animSnapshot.isPlaying ? 'Pause Scene Animation' : 'Play Scene Animation'}
+                >
+                  <span className="material-symbols-outlined text-sm">
+                    {animSnapshot.isPlaying ? 'pause' : 'play_arrow'}
+                  </span>
+                  <span>{animSnapshot.isPlaying ? 'Pause Anim' : 'Play Anim'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const mgr = animationManagerRef.current || animationManager;
+                    mgr?.reset();
+                  }}
+                  className="px-2 py-1.5 rounded-full text-[11px] font-mono text-neutral-300 hover:text-white hover:bg-white/10 flex items-center gap-1 transition-all cursor-pointer"
+                  title="Restart Scene Animation"
+                >
+                  <span className="material-symbols-outlined text-sm">restart_alt</span>
+                </button>
+                <div className="w-px h-4 bg-white/20"></div>
+              </>
+            )}
             <button
               type="button"
               onClick={toggleCameraAutoRotate}

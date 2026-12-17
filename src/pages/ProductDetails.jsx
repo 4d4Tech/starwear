@@ -118,7 +118,7 @@ function ProductDetails() {
             'modelRotX', 'modelRotY', 'modelRotZ',
             'modelPosX', 'modelPosY', 'modelPosZ', 'modelRotSpeed',
             'matMetalness', 'matRoughness', 'matEmissive', 'matEmissiveIntensity',
-            'matWireframe', 'matOpacity', 'meshOverrides', 'scatterLayers', 'customModels'
+            'matWireframe', 'matOpacity', 'meshOverrides', 'scatterLayers', 'customModels', 'animationConfig'
           ];
           keys.forEach((k) => {
             if (data[k] !== undefined && data[k] !== null) res[k] = data[k];
@@ -151,7 +151,13 @@ function ProductDetails() {
                 : (Array.isArray(mergedConfig.additionalGeometries) ? mergedConfig.additionalGeometries : []),
               scatterLayers: (Array.isArray(bLighting.scatterLayers) && bLighting.scatterLayers.length > 0)
                 ? bLighting.scatterLayers
-                : (Array.isArray(mergedConfig.scatterLayers) ? mergedConfig.scatterLayers : [])
+                : (Array.isArray(mergedConfig.scatterLayers) ? mergedConfig.scatterLayers : []),
+              animationConfig:
+                bLighting.animationConfig ||
+                bData?.animationConfig ||
+                bData?.ar_config?.animationConfig ||
+                mergedConfig.animationConfig ||
+                null
             };
           }
         } catch (bErr) {

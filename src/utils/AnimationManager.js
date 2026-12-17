@@ -1,0 +1,1905 @@
+/**
+ * AnimationManager.js
+ *
+ * Headless, decoupled Three.js Animation Engine for Star weAR Studio (ARTest)
+ * and Live WebAR Marker Experiences (ARExperience).
+ *
+ * Wraps Three.js native AnimationMixer, AnimationClip, AnimationAction, and
+ * KeyframeTrack classes while maintaining cross-bundle compatibility between
+ * standard `three` and `AFRAME.THREE` (`super-three`).
+ */
+
+import * as THREE from 'three';
+
+export const ANIMATION_LOOP_MODES = [
+  { id: 'repeat', label: 'Loop Repeat', icon: 'repeat' },
+  { id: 'once', label: 'Play Once', icon: 'trending_flat' },
+  { id: 'pingpong', label: 'Ping-Pong', icon: 'sync_alt' }
+];
+
+export const INTERPOLATION_MODES = [
+  { id: 'linear', label: 'Linear' },
+  { id: 'smooth', label: 'Smooth (Cubic)' },
+  { id: 'step', label: 'Step (Discrete)' }
+];
+
+export const ANIMATABLE_PROPERTIES = [
+  { path: 'position', label: 'Position', type: 'vector', icon: 'open_with', color: '#38bdf8' },
+  { path: 'quaternion', label: 'Rotation', type: 'quaternion', icon: 'rotate_right', color: '#c084fc' },
+  { path: 'scale', label: 'Scale', type: 'vector', icon: 'zoom_out_map', color: '#34d399' },
+  { path: 'visible', label: 'Visibility', type: 'boolean', icon: 'visibility', color: '#fbbf24' },
+  { path: 'material.opacity', label: 'Opacity', type: 'number', icon: 'opacity', color: '#60a5fa' },
+  { path: 'material.color', label: 'Base Color', type: 'color', icon: 'palette', color: '#f472b6' },
+  { path: 'material.emissiveIntensity', label: 'Emissive Glow', type: 'number', icon: 'flare', color: '#fb923c' },
+  { path: 'material.roughness', label: 'Roughness', type: 'number', icon: 'texture', color: '#94a3b8' },
+  { path: 'intensity', label: 'Light Intensity', type: 'number', icon: 'wb_sunny', color: '#facc15', targetTypes: ['light'] },
+  { path: 'color', label: 'Light Color', type: 'color', icon: 'palette', color: '#f472b6', targetTypes: ['light'] }
+];
+
+export const TARGET_TYPE_META = {
+  geometry: { label: 'Shape', category: 'Shapes & Geometries', icon: 'category', color: '#38bdf8' },
+  text3d: { label: '3D Text', category: '3D Typography', icon: 'title', color: '#a78bfa' },
+  model: { label: 'Primary Model', category: '3D Models & Parts', icon: 'view_in_ar', color: '#818cf8' },
+  customModel: { label: 'External Model', category: '3D Models & Parts', icon: 'deployed_code', color: '#6366f1' },
+  mesh: { label: 'Model Part', category: '3D Models & Parts', icon: 'polyline', color: '#94a3b8' },
+  light: { label: 'Light', category: 'Lights', icon: 'light_mode', color: '#facc15' },
+  scatterLayer: { label: 'Scatter Layer', category: 'Effects & Layers', icon: 'grain', color: '#4ade80' },
+  portal: { label: 'AR Portal', category: 'Effects & Layers', icon: 'door_front', color: '#c084fc' },
+  particles: { label: 'Particles', category: 'Effects & Layers', icon: 'auto_awesome', color: '#2dd4bf' },
+  websiteLayer: { label: 'Web Layer', category: 'Effects & Layers', icon: 'language', color: '#60a5fa' },
+  object: { label: 'Object', category: 'Scene Objects', icon: 'widgets', color: '#94a3b8' }
+};
+
+export function getAnimatablePropertiesForTarget(targetOrType) {
+  const type = typeof targetOrType === 'string' ? targetOrType : (targetOrType?.type || 'object');
+  const hasMaterial = typeof targetOrType === 'object' ? targetOrType?.hasMaterial !== false : true;
+  if (type === 'light') {
+    return ANIMATABLE_PROPERTIES.filter((p) =>
+      ['position', 'quaternion', 'intensity', 'color', 'visible'].includes(p.path)
+    );
+  }
+  return ANIMATABLE_PROPERTIES.filter((p) => {
+    if (Array.isArray(p.targetTypes) && !p.targetTypes.includes(type)) return false;
+    if (p.path.startsWith('material.') && !hasMaterial) return false;
+    return true;
+  });
+}
+
+export const QUICK_MOTION_PRESETS = [
+  { id: 'float', name: 'Float / Levitate', icon: 'air', description: 'Smooth vertical hover bobbing loop' },
+  { id: 'spin', name: 'Spin 360°', icon: '360', description: 'Continuous 360° Y-axis turntable rotation' },
+  { id: 'pulse', name: 'Pulse / Breathe', icon: 'favorite', description: 'Gentle rhythmic scale breathing' },
+  { id: 'bounce', name: 'Elastic Bounce', icon: 'sports_basketball', description: 'Lively vertical bounce with squash & stretch' },
+  { id: 'swing', name: 'Pendulum Swing', icon: 'motion_photos_on', description: 'Smooth rocking tilt oscillation' },
+  { id: 'popIn', name: 'Pop-In Entrance', icon: 'auto_awesome', description: 'Scale-up reveal entrance with gentle overshoot' },
+  { id: 'fadeIn', name: 'Fade In', icon: 'gradient', description: 'Smooth opacity reveal from invisible to solid' }
+];
+
+const TIME_EPSILON = 0.018;
+
+function getThreeLib(preferred) {
+  if (preferred && typeof preferred.AnimationMixer === 'function') return preferred;
+  if (typeof window !== 'undefined' && window.AFRAME?.THREE && typeof window.AFRAME.THREE.AnimationMixer === 'function') {
+    return window.AFRAME.THREE;
+  }
+  return THREE;
+}
+
+function resolveLoopConstant(mode, T) {
+  switch (mode) {
+    case 'once':
+      return T.LoopOnce;
+    case 'pingpong':
+      return T.LoopPingPong;
+    case 'repeat':
+    default:
+      return T.LoopRepeat;
+  }
+}
+
+function resolveInterpolationConstant(mode, T) {
+  switch (mode) {
+    case 'smooth':
+      return T.InterpolateSmooth;
+    case 'step':
+    case 'discrete':
+      return T.InterpolateDiscrete;
+    case 'linear':
+    default:
+      return T.InterpolateLinear;
+  }
+}
+
+function interpolationConstantToId(val, T) {
+  if (val === T.InterpolateSmooth || val === THREE.InterpolateSmooth) return 'smooth';
+  if (val === T.InterpolateDiscrete || val === THREE.InterpolateDiscrete) return 'step';
+  return 'linear';
+}
+
+function normalizePropertyPath(rawPath) {
+  const cleaned = String(rawPath || '').replace(/^\./, '');
+  const matIdx = cleaned.indexOf('material.');
+  if (matIdx > 0) {
+    return cleaned.slice(matIdx);
+  }
+  return cleaned;
+}
+
+function getPropertyMeta(propertyPath) {
+  const norm = normalizePropertyPath(propertyPath);
+  const direct = ANIMATABLE_PROPERTIES.find((p) => p.path === norm);
+  if (direct) return direct;
+  if (norm.includes('morphTargetInfluences[')) {
+    const match = norm.match(/morphTargetInfluences\[(\d+)\]/);
+    return {
+      path: norm,
+      label: match ? `Morph #${match[1]}` : 'Morph Target',
+      type: 'number',
+      icon: 'face',
+      color: '#f43f5e'
+    };
+  }
+  return { path: norm, label: norm, type: 'number', icon: 'tune', color: '#94a3b8' };
+}
+
+function createTrackForType(propertyPath, times, values, type, interpMode, T) {
+  const interp = resolveInterpolationConstant(interpMode, T);
+  let track;
+  switch (type) {
+    case 'vector':
+      track = new T.VectorKeyframeTrack(propertyPath, times, values, interp);
+      break;
+    case 'quaternion': {
+      // Three.js QuaternionKeyframeTrack uses SLERP for InterpolateLinear and does not support InterpolateSmooth
+      const qInterp = interp === T.InterpolateSmooth ? T.InterpolateLinear : interp;
+      track = new T.QuaternionKeyframeTrack(propertyPath, times, values, qInterp);
+      break;
+    }
+    case 'boolean':
+      track = new T.BooleanKeyframeTrack(propertyPath, times, values);
+      break;
+    case 'color':
+      track = new T.ColorKeyframeTrack(propertyPath, times, values, interp);
+      break;
+    case 'number':
+    default:
+      track = new T.NumberKeyframeTrack(propertyPath, times, values, interp);
+      break;
+  }
+  return track;
+}
+
+function getValueStrideForType(type) {
+  if (type === 'quaternion') return 4;
+  if (type === 'vector' || type === 'color') return 3;
+  return 1;
+}
+
+function reconstructClipInThreeLib(clipData, T) {
+  if (!clipData) return null;
+  // Already a valid clip instance in T
+  if (clipData instanceof T.AnimationClip) return clipData;
+
+  const json = typeof clipData.toJSON === 'function' ? clipData.toJSON() : clipData;
+  if (!json || !Array.isArray(json.tracks)) return null;
+
+  try {
+    if (typeof T.AnimationClip?.parse === 'function') {
+      const parsed = T.AnimationClip.parse(json);
+      if (parsed) return parsed;
+    }
+  } catch {
+    // Fall through to manual track reconstruction
+  }
+
+  const tracks = [];
+  for (const tJson of json.tracks) {
+    if (!tJson || !tJson.name || !Array.isArray(tJson.times) || !Array.isArray(tJson.values)) continue;
+    const tType = String(tJson.type || 'number').toLowerCase();
+    let trackType = 'number';
+    if (tType.includes('quaternion')) trackType = 'quaternion';
+    else if (tType.includes('vector')) trackType = 'vector';
+    else if (tType.includes('bool')) trackType = 'boolean';
+    else if (tType.includes('color')) trackType = 'color';
+
+    const interpId = interpolationConstantToId(tJson.interpolation, T);
+    tracks.push(createTrackForType(tJson.name, tJson.times, tJson.values, trackType, interpId, T));
+  }
+
+  return new T.AnimationClip(json.name || 'Clip', typeof json.duration === 'number' ? json.duration : -1, tracks);
+}
+
+/**
+ * Formats seconds into MM:SS:FF timecode string
+ */
+export function formatTimecode(seconds, fps = 30) {
+  const safe = Math.max(0, Number(seconds) || 0);
+  const mins = Math.floor(safe / 60);
+  const secs = Math.floor(safe % 60);
+  const frames = Math.floor((safe - Math.floor(safe)) * fps);
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}:${String(frames).padStart(2, '0')}`;
+}
+
+/**
+ * Central Headless Animation Engine
+ */
+export class AnimationManager {
+  constructor(options = {}) {
+    this.THREE_LIB = getThreeLib(options.THREE_LIB);
+
+    // Mixer registry keyed by object.uuid
+    this.mixers = new Map(); // uuid -> THREE.AnimationMixer
+    // Target entries keyed by stable semantic targetKey (e.g. 'model', 'geometry:geom_1', 'customModel:model_1', 'text3d:txt_1')
+    this.targets = new Map(); // targetKey -> TargetEntry
+    this.uuidToTargetKey = new Map(); // object.uuid -> targetKey
+
+    // Serialized clip configs awaiting target mount (e.g. async GLTF loading in ARExperience or ARTest)
+    this.pendingConfigs = new Map(); // targetKey -> serialized target data
+    // Explicit user-pinned timeline targets (so existing scene objects stay on the timeline even before keyframes exist)
+    this.timelineTargetKeys = new Set();
+
+    // Global Timeline & Playback State
+    this.currentTime = 0;
+    this.duration = Number(options.duration ?? 5.0);
+    this.fps = Number(options.fps ?? 30);
+    this.isPlaying = Boolean(options.isPlaying ?? false);
+    this.loopMode = options.loopMode || 'repeat'; // 'repeat' | 'once' | 'pingpong'
+    this.playbackSpeed = Number(options.playbackSpeed ?? 1.0);
+    this.autoKeyEnabled = Boolean(options.autoKeyEnabled ?? false);
+    this.autoPlayOnMarker = options.autoPlayOnMarker !== false;
+    this.showArControls = options.showArControls !== false;
+
+    this._pingPongDir = 1;
+    this._listeners = new Set();
+    this._lastNotifyMs = 0;
+    this._revision = 0;
+  }
+
+  setThreeLib(threeLib) {
+    this.THREE_LIB = getThreeLib(threeLib);
+  }
+
+  subscribe(fn) {
+    if (typeof fn === 'function') {
+      this._listeners.add(fn);
+      return () => this._listeners.delete(fn);
+    }
+    return () => {};
+  }
+
+  _notify(force = true) {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (!force && now - this._lastNotifyMs < 32) return; // ~30fps UI sync during playback
+    this._lastNotifyMs = now;
+    if (force) this._revision++;
+    const snapshot = this.getSnapshot();
+    this._listeners.forEach((fn) => {
+      try {
+        fn(snapshot);
+      } catch (err) {
+        console.warn('[AnimationManager] subscriber error:', err);
+      }
+    });
+  }
+
+  /**
+   * Scans an Object3D subtree for morph targets (blendshapes) and skeletal meshes.
+   */
+  _inspectObjectCapabilities(object3D) {
+    const morphTargets = [];
+    let hasSkeleton = false;
+    let firstMaterialMesh = null;
+
+    if (!object3D || typeof object3D.traverse !== 'function') {
+      return { morphTargets, hasSkeleton, firstMaterialMesh };
+    }
+
+    object3D.traverse((node) => {
+      if (node.isSkinnedMesh) {
+        hasSkeleton = true;
+      }
+      if (node.isMesh && !firstMaterialMesh && node.material) {
+        firstMaterialMesh = node;
+      }
+      if (node.isMesh && node.morphTargetDictionary && node.morphTargetInfluences) {
+        if (!node.name) {
+          node.name = `morph_mesh_${node.uuid.slice(0, 6)}`;
+        }
+        Object.entries(node.morphTargetDictionary).forEach(([morphName, index]) => {
+          const trackPath =
+            node === object3D
+              ? `.morphTargetInfluences[${index}]`
+              : `${node.name}.morphTargetInfluences[${index}]`;
+          morphTargets.push({
+            meshUuid: node.uuid,
+            meshName: node.name,
+            name: morphName,
+            index,
+            trackPath,
+            value: Number(node.morphTargetInfluences[index] ?? 0)
+          });
+        });
+      }
+    });
+
+    return { morphTargets, hasSkeleton, firstMaterialMesh };
+  }
+
+  /**
+   * Registers an animated root THREE.Object3D (imported GLB or studio-created geometry/text/group).
+   */
+  registerObject(targetKey, object3D, options = {}) {
+    if (!targetKey || !object3D) return null;
+    const T = getThreeLib(options.THREE_LIB || this.THREE_LIB);
+    this.THREE_LIB = T;
+
+    const existing = this.targets.get(targetKey);
+    if (existing && existing.object === object3D) {
+      // Update display name/metadata and check if new embedded clips appeared
+      if (options.name) existing.name = options.name;
+      if (options.meshUuid) existing.meshUuid = options.meshUuid;
+      if (Array.isArray(options.embeddedClips) && options.embeddedClips.length > 0) {
+        this._ingestEmbeddedClips(existing, options.embeddedClips, T);
+      }
+      return existing;
+    }
+
+    // If the same targetKey was bound to a stale/replaced Object3D, preserve its custom clips & rebind!
+    let preservedClips = null;
+    if (existing) {
+      preservedClips = this._serializeTargetClips(existing);
+      this.unregisterObject(targetKey, { silent: true, keepTimelineMembership: true });
+    }
+
+    const mixer = new T.AnimationMixer(object3D);
+    this.mixers.set(object3D.uuid, mixer);
+    this.uuidToTargetKey.set(object3D.uuid, targetKey);
+
+    const caps = this._inspectObjectCapabilities(object3D);
+
+    const entry = {
+      targetKey,
+      uuid: object3D.uuid,
+      meshUuid: options.meshUuid || (options.type === 'mesh' ? object3D.uuid : null),
+      name: options.name || object3D.name || targetKey,
+      type: options.type || 'object',
+      object: object3D,
+      mixer,
+      clips: [], // Array of ClipRecord
+      activeClipId: null,
+      morphTargets: caps.morphTargets,
+      hasSkeleton: caps.hasSkeleton,
+      firstMaterialMesh: caps.firstMaterialMesh,
+      restPose: {
+        position: [object3D.position.x, object3D.position.y, object3D.position.z],
+        quaternion: [object3D.quaternion.x, object3D.quaternion.y, object3D.quaternion.z, object3D.quaternion.w],
+        scale: [object3D.scale.x, object3D.scale.y, object3D.scale.z],
+        visible: object3D.visible !== false,
+        ...(object3D.isLight ? { intensity: Number(object3D.intensity ?? 1) } : {})
+      }
+    };
+
+    this.targets.set(targetKey, entry);
+
+    // 1. Ingest embedded GLTF/FBX animations if present
+    const embedded =
+      Array.isArray(options.embeddedClips) && options.embeddedClips.length > 0
+        ? options.embeddedClips
+        : (Array.isArray(object3D.animations) && object3D.animations.length > 0
+          ? object3D.animations
+          : (Array.isArray(object3D.userData?.animations) ? object3D.userData.animations : []));
+
+    if (embedded.length > 0) {
+      this._ingestEmbeddedClips(entry, embedded, T);
+    }
+
+    // 2. Rehydrate pending saved config OR preserved custom clips from replaced mesh
+    const savedConfig = this.pendingConfigs.get(targetKey) || preservedClips;
+    if (savedConfig) {
+      this._applySerializedTargetConfig(entry, savedConfig, T);
+      this.pendingConfigs.delete(targetKey);
+    }
+
+    this._syncTargetActions(entry);
+    if (this.currentTime > 0 || entry.clips.some((c) => c.enabled)) {
+      this._evaluateTargetAtTime(entry, this.currentTime);
+    }
+
+    this._notify(true);
+    return entry;
+  }
+
+  _ingestEmbeddedClips(entry, rawClips, T) {
+    let added = false;
+    rawClips.forEach((rawClip, idx) => {
+      if (!rawClip) return;
+      const clipName = rawClip.name || `Embedded Clip ${idx + 1}`;
+      const clipId = `embedded_${idx}_${clipName.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+      if (entry.clips.some((c) => c.id === clipId)) return;
+
+      const threeClip = reconstructClipInThreeLib(rawClip, T);
+      if (!threeClip) return;
+
+      const record = {
+        id: clipId,
+        name: clipName,
+        isEmbedded: true,
+        clip: threeClip,
+        duration: Math.max(0.1, Number(threeClip.duration) || 1.0),
+        loopMode: 'repeat',
+        clampWhenFinished: true,
+        timeScale: 1.0,
+        weight: idx === 0 ? 1.0 : 0.0,
+        blendMode: 'normal',
+        enabled: idx === 0,
+        mutedTracks: {},
+        soloTracks: {},
+        action: null
+      };
+      entry.clips.push(record);
+      if (!entry.activeClipId) entry.activeClipId = clipId;
+      if (record.duration > this.duration) {
+        this.duration = Math.ceil(record.duration * 10) / 10;
+      }
+      added = true;
+    });
+    if (added) {
+      this._syncTargetActions(entry);
+    }
+  }
+
+  /**
+   * Unregisters an object on deletion, stopping all actions and uncaching its root from the mixer.
+   */
+  unregisterObject(targetKeyOrUuid, options = {}) {
+    let targetKey = targetKeyOrUuid;
+    if (!this.targets.has(targetKey) && this.uuidToTargetKey.has(targetKeyOrUuid)) {
+      targetKey = this.uuidToTargetKey.get(targetKeyOrUuid);
+    }
+    const entry = this.targets.get(targetKey);
+    if (!entry) return;
+
+    try {
+      entry.mixer.stopAllAction();
+      entry.mixer.uncacheRoot(entry.object);
+    } catch (err) {
+      console.warn('[AnimationManager] cleanup warning:', err);
+    }
+
+    this.mixers.delete(entry.uuid);
+    this.uuidToTargetKey.delete(entry.uuid);
+    this.targets.delete(targetKey);
+    if (!options.keepTimelineMembership) {
+      this.timelineTargetKeys.delete(targetKey);
+    }
+
+    if (!options.silent) {
+      this._notify(true);
+    }
+  }
+
+  /**
+   * Explicitly pins one or more existing scene objects onto the animation timeline
+   * so the user can see, expand, and keyframe them without losing them on selection change.
+   */
+  addToTimeline(targetKey) {
+    if (!targetKey) return false;
+    this.timelineTargetKeys.add(targetKey);
+    this._notify(true);
+    return true;
+  }
+
+  addTargetsToTimeline(targetKeys = []) {
+    if (!Array.isArray(targetKeys) || targetKeys.length === 0) return 0;
+    let added = 0;
+    targetKeys.forEach((key) => {
+      if (key && !this.timelineTargetKeys.has(key)) {
+        this.timelineTargetKeys.add(key);
+        added++;
+      }
+    });
+    if (added > 0 || targetKeys.length > 0) this._notify(true);
+    return added;
+  }
+
+  removeFromTimeline(targetKey, options = {}) {
+    if (!targetKey) return;
+    const entry = this.targets.get(targetKey);
+    this.timelineTargetKeys.delete(targetKey);
+    if (options.clearClips && entry) {
+      const customIds = entry.clips.filter((c) => !c.isEmbedded).map((c) => c.id);
+      customIds.forEach((id) => this.deleteClip(targetKey, id));
+      if (entry.clips.length === 0) {
+        this.restoreRestPose(targetKey);
+      }
+    }
+    this._notify(true);
+  }
+
+  isInTimeline(targetKey) {
+    const entry = this.targets.get(targetKey);
+    if (!entry) return false;
+    return this.timelineTargetKeys.has(targetKey) || entry.clips.length > 0;
+  }
+
+  /**
+   * Prunes any registered targets whose keys are no longer in `validKeysSet`.
+   */
+  pruneTargets(validKeysSet) {
+    let removed = false;
+    for (const key of Array.from(this.targets.keys())) {
+      if (!validKeysSet.has(key)) {
+        this.unregisterObject(key, { silent: true, keepTimelineMembership: true });
+        removed = true;
+      }
+    }
+    if (removed) this._notify(true);
+  }
+
+  /**
+   * Updates restPose snapshot when user manually repositions an un-animated object via gizmo/sliders.
+   */
+  captureRestPose(targetKey) {
+    const entry = this.targets.get(targetKey);
+    if (!entry || !entry.object) return;
+    const o = entry.object;
+    entry.restPose = {
+      position: [o.position.x, o.position.y, o.position.z],
+      quaternion: [o.quaternion.x, o.quaternion.y, o.quaternion.z, o.quaternion.w],
+      scale: [o.scale.x, o.scale.y, o.scale.z],
+      visible: o.visible !== false
+    };
+  }
+
+  /**
+   * Restores an object's resting pose (used when all clips are disabled/deleted or reset).
+   */
+  restoreRestPose(targetKey) {
+    const entry = this.targets.get(targetKey);
+    if (!entry || !entry.object || !entry.restPose) return;
+    const o = entry.object;
+    const rp = entry.restPose;
+    o.position.set(rp.position[0], rp.position[1], rp.position[2]);
+    o.quaternion.set(rp.quaternion[0], rp.quaternion[1], rp.quaternion[2], rp.quaternion[3]);
+    o.scale.set(rp.scale[0], rp.scale[1], rp.scale[2]);
+    o.visible = rp.visible;
+    o.updateMatrixWorld(true);
+  }
+
+  // ============================================================================
+  // CLIP MANAGEMENT (Custom & Embedded)
+  // ============================================================================
+
+  createCustomClip(targetKey, name = null, duration = null) {
+    const entry = this.targets.get(targetKey);
+    if (!entry) return null;
+    const T = this.THREE_LIB;
+
+    const clipNum = entry.clips.filter((c) => !c.isEmbedded).length + 1;
+    const clipName = name || `Clip ${clipNum}`;
+    const clipDur = Math.max(0.2, Number(duration ?? this.duration ?? 4.0));
+    const clipId = `clip_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const isCustomDurLocked = duration !== null && duration !== undefined && Math.abs(Number(duration) - this.duration) > 0.001;
+
+    const clip = new T.AnimationClip(clipName, clipDur, []);
+    const record = {
+      id: clipId,
+      name: clipName,
+      isEmbedded: false,
+      customDurationLocked: isCustomDurLocked,
+      clip,
+      duration: clipDur,
+      loopMode: 'repeat',
+      clampWhenFinished: true,
+      timeScale: 1.0,
+      weight: 1.0,
+      blendMode: 'normal',
+      enabled: true,
+      mutedTracks: {},
+      soloTracks: {},
+      action: null
+    };
+
+    // Disable previous clips by default unless user explicitly layers multiple
+    if (entry.clips.length === 0) {
+      record.enabled = true;
+    }
+
+    entry.clips.push(record);
+    entry.activeClipId = clipId;
+    this.timelineTargetKeys.add(targetKey);
+    this._syncTargetActions(entry);
+    this._notify(true);
+    return record;
+  }
+
+  duplicateClipAsEditable(targetKey, clipId) {
+    const entry = this.targets.get(targetKey);
+    if (!entry) return null;
+    const src = entry.clips.find((c) => c.id === clipId);
+    if (!src) return null;
+    const T = this.THREE_LIB;
+
+    const clonedClip = reconstructClipInThreeLib(src.clip, T);
+    if (!clonedClip) return null;
+    clonedClip.name = `${src.name} (Copy)`;
+
+    const newId = `clip_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const record = {
+      id: newId,
+      name: clonedClip.name,
+      isEmbedded: false,
+      clip: clonedClip,
+      duration: src.duration,
+      loopMode: src.loopMode,
+      clampWhenFinished: src.clampWhenFinished,
+      timeScale: src.timeScale,
+      weight: 1.0,
+      blendMode: src.blendMode,
+      enabled: true,
+      mutedTracks: { ...src.mutedTracks },
+      soloTracks: { ...src.soloTracks },
+      action: null
+    };
+
+    // Disable original so user edits the duplicate cleanly
+    src.enabled = false;
+    src.weight = 0;
+
+    entry.clips.push(record);
+    entry.activeClipId = newId;
+    this._syncTargetActions(entry);
+    this._evaluateTargetAtTime(entry, this.currentTime);
+    this._notify(true);
+    return record;
+  }
+
+  renameClip(targetKey, clipId, newName) {
+    const entry = this.targets.get(targetKey);
+    if (!entry) return;
+    const rec = entry.clips.find((c) => c.id === clipId);
+    if (!rec) return;
+    const clean = String(newName || '').trim() || rec.name;
+    rec.name = clean;
+    if (rec.clip) rec.clip.name = clean;
+    this._notify(true);
+  }
+
+  deleteClip(targetKey, clipId) {
+    const entry = this.targets.get(targetKey);
+    if (!entry) return;
+    const idx = entry.clips.findIndex((c) => c.id === clipId);
+    if (idx === -1) return;
+    const rec = entry.clips[idx];
+
+    if (rec.action) {
+      rec.action.stop();
+      entry.mixer.uncacheAction(rec.clip, entry.object);
+      entry.mixer.uncacheClip(rec.clip);
+    }
+
+    entry.clips.splice(idx, 1);
+    if (entry.activeClipId === clipId) {
+      entry.activeClipId = entry.clips[0]?.id || null;
+      if (entry.clips[0]) {
+        entry.clips[0].enabled = true;
+        entry.clips[0].weight = 1.0;
+      }
+    }
+
+    if (entry.clips.length === 0) {
+      this.restoreRestPose(targetKey);
+    } else {
+      this._syncTargetActions(entry);
+      this._evaluateTargetAtTime(entry, this.currentTime);
+    }
+    this._notify(true);
+  }
+
+  setActiveClip(targetKey, clipId, options = {}) {
+    const entry = this.targets.get(targetKey);
+    if (!entry) return;
+    const targetRec = entry.clips.find((c) => c.id === clipId);
+    if (!targetRec) return;
+
+    const prevId = entry.activeClipId;
+    entry.activeClipId = clipId;
+
+    if (options.crossfadeDuration > 0 && prevId && prevId !== clipId) {
+      this.crossfadeTo(targetKey, prevId, clipId, options.crossfadeDuration, options.warp !== false);
+      return;
+    }
+
+    if (!options.keepOthers) {
+      entry.clips.forEach((c) => {
+        c.enabled = c.id === clipId;
+        c.weight = c.id === clipId ? 1.0 : 0.0;
+      });
+    } else {
+      targetRec.enabled = true;
+      if (targetRec.weight <= 0) targetRec.weight = 1.0;
+    }
+
+    this._syncTargetActions(entry);
+    if (!this.isPlaying) {
+      this._evaluateTargetAtTime(entry, this.currentTime);
+    }
+    this._notify(true);
+  }
+
+  updateClipSettings(targetKey, clipId, updates = {}) {
+    const entry = this.targets.get(targetKey);
+    if (!entry) return;
+    const rec = entry.clips.find((c) => c.id === clipId);
+    if (!rec) return;
+
+    if (updates.duration !== undefined) {
+      const d = Math.max(0.1, Number(updates.duration) || 1.0);
+      rec.duration = d;
+      rec.customDurationLocked = true;
+      if (rec.clip) rec.clip.duration = d;
+      if (rec._runtimeClip) rec._runtimeClip.duration = d;
+    }
+    if (updates.loopMode !== undefined) rec.loopMode = updates.loopMode;
+    if (updates.clampWhenFinished !== undefined) rec.clampWhenFinished = Boolean(updates.clampWhenFinished);
+    if (updates.timeScale !== undefined) rec.timeScale = Number(updates.timeScale);
+    if (updates.weight !== undefined) rec.weight = Math.max(0, Math.min(1, Number(updates.weight)));
+    if (updates.blendMode !== undefined) rec.blendMode = updates.blendMode;
+    if (updates.enabled !== undefined) {
+      rec.enabled = Boolean(updates.enabled);
+      if (rec.enabled && rec.weight <= 0) rec.weight = 1.0;
+    }
+
+    this._syncTargetActions(entry);
+    if (!this.isPlaying) {
+      this._evaluateTargetAtTime(entry, this.currentTime);
+    }
+    this._notify(true);
+  }
+
+  /**
+   * Smoothly crossfades from one clip to another on the same object.
+   */
+  crossfadeTo(targetKey, fromClipId, toClipId, durationSec = 0.4, warp = true) {
+    const entry = this.targets.get(targetKey);
+    if (!entry) return;
+    const fromRec = entry.clips.find((c) => c.id === fromClipId);
+    const toRec = entry.clips.find((c) => c.id === toClipId);
+    if (!toRec) return;
+
+    entry.activeClipId = toClipId;
+    toRec.enabled = true;
+    toRec.weight = 1.0;
+
+    if (!toRec.action) {
+      this._buildActionForRecord(entry, toRec);
+    }
+
+    if (fromRec && fromRec !== toRec && fromRec.action && toRec.action) {
+      const fadeSec = Math.max(0.05, Number(durationSec) || 0.4);
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      entry._crossfadeUntilMs = now + fadeSec * 1000 + 80;
+      toRec.action.reset();
+      toRec.action.enabled = true;
+      toRec.action.setEffectiveTimeScale(toRec.timeScale);
+      toRec.action.setEffectiveWeight(1.0);
+      toRec.action.play();
+      fromRec.action.crossFadeTo(toRec.action, fadeSec, Boolean(warp));
+      fromRec.enabled = false;
+      fromRec.weight = 0;
+      if (!this.isPlaying) {
+        this.isPlaying = true;
+      }
+    } else {
+      entry.clips.forEach((c) => {
+        c.enabled = c.id === toClipId;
+        c.weight = c.id === toClipId ? 1.0 : 0;
+      });
+      this._syncTargetActions(entry);
+    }
+
+    this._notify(true);
+  }
+
+  // ============================================================================
+  // KEYFRAME & TRACK AUTHORING (Section 4)
+  // ============================================================================
+
+  /**
+   * Reads the live property value directly from the target Object3D for keyframe capture.
+   */
+  readPropertyValue(targetKey, rawPropertyPath) {
+    const entry = this.targets.get(targetKey);
+    if (!entry || !entry.object) return null;
+    const obj = entry.object;
+    const propertyPath = normalizePropertyPath(rawPropertyPath);
+
+    if (propertyPath === 'position') {
+      return [obj.position.x, obj.position.y, obj.position.z];
+    }
+    if (propertyPath === 'quaternion') {
+      return [obj.quaternion.x, obj.quaternion.y, obj.quaternion.z, obj.quaternion.w];
+    }
+    if (propertyPath === 'scale') {
+      return [obj.scale.x, obj.scale.y, obj.scale.z];
+    }
+    if (propertyPath === 'visible') {
+      return [obj.visible !== false];
+    }
+    if (propertyPath === 'intensity' && obj.isLight) {
+      return [Number(obj.intensity ?? 1)];
+    }
+    if (propertyPath === 'color' && obj.isLight && obj.color) {
+      return [obj.color.r, obj.color.g, obj.color.b];
+    }
+
+    if (propertyPath.startsWith('material.')) {
+      const matProp = propertyPath.slice('material.'.length);
+      const mesh = obj.isMesh ? obj : entry.firstMaterialMesh;
+      const mat = Array.isArray(mesh?.material) ? mesh.material[0] : mesh?.material;
+      if (!mat) return null;
+      if (matProp === 'color') {
+        const c = mat.color || { r: 1, g: 1, b: 1 };
+        return [c.r, c.g, c.b];
+      }
+      if (matProp === 'opacity') return [Number(mat.opacity ?? 1)];
+      if (matProp === 'emissiveIntensity') return [Number(mat.emissiveIntensity ?? 0)];
+      if (matProp === 'roughness') return [Number(mat.roughness ?? 0.5)];
+      return [Number(mat[matProp] ?? 0)];
+    }
+
+    if (propertyPath.includes('morphTargetInfluences[')) {
+      const mt = entry.morphTargets.find((m) => m.trackPath === propertyPath);
+      if (mt) {
+        let val = mt.value;
+        obj.traverse((node) => {
+          if (node.uuid === mt.meshUuid && node.morphTargetInfluences) {
+            val = Number(node.morphTargetInfluences[mt.index] ?? 0);
+          }
+        });
+        return [val];
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * Resolves the canonical Three.js PropertyBinding track name for a given property on an object.
+   * For Group objects animating material properties, targets the first child Mesh name automatically.
+   */
+  _resolveTrackName(entry, rawPropertyPath) {
+    const propertyPath = normalizePropertyPath(rawPropertyPath);
+    if (propertyPath.startsWith('material.') && !entry.object.isMesh && entry.firstMaterialMesh) {
+      if (!entry.firstMaterialMesh.name) {
+        entry.firstMaterialMesh.name = `mat_mesh_${entry.firstMaterialMesh.uuid.slice(0, 6)}`;
+      }
+      return `${entry.firstMaterialMesh.name}.${propertyPath}`;
+    }
+    if (propertyPath.startsWith('.') || propertyPath.includes('.morphTargetInfluences[')) {
+      return propertyPath;
+    }
+    return `.${propertyPath}`;
+  }
+
+  /**
+   * Sets a morph target influence live on the 3D mesh (for interactive slider previewing).
+   */
+  setMorphTargetInfluence(targetKey, meshUuid, index, value) {
+    const entry = this.targets.get(targetKey);
+    if (!entry || !entry.object) return;
+    const clamped = Math.max(0, Math.min(1, Number(value) || 0));
+    entry.object.traverse((node) => {
+      if (node.uuid === meshUuid && node.morphTargetInfluences) {
+        node.morphTargetInfluences[index] = clamped;
+      }
+    });
+    const mt = entry.morphTargets.find((m) => m.meshUuid === meshUuid && m.index === index);
+    if (mt) mt.value = clamped;
+    this._notify(true);
+  }
+
+  /**
+   * Inserts or overwrites a keyframe at `time` (defaults to `this.currentTime`) on the target's active clip.
+   * Automatically creates a default clip if the object has none yet.
+   */
+  insertOrUpdateKeyframe(targetKey, rawPropertyPath, options = {}) {
+    const entry = this.targets.get(targetKey);
+    if (!entry) return null;
+    const T = this.THREE_LIB;
+    const propertyPath = normalizePropertyPath(rawPropertyPath);
+
+    const time = Math.max(0, Number((options.time ?? this.currentTime).toFixed(3)));
+    let clipRec = options.clipId
+      ? entry.clips.find((c) => c.id === options.clipId)
+      : entry.clips.find((c) => c.id === entry.activeClipId);
+
+    // If active clip is an embedded read-only clip, auto-create a custom clip for keyframing
+    if (!clipRec || clipRec.isEmbedded) {
+      clipRec = this.createCustomClip(targetKey, clipRec ? `${clipRec.name} (Custom)` : 'Custom Clip', this.duration);
+    }
+    if (!clipRec) return null;
+    this.timelineTargetKeys.add(targetKey);
+
+    // Ensure material transparency is enabled if animating opacity
+    if (propertyPath === 'material.opacity') {
+      const mesh = entry.object.isMesh ? entry.object : entry.firstMaterialMesh;
+      const mats = mesh?.material ? (Array.isArray(mesh.material) ? mesh.material : [mesh.material]) : [];
+      mats.forEach((m) => { if (m) m.transparent = true; });
+    }
+
+    const meta = getPropertyMeta(propertyPath);
+    const stride = getValueStrideForType(meta.type);
+    let rawVal = options.value !== undefined ? options.value : this.readPropertyValue(targetKey, propertyPath);
+    if (rawVal === null || rawVal === undefined) return null;
+    if (!Array.isArray(rawVal)) rawVal = [rawVal];
+    if (rawVal.length !== stride) return null;
+
+    const trackName = this._resolveTrackName(entry, propertyPath);
+    const clip = clipRec.clip;
+    const existingIdx = clip.tracks.findIndex(
+      (tr) => tr.name === trackName || tr.name === propertyPath || tr.name === `.${propertyPath}`
+    );
+
+    const interpMode = options.interpolation || (existingIdx !== -1
+      ? interpolationConstantToId(clip.tracks[existingIdx].getInterpolation(), T)
+      : (meta.type === 'boolean' ? 'step' : 'smooth'));
+
+    let times = [];
+    let values = [];
+
+    if (existingIdx !== -1) {
+      const oldTrack = clip.tracks[existingIdx];
+      times = Array.from(oldTrack.times);
+      values = Array.from(oldTrack.values);
+
+      // Check if keyframe already exists within TIME_EPSILON -> overwrite
+      const matchIdx = times.findIndex((t) => Math.abs(t - time) <= TIME_EPSILON);
+      if (matchIdx !== -1) {
+        times[matchIdx] = time;
+        for (let s = 0; s < stride; s++) {
+          values[matchIdx * stride + s] = rawVal[s];
+        }
+      } else {
+        // Insert in sorted chronological order
+        let insertAt = times.findIndex((t) => t > time);
+        if (insertAt === -1) insertAt = times.length;
+        times.splice(insertAt, 0, time);
+        values.splice(insertAt * stride, 0, ...rawVal);
+      }
+
+      // Ensure quaternion hemisphere continuity so rotations always interpolate cleanly
+      if (meta.type === 'quaternion' && times.length >= 2) {
+        for (let k = 1; k < times.length; k++) {
+          const prevOff = (k - 1) * 4;
+          const currOff = k * 4;
+          const dot =
+            values[prevOff] * values[currOff] +
+            values[prevOff + 1] * values[currOff + 1] +
+            values[prevOff + 2] * values[currOff + 2] +
+            values[prevOff + 3] * values[currOff + 3];
+          if (dot < 0) {
+            values[currOff] = -values[currOff];
+            values[currOff + 1] = -values[currOff + 1];
+            values[currOff + 2] = -values[currOff + 2];
+            values[currOff + 3] = -values[currOff + 3];
+          }
+        }
+      }
+
+      clip.tracks[existingIdx] = createTrackForType(oldTrack.name, times, values, meta.type, interpMode, T);
+    } else {
+      times = [time];
+      values = [...rawVal];
+      clip.tracks.push(createTrackForType(trackName, times, values, meta.type, interpMode, T));
+    }
+
+    // Expand clip & global duration if keyframe exceeds current end
+    if (time > clipRec.duration) {
+      clipRec.duration = Math.ceil(time * 10) / 10;
+      clip.duration = clipRec.duration;
+    }
+    if (time > this.duration) {
+      this.duration = Math.ceil(time * 10) / 10;
+      this._syncCustomClipsToTimelineDuration();
+    }
+
+    this._rebindClip(entry, clipRec);
+    if (!this.isPlaying && !options.skipEvaluate) {
+      this._evaluateTargetAtTime(entry, this.currentTime);
+    }
+    if (!options.silent) {
+      this._notify(true);
+    }
+    return { clipId: clipRec.id, trackName, time };
+  }
+
+  /**
+   * Convenience: Insert Position + Rotation + Scale keyframes simultaneously at current playhead.
+   * Captures all 3 values BEFORE mutating tracks so evaluating track 1 never resets track 2/3.
+   */
+  insertTransformKeyframes(targetKey, time = null) {
+    const entry = this.targets.get(targetKey);
+    if (!entry) return;
+    const t = time !== null ? time : this.currentTime;
+    const posVal = this.readPropertyValue(targetKey, 'position');
+    const quatVal = this.readPropertyValue(targetKey, 'quaternion');
+    const scaleVal = entry.type === 'light' ? null : this.readPropertyValue(targetKey, 'scale');
+
+    if (posVal) {
+      this.insertOrUpdateKeyframe(targetKey, 'position', { time: t, value: posVal, skipEvaluate: true, silent: true });
+    }
+    if (quatVal) {
+      this.insertOrUpdateKeyframe(targetKey, 'quaternion', { time: t, value: quatVal, skipEvaluate: true, silent: true });
+    }
+    if (scaleVal) {
+      this.insertOrUpdateKeyframe(targetKey, 'scale', { time: t, value: scaleVal, skipEvaluate: true, silent: true });
+    }
+    if (!this.isPlaying) {
+      this._evaluateTargetAtTime(entry, this.currentTime);
+    }
+    this._notify(true);
+  }
+
+  deleteKeyframe(targetKey, clipId, trackName, keyIndex) {
+    const entry = this.targets.get(targetKey);
+    if (!entry) return;
+    const rec = entry.clips.find((c) => c.id === clipId);
+    if (!rec || rec.isEmbedded) return;
+    const T = this.THREE_LIB;
+
+    const trIdx = rec.clip.tracks.findIndex((tr) => tr.name === trackName);
+    if (trIdx === -1) return;
+    const tr = rec.clip.tracks[trIdx];
+    const stride = tr.getValueSize();
+
+    const times = Array.from(tr.times);
+    const values = Array.from(tr.values);
+    if (keyIndex < 0 || keyIndex >= times.length) return;
+
+    times.splice(keyIndex, 1);
+    values.splice(keyIndex * stride, stride);
+
+    if (times.length === 0) {
+      rec.clip.tracks.splice(trIdx, 1);
+    } else {
+      const meta = this._inferTrackType(tr);
+      const interp = interpolationConstantToId(tr.getInterpolation(), T);
+      rec.clip.tracks[trIdx] = createTrackForType(tr.name, times, values, meta, interp, T);
+    }
+
+    this._rebindClip(entry, rec);
+    if (!this.isPlaying) {
+      this._evaluateTargetAtTime(entry, this.currentTime);
+    }
+    this._notify(true);
+  }
+
+  moveKeyframe(targetKey, clipId, trackName, keyIndex, newTime) {
+    const entry = this.targets.get(targetKey);
+    if (!entry) return;
+    const rec = entry.clips.find((c) => c.id === clipId);
+    if (!rec || rec.isEmbedded) return;
+    const T = this.THREE_LIB;
+
+    const trIdx = rec.clip.tracks.findIndex((tr) => tr.name === trackName);
+    if (trIdx === -1) return;
+    const tr = rec.clip.tracks[trIdx];
+    const stride = tr.getValueSize();
+    const clampedTime = Math.max(0, Number(newTime.toFixed(3)));
+
+    const pairs = [];
+    for (let i = 0; i < tr.times.length; i++) {
+      pairs.push({
+        time: i === keyIndex ? clampedTime : tr.times[i],
+        vals: Array.from(tr.values.slice(i * stride, (i + 1) * stride)),
+        isMoved: i === keyIndex
+      });
+    }
+    pairs.sort((a, b) => a.time - b.time);
+    const newKeyIndex = Math.max(0, pairs.findIndex((p) => p.isMoved));
+
+    const times = pairs.map((p) => p.time);
+    const values = pairs.flatMap((p) => p.vals);
+    const meta = this._inferTrackType(tr);
+    const interp = interpolationConstantToId(tr.getInterpolation(), T);
+    rec.clip.tracks[trIdx] = createTrackForType(tr.name, times, values, meta, interp, T);
+
+    if (clampedTime > rec.duration) {
+      rec.duration = Math.ceil(clampedTime * 10) / 10;
+      rec.clip.duration = rec.duration;
+    }
+    if (clampedTime > this.duration) {
+      this.duration = Math.ceil(clampedTime * 10) / 10;
+      this._syncCustomClipsToTimelineDuration();
+    }
+
+    this._rebindClip(entry, rec);
+    if (!this.isPlaying) {
+      this._evaluateTargetAtTime(entry, this.currentTime);
+    }
+    this._notify(true);
+    return { newKeyIndex, time: clampedTime };
+  }
+
+  setTrackInterpolation(targetKey, clipId, trackName, mode) {
+    const entry = this.targets.get(targetKey);
+    if (!entry) return;
+    const rec = entry.clips.find((c) => c.id === clipId);
+    if (!rec) return;
+    const T = this.THREE_LIB;
+
+    const tr = rec.clip.tracks.find((t) => t.name === trackName);
+    if (!tr) return;
+    let interpConst = resolveInterpolationConstant(mode, T);
+    if (this._inferTrackType(tr) === 'quaternion' && interpConst === T.InterpolateSmooth) {
+      interpConst = T.InterpolateLinear;
+    }
+    tr.setInterpolation(interpConst);
+    this._rebindClip(entry, rec);
+    if (!this.isPlaying) {
+      this._evaluateTargetAtTime(entry, this.currentTime);
+    }
+    this._notify(true);
+  }
+
+  toggleTrackMute(targetKey, clipId, trackName) {
+    const entry = this.targets.get(targetKey);
+    if (!entry) return;
+    const rec = entry.clips.find((c) => c.id === clipId);
+    if (!rec) return;
+    rec.mutedTracks[trackName] = !rec.mutedTracks[trackName];
+    this._rebindClip(entry, rec);
+    if (!this.isPlaying) this._evaluateTargetAtTime(entry, this.currentTime);
+    this._notify(true);
+  }
+
+  toggleTrackSolo(targetKey, clipId, trackName) {
+    const entry = this.targets.get(targetKey);
+    if (!entry) return;
+    const rec = entry.clips.find((c) => c.id === clipId);
+    if (!rec) return;
+    rec.soloTracks[trackName] = !rec.soloTracks[trackName];
+    this._rebindClip(entry, rec);
+    if (!this.isPlaying) this._evaluateTargetAtTime(entry, this.currentTime);
+    this._notify(true);
+  }
+
+  /**
+   * 1-Click Motion Presets: generates editable, smooth keyframes on ANY studio object or imported model,
+   * starting at the current timeline marker (`this.currentTime`).
+   *
+   * By default (`mode: 'merge'`), merges preset keyframes directly into the target's active editable clip
+   * at `this.currentTime` WITHOUT clearing any existing custom keyframes or previously applied presets!
+   * Pass `{ mode: 'newClip' }` to create a separate clip instead.
+   */
+  applyQuickPreset(targetKey, presetId, optionsOrDuration = null) {
+    const entry = this.targets.get(targetKey);
+    if (!entry || !entry.object) return null;
+
+    const preset = QUICK_MOTION_PRESETS.find((p) => p.id === presetId);
+    if (!preset) return null;
+
+    const opts =
+      typeof optionsOrDuration === 'object' && optionsOrDuration !== null
+        ? optionsOrDuration
+        : { duration: optionsOrDuration };
+    const mode = opts.mode || 'merge'; // 'merge' (default, non-destructive) | 'newClip'
+    const customDuration = opts.duration !== undefined && opts.duration !== null ? Number(opts.duration) : null;
+
+    const startTime = Math.max(0, Number((this.currentTime || 0).toFixed(3)));
+    const remaining = Math.max(0, this.duration - startTime);
+    const defaultDur = remaining >= 1.0 ? Math.min(remaining, 3.0) : Math.min(this.duration, 3.0);
+    const dur = Math.max(0.5, Number(customDuration ?? defaultDur ?? 3.0));
+    const endTime = Number((startTime + dur).toFixed(3));
+    const targetClipDur = Math.max(this.duration, endTime);
+
+    // Evaluate existing animation at startTime BEFORE capturing base pose so layered/sequenced presets
+    // smoothly continue from wherever previous keyframes placed the object at `startTime`!
+    this._evaluateTargetAtTime(entry, startTime);
+
+    const obj = entry.object;
+    const rp = entry.restPose || {
+      position: [obj.position.x, obj.position.y, obj.position.z],
+      quaternion: [obj.quaternion.x, obj.quaternion.y, obj.quaternion.z, obj.quaternion.w],
+      scale: [obj.scale.x, obj.scale.y, obj.scale.z]
+    };
+
+    const px = Number.isFinite(obj.position.x) ? obj.position.x : rp.position[0];
+    const py = Number.isFinite(obj.position.y) ? obj.position.y : rp.position[1];
+    const pz = Number.isFinite(obj.position.z) ? obj.position.z : rp.position[2];
+    const baseQ = obj.quaternion ? obj.quaternion.clone() : new THREE.Quaternion(...rp.quaternion);
+    // For scale, fall back to restPose if current scale at startTime is collapsed (e.g. before a popIn)
+    const liveScaleTiny = Math.abs(obj.scale.x) < 0.05 && Math.abs(obj.scale.y) < 0.05 && Math.abs(obj.scale.z) < 0.05;
+    const sx = liveScaleTiny ? rp.scale[0] : obj.scale.x;
+    const sy = liveScaleTiny ? rp.scale[1] : obj.scale.y;
+    const sz = liveScaleTiny ? rp.scale[2] : obj.scale.z;
+
+    let rec = null;
+    let wasEmptyClip = true;
+
+    if (mode === 'merge') {
+      // Reuse active editable clip (or any enabled editable clip) so ALL existing keyframes & presets stay intact!
+      rec =
+        entry.clips.find((c) => c.id === entry.activeClipId && !c.isEmbedded) ||
+        entry.clips.find((c) => !c.isEmbedded && c.enabled) ||
+        entry.clips.find((c) => !c.isEmbedded) ||
+        null;
+
+      if (rec) {
+        wasEmptyClip = !rec.clip || rec.clip.tracks.length === 0;
+        entry.activeClipId = rec.id;
+        rec.enabled = true;
+        if (rec.weight <= 0) rec.weight = 1.0;
+        if (targetClipDur > rec.duration) {
+          rec.duration = targetClipDur;
+          if (rec.clip) rec.clip.duration = targetClipDur;
+        }
+      }
+    }
+
+    if (!rec) {
+      rec = this.createCustomClip(targetKey, preset.name, targetClipDur);
+      if (!rec) return null;
+      wasEmptyClip = true;
+      rec.customDurationLocked = customDuration !== null;
+      if (mode === 'newClip') {
+        entry.clips.forEach((c) => {
+          c.enabled = c.id === rec.id;
+          c.weight = c.id === rec.id ? 1.0 : 0.0;
+        });
+      }
+    }
+
+    this.timelineTargetKeys.add(targetKey);
+
+    const addKey = (prop, offsetSec, val, interp = 'smooth') => {
+      this.insertOrUpdateKeyframe(targetKey, prop, {
+        clipId: rec.id,
+        time: Number((startTime + offsetSec).toFixed(3)),
+        value: val,
+        interpolation: interp,
+        skipEvaluate: true,
+        silent: true
+      });
+    };
+
+    if (presetId === 'float') {
+      const lift = 0.25;
+      addKey('position', 0, [px, py, pz], 'smooth');
+      addKey('position', dur * 0.5, [px, py + lift, pz], 'smooth');
+      addKey('position', dur, [px, py, pz], 'smooth');
+      if (wasEmptyClip) rec.loopMode = 'repeat';
+    } else if (presetId === 'spin') {
+      const steps = 4;
+      for (let i = 0; i <= steps; i++) {
+        const angle = (i / steps) * Math.PI * 2;
+        const dq = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), angle);
+        const q = baseQ.clone().multiply(dq);
+        addKey('quaternion', (i / steps) * dur, [q.x, q.y, q.z, q.w], 'linear');
+      }
+      if (wasEmptyClip) rec.loopMode = 'repeat';
+    } else if (presetId === 'pulse') {
+      addKey('scale', 0, [sx, sy, sz], 'smooth');
+      addKey('scale', dur * 0.5, [sx * 1.18, sy * 1.18, sz * 1.18], 'smooth');
+      addKey('scale', dur, [sx, sy, sz], 'smooth');
+      if (wasEmptyClip) rec.loopMode = 'repeat';
+    } else if (presetId === 'bounce') {
+      addKey('position', 0, [px, py, pz], 'smooth');
+      addKey('scale', 0, [sx * 1.12, sy * 0.88, sz * 1.12], 'smooth');
+      addKey('position', dur * 0.22, [px, py + 0.45, pz], 'smooth');
+      addKey('scale', dur * 0.22, [sx * 0.92, sy * 1.1, sz * 0.92], 'smooth');
+      addKey('position', dur * 0.5, [px, py, pz], 'smooth');
+      addKey('scale', dur * 0.5, [sx * 1.12, sy * 0.88, sz * 1.12], 'smooth');
+      addKey('position', dur * 0.72, [px, py + 0.22, pz], 'smooth');
+      addKey('scale', dur * 0.72, [sx * 0.96, sy * 1.05, sz * 0.96], 'smooth');
+      addKey('position', dur, [px, py, pz], 'smooth');
+      addKey('scale', dur, [sx, sy, sz], 'smooth');
+      if (wasEmptyClip) rec.loopMode = 'repeat';
+    } else if (presetId === 'swing') {
+      const tilt = 0.35; // ~20 deg
+      const qLeft = baseQ.clone().multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), tilt));
+      const qRight = baseQ.clone().multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -tilt));
+      addKey('quaternion', 0, [baseQ.x, baseQ.y, baseQ.z, baseQ.w], 'smooth');
+      addKey('quaternion', dur * 0.25, [qLeft.x, qLeft.y, qLeft.z, qLeft.w], 'smooth');
+      addKey('quaternion', dur * 0.5, [baseQ.x, baseQ.y, baseQ.z, baseQ.w], 'smooth');
+      addKey('quaternion', dur * 0.75, [qRight.x, qRight.y, qRight.z, qRight.w], 'smooth');
+      addKey('quaternion', dur, [baseQ.x, baseQ.y, baseQ.z, baseQ.w], 'smooth');
+      if (wasEmptyClip) rec.loopMode = 'repeat';
+    } else if (presetId === 'popIn') {
+      addKey('scale', 0, [0.01, 0.01, 0.01], 'smooth');
+      addKey('scale', dur * 0.65, [sx * 1.14, sy * 1.14, sz * 1.14], 'smooth');
+      addKey('scale', dur, [sx, sy, sz], 'smooth');
+      if (wasEmptyClip) {
+        rec.loopMode = 'once';
+        rec.clampWhenFinished = true;
+      }
+    } else if (presetId === 'fadeIn') {
+      addKey('material.opacity', 0, [0.0], 'smooth');
+      addKey('material.opacity', dur, [1.0], 'smooth');
+      if (wasEmptyClip) {
+        rec.loopMode = 'once';
+        rec.clampWhenFinished = true;
+      }
+    }
+
+    this._syncTargetActions(entry);
+    this.seek(startTime);
+    this.play();
+    return rec;
+  }
+
+  _inferTrackType(track) {
+    const valType = String(track?.ValueTypeName || '').toLowerCase();
+    if (valType.includes('quaternion')) return 'quaternion';
+    if (valType.includes('vector')) return 'vector';
+    if (valType.includes('bool')) return 'boolean';
+    if (valType.includes('color')) return 'color';
+    return 'number';
+  }
+
+  // ============================================================================
+  // MIXER ACTION BINDING & PLAYBACK LOOP (Section 2 & 5)
+  // ============================================================================
+
+  _buildActionForRecord(entry, rec) {
+    const T = this.THREE_LIB;
+    if (rec.action) {
+      rec.action.stop();
+      entry.mixer.uncacheAction(rec._runtimeClip || rec.clip, entry.object);
+      if (rec._runtimeClip && rec._runtimeClip !== rec.clip) {
+        entry.mixer.uncacheClip(rec._runtimeClip);
+      }
+      rec.action = null;
+    }
+
+    // Apply Mute/Solo filtering into a lightweight runtime clip view
+    const hasSolo = Object.values(rec.soloTracks || {}).some(Boolean);
+    const activeTracks = (rec.clip?.tracks || []).filter((tr) => {
+      if (hasSolo) return Boolean(rec.soloTracks[tr.name]);
+      return !rec.mutedTracks?.[tr.name];
+    });
+
+    const runtimeClip =
+      activeTracks.length === (rec.clip?.tracks?.length || 0)
+        ? rec.clip
+        : new T.AnimationClip(`${rec.clip.name}_filtered`, rec.clip.duration, activeTracks);
+
+    rec._runtimeClip = runtimeClip;
+    const blendModeConst =
+      rec.blendMode === 'additive'
+        ? T.AdditiveAnimationBlendMode
+        : T.NormalAnimationBlendMode;
+
+    const action = entry.mixer.clipAction(runtimeClip, entry.object, blendModeConst);
+    action.setLoop(resolveLoopConstant(rec.loopMode, T), Infinity);
+    action.clampWhenFinished = Boolean(rec.clampWhenFinished);
+    action.setEffectiveTimeScale(Number(rec.timeScale ?? 1.0));
+    action.setEffectiveWeight(rec.enabled ? Number(rec.weight ?? 1.0) : 0);
+    action.enabled = Boolean(rec.enabled);
+    if (rec.enabled) {
+      action.play();
+    } else {
+      action.stop();
+    }
+    rec.action = action;
+  }
+
+  _rebindClip(entry, rec) {
+    try {
+      entry.mixer.uncacheClip(rec.clip);
+    } catch { /* ignore */ }
+    this._buildActionForRecord(entry, rec);
+  }
+
+  _syncTargetActions(entry) {
+    entry.clips.forEach((rec) => {
+      if (!rec.action) {
+        this._buildActionForRecord(entry, rec);
+      } else {
+        const T = this.THREE_LIB;
+        rec.action.setLoop(resolveLoopConstant(rec.loopMode, T), Infinity);
+        rec.action.clampWhenFinished = Boolean(rec.clampWhenFinished);
+        rec.action.setEffectiveTimeScale(Number(rec.timeScale ?? 1.0));
+        rec.action.setEffectiveWeight(rec.enabled ? Number(rec.weight ?? 1.0) : 0);
+        rec.action.enabled = Boolean(rec.enabled);
+        if (rec.enabled) {
+          if (!rec.action.isRunning()) rec.action.play();
+        } else {
+          rec.action.stop();
+        }
+      }
+    });
+
+    // Track whether a light's intensity is actively driven by an animation clip
+    if (entry.object?.isLight && entry.object.userData) {
+      const hasIntensityTrack = entry.clips.some(
+        (rec) => rec.enabled && rec.clip?.tracks?.some((tr) => tr.name === '.intensity' || tr.name === 'intensity')
+      );
+      entry.object.userData.__isIntensityAnimated = hasIntensityTrack;
+    }
+  }
+
+  _syncCustomClipsToTimelineDuration() {
+    this.targets.forEach((entry) => {
+      entry.clips.forEach((rec) => {
+        if (!rec.isEmbedded && !rec.customDurationLocked) {
+          rec.duration = this.duration;
+          if (rec.clip) rec.clip.duration = this.duration;
+          if (rec._runtimeClip) rec._runtimeClip.duration = this.duration;
+        }
+      });
+    });
+  }
+
+  _evaluateTargetAtTime(entry, timeSec) {
+    const activeClips = entry.clips.filter((c) => c.enabled && c.action && c._runtimeClip?.tracks?.length > 0);
+    if (activeClips.length === 0) return;
+
+    // Never overwrite the object currently being dragged by TransformControls
+    if (typeof window !== 'undefined' && window.__isGizmoDragging && window.__activeGizmoTarget === entry.object) {
+      return;
+    }
+
+    try {
+      // Ensure finished LoopOnce actions can cleanly re-evaluate at any scrubbed or looped timestamp
+      for (let i = 0; i < activeClips.length; i++) {
+        const act = activeClips[i].action;
+        act.paused = false;
+        act.enabled = true;
+        act._loopCount = -1;
+      }
+      entry.mixer.setTime(Math.max(0, Number(timeSec) || 0));
+      entry.object.updateMatrixWorld(true);
+    } catch (err) {
+      console.warn('[AnimationManager] setTime warning:', err);
+    }
+  }
+
+  play() {
+    if (this.currentTime >= this.duration - 0.005 && this.loopMode === 'once') {
+      this.currentTime = 0;
+    }
+    this.isPlaying = true;
+    this.targets.forEach((entry) => {
+      this._syncTargetActions(entry);
+      this._evaluateTargetAtTime(entry, this.currentTime);
+    });
+    this._notify(true);
+  }
+
+  pause() {
+    this.isPlaying = false;
+    this._notify(true);
+  }
+
+  togglePlay() {
+    if (this.isPlaying) this.pause();
+    else this.play();
+  }
+
+  stop() {
+    this.isPlaying = false;
+    this._pingPongDir = 1;
+    this.seek(0);
+    this._notify(true);
+  }
+
+  reset() {
+    const wasPlaying = this.isPlaying;
+    this._pingPongDir = 1;
+    this.seek(0);
+    if (wasPlaying) {
+      this.isPlaying = true;
+    }
+    this._notify(true);
+  }
+
+  seek(timeSec) {
+    const clamped = Math.max(0, Math.min(this.duration, Number(timeSec) || 0));
+    this.currentTime = clamped;
+    this.targets.forEach((entry) => {
+      this._syncTargetActions(entry);
+      this._evaluateTargetAtTime(entry, clamped);
+    });
+    this._notify(true);
+  }
+
+  stepFrame(direction = 1) {
+    this.isPlaying = false;
+    const frameDur = 1 / Math.max(1, this.fps);
+    this.seek(this.currentTime + direction * frameDur);
+  }
+
+  jumpToKeyframe(direction = 1, targetKey = null) {
+    const timesSet = new Set([0, this.duration]);
+    const list = targetKey && this.targets.has(targetKey)
+      ? [this.targets.get(targetKey)]
+      : Array.from(this.targets.values());
+
+    list.forEach((entry) => {
+      const rec = entry.clips.find((c) => c.id === entry.activeClipId);
+      if (!rec || !rec.clip) return;
+      rec.clip.tracks.forEach((tr) => {
+        for (let i = 0; i < tr.times.length; i++) {
+          timesSet.add(Number(tr.times[i].toFixed(3)));
+        }
+      });
+    });
+
+    const sorted = Array.from(timesSet).sort((a, b) => a - b);
+    if (direction > 0) {
+      const next = sorted.find((t) => t > this.currentTime + 0.005);
+      this.seek(next !== undefined ? next : sorted[sorted.length - 1]);
+    } else {
+      const prevs = sorted.filter((t) => t < this.currentTime - 0.005);
+      this.seek(prevs.length > 0 ? prevs[prevs.length - 1] : 0);
+    }
+  }
+
+  setDuration(dur) {
+    this.duration = Math.max(0.2, Number(dur) || 5.0);
+    if (this.currentTime > this.duration) this.currentTime = this.duration;
+    this._syncCustomClipsToTimelineDuration();
+    this.targets.forEach((entry) => {
+      this._syncTargetActions(entry);
+      this._evaluateTargetAtTime(entry, this.currentTime);
+    });
+    this._notify(true);
+  }
+
+  setFps(fps) {
+    this.fps = Math.max(1, Math.min(120, Number(fps) || 30));
+    this._notify(true);
+  }
+
+  setLoopMode(mode) {
+    this.loopMode = mode || 'repeat';
+    this._notify(true);
+  }
+
+  setPlaybackSpeed(speed) {
+    const s = Number(speed);
+    if (isFinite(s) && s !== 0) {
+      this.playbackSpeed = Math.max(-4, Math.min(4, s));
+      this._notify(true);
+    }
+  }
+
+  setAutoKey(enabled) {
+    this.autoKeyEnabled = Boolean(enabled);
+    this._notify(true);
+  }
+
+  setArSettings({ autoPlayOnMarker, showArControls }) {
+    if (autoPlayOnMarker !== undefined) this.autoPlayOnMarker = Boolean(autoPlayOnMarker);
+    if (showArControls !== undefined) this.showArControls = Boolean(showArControls);
+    this._notify(true);
+  }
+
+  /**
+   * Main per-frame update tick called inside A-Frame / Three.js render loop.
+   */
+  update(deltaTimeSec) {
+    if (!this.isPlaying) return;
+    const rawDelta = Math.min(0.1, Math.max(0, Number(deltaTimeSec) || 0));
+    if (rawDelta <= 0) return;
+
+    const scaledDelta = rawDelta * this.playbackSpeed * (this.loopMode === 'pingpong' ? this._pingPongDir : 1);
+    let nextTime = this.currentTime + scaledDelta;
+
+    if (this.loopMode === 'repeat') {
+      if (nextTime >= this.duration || nextTime < 0) {
+        nextTime = ((nextTime % this.duration) + this.duration) % this.duration;
+      }
+    } else if (this.loopMode === 'pingpong') {
+      if (nextTime >= this.duration) {
+        nextTime = this.duration;
+        this._pingPongDir = -1;
+      } else if (nextTime <= 0) {
+        nextTime = 0;
+        this._pingPongDir = 1;
+      }
+    } else if (this.loopMode === 'once') {
+      if (nextTime >= this.duration) {
+        nextTime = this.duration;
+        this.isPlaying = false;
+      } else if (nextTime <= 0) {
+        nextTime = 0;
+        this.isPlaying = false;
+      }
+    }
+
+    this.currentTime = nextTime;
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+
+    // Evaluate EVERY active target from the single master clock `this.currentTime` so
+    // animations on different objects stay 100% locked in sync across every loop iteration!
+    this.targets.forEach((entry) => {
+      if (!entry.object) return;
+      if (typeof window !== 'undefined' && window.__isGizmoDragging && window.__activeGizmoTarget === entry.object) {
+        return;
+      }
+      const hasActive = entry.clips.some((c) => c.enabled && c.action && c._runtimeClip?.tracks?.length > 0);
+      if (!hasActive) return;
+
+      try {
+        if (entry._crossfadeUntilMs && nowMs < entry._crossfadeUntilMs) {
+          entry.mixer.update(rawDelta * Math.abs(this.playbackSpeed));
+          entry.object.updateMatrixWorld(true);
+        } else {
+          entry._crossfadeUntilMs = 0;
+          this._evaluateTargetAtTime(entry, this.currentTime);
+        }
+      } catch (err) {
+        console.warn('[AnimationManager] update error:', err);
+      }
+    });
+
+    this._notify(false);
+  }
+
+  // ============================================================================
+  // SERIALIZATION, PERSISTENCE & GLTF EXPORT (Section 7)
+  // ============================================================================
+
+  _serializeTargetClips(entry) {
+    return {
+      targetKey: entry.targetKey,
+      name: entry.name,
+      type: entry.type,
+      activeClipId: entry.activeClipId,
+      clips: entry.clips.map((rec) => ({
+        id: rec.id,
+        name: rec.name,
+        isEmbedded: Boolean(rec.isEmbedded),
+        customDurationLocked: Boolean(rec.customDurationLocked),
+        duration: rec.duration,
+        loopMode: rec.loopMode,
+        clampWhenFinished: Boolean(rec.clampWhenFinished),
+        timeScale: rec.timeScale,
+        weight: rec.weight,
+        blendMode: rec.blendMode,
+        enabled: Boolean(rec.enabled),
+        mutedTracks: { ...(rec.mutedTracks || {}) },
+        soloTracks: { ...(rec.soloTracks || {}) },
+        // Persist full keyframe track JSON for custom clips; embedded clips only store playback settings
+        clipJSON: !rec.isEmbedded && rec.clip && typeof rec.clip.toJSON === 'function'
+          ? rec.clip.toJSON()
+          : null
+      }))
+    };
+  }
+
+  exportStateJSON() {
+    const targetsData = {};
+    // Include currently mounted targets with at least 1 clip
+    this.targets.forEach((entry, key) => {
+      if (entry.clips.length > 0) {
+        targetsData[key] = this._serializeTargetClips(entry);
+      }
+    });
+    // Include any pending targets not yet mounted so data is never lost on save
+    this.pendingConfigs.forEach((cfg, key) => {
+      if (!targetsData[key]) {
+        targetsData[key] = cfg;
+      }
+    });
+
+    return {
+      version: 1,
+      duration: this.duration,
+      fps: this.fps,
+      loopMode: this.loopMode,
+      playbackSpeed: this.playbackSpeed,
+      autoPlayOnMarker: this.autoPlayOnMarker,
+      showArControls: this.showArControls,
+      timelineTargetKeys: Array.from(this.timelineTargetKeys),
+      targets: targetsData
+    };
+  }
+
+  _applySerializedTargetConfig(entry, cfg, T) {
+    if (!cfg || !Array.isArray(cfg.clips)) return;
+
+    cfg.clips.forEach((savedClip) => {
+      if (savedClip.isEmbedded) {
+        const match = entry.clips.find((c) => c.id === savedClip.id || c.name === savedClip.name);
+        if (match) {
+          match.loopMode = savedClip.loopMode || match.loopMode;
+          match.clampWhenFinished = savedClip.clampWhenFinished !== false;
+          match.timeScale = Number(savedClip.timeScale ?? 1.0);
+          match.weight = Number(savedClip.weight ?? 1.0);
+          match.blendMode = savedClip.blendMode || 'normal';
+          match.enabled = Boolean(savedClip.enabled);
+          match.mutedTracks = { ...(savedClip.mutedTracks || {}) };
+          match.soloTracks = { ...(savedClip.soloTracks || {}) };
+        }
+      } else if (savedClip.clipJSON) {
+        const parsed = reconstructClipInThreeLib(savedClip.clipJSON, T);
+        if (!parsed) return;
+        const existsIdx = entry.clips.findIndex((c) => c.id === savedClip.id);
+        const rec = {
+          id: savedClip.id || `clip_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          name: savedClip.name || parsed.name || 'Clip',
+          isEmbedded: false,
+          customDurationLocked: Boolean(savedClip.customDurationLocked),
+          clip: parsed,
+          duration: savedClip.customDurationLocked
+            ? (Number(savedClip.duration ?? parsed.duration ?? this.duration) || this.duration)
+            : this.duration,
+          loopMode: savedClip.loopMode || 'repeat',
+          clampWhenFinished: savedClip.clampWhenFinished !== false,
+          timeScale: Number(savedClip.timeScale ?? 1.0),
+          weight: Number(savedClip.weight ?? 1.0),
+          blendMode: savedClip.blendMode || 'normal',
+          enabled: savedClip.enabled !== false,
+          mutedTracks: { ...(savedClip.mutedTracks || {}) },
+          soloTracks: { ...(savedClip.soloTracks || {}) },
+          action: null
+        };
+        if (existsIdx !== -1) entry.clips[existsIdx] = rec;
+        else entry.clips.push(rec);
+      }
+    });
+
+    if (cfg.activeClipId && entry.clips.some((c) => c.id === cfg.activeClipId)) {
+      entry.activeClipId = cfg.activeClipId;
+    } else if (!entry.activeClipId && entry.clips.length > 0) {
+      entry.activeClipId = entry.clips[0].id;
+    }
+  }
+
+  importStateJSON(data) {
+    if (!data || typeof data !== 'object') return;
+    if (typeof data.duration === 'number' && data.duration > 0) this.duration = data.duration;
+    if (typeof data.fps === 'number' && data.fps > 0) this.fps = data.fps;
+    if (data.loopMode) this.loopMode = data.loopMode;
+    if (typeof data.playbackSpeed === 'number' && data.playbackSpeed !== 0) this.playbackSpeed = data.playbackSpeed;
+    if (data.autoPlayOnMarker !== undefined) this.autoPlayOnMarker = Boolean(data.autoPlayOnMarker);
+    if (data.showArControls !== undefined) this.showArControls = Boolean(data.showArControls);
+
+    const targetsObj = data.targets || {};
+    this.pendingConfigs.clear();
+    if (Array.isArray(data.timelineTargetKeys)) {
+      this.timelineTargetKeys = new Set(data.timelineTargetKeys);
+    }
+
+    // Clear existing custom clips before rehydrating snapshot (essential for Undo/Redo!)
+    this.targets.forEach((entry) => {
+      entry.clips = entry.clips.filter((c) => c.isEmbedded);
+      try {
+        entry.mixer.stopAllAction();
+      } catch { /* ignore */ }
+      entry.clips.forEach((c) => { c.action = null; });
+    });
+
+    Object.entries(targetsObj).forEach(([targetKey, cfg]) => {
+      this.timelineTargetKeys.add(targetKey);
+      const entry = this.targets.get(targetKey);
+      if (entry) {
+        this._applySerializedTargetConfig(entry, cfg, this.THREE_LIB);
+        this._syncTargetActions(entry);
+        this._evaluateTargetAtTime(entry, this.currentTime);
+      } else {
+        this.pendingConfigs.set(targetKey, JSON.parse(JSON.stringify(cfg)));
+      }
+    });
+
+    this._notify(true);
+  }
+
+  /**
+   * Collects standard `THREE.AnimationClip[]` (compatible with `GLTFExporter` from 'three')
+   * for one targetKey or all targets in the scene.
+   */
+  collectExportClips(targetKeys = null) {
+    const clips = [];
+    const keys = Array.isArray(targetKeys) ? targetKeys : Array.from(this.targets.keys());
+
+    keys.forEach((key) => {
+      const entry = this.targets.get(key);
+      if (!entry) return;
+      entry.clips.forEach((rec) => {
+        if (!rec.clip || !rec.clip.tracks || rec.clip.tracks.length === 0) return;
+        try {
+          const json = rec.clip.toJSON();
+          const nativeClip = THREE.AnimationClip.parse(json);
+          if (nativeClip) clips.push(nativeClip);
+        } catch (err) {
+          console.warn('[AnimationManager] Export clip conversion skipped:', err);
+        }
+      });
+    });
+
+    return clips;
+  }
+
+  /**
+   * Returns a clean immutable UI snapshot for React components (Timeline Dock, Inspector, AR HUD).
+   */
+  getSnapshot() {
+    const targetsList = [];
+    let totalClips = 0;
+    let totalKeyframes = 0;
+
+    this.targets.forEach((entry) => {
+      const clipsInfo = entry.clips.map((rec) => {
+        totalClips++;
+        const tracks = (rec.clip?.tracks || []).map((tr) => {
+          const times = Array.from(tr.times || []);
+          totalKeyframes += times.length;
+          const cleanPath = normalizePropertyPath(tr.name);
+          const meta = getPropertyMeta(cleanPath);
+          return {
+            name: tr.name,
+            propertyPath: cleanPath,
+            label: meta.label,
+            color: meta.color,
+            type: this._inferTrackType(tr),
+            interpolation: interpolationConstantToId(tr.getInterpolation(), this.THREE_LIB),
+            muted: Boolean(rec.mutedTracks?.[tr.name]),
+            solo: Boolean(rec.soloTracks?.[tr.name]),
+            times
+          };
+        });
+
+        return {
+          id: rec.id,
+          name: rec.name,
+          isEmbedded: Boolean(rec.isEmbedded),
+          duration: rec.duration,
+          loopMode: rec.loopMode,
+          clampWhenFinished: Boolean(rec.clampWhenFinished),
+          timeScale: rec.timeScale,
+          weight: rec.weight,
+          blendMode: rec.blendMode,
+          enabled: Boolean(rec.enabled),
+          tracks
+        };
+      });
+
+      const inTimeline = this.timelineTargetKeys.has(entry.targetKey) || clipsInfo.length > 0;
+      const hasMaterial = Boolean(entry.object?.isMesh || entry.firstMaterialMesh);
+
+      targetsList.push({
+        targetKey: entry.targetKey,
+        uuid: entry.uuid,
+        meshUuid: entry.meshUuid || null,
+        name: entry.name,
+        type: entry.type,
+        inTimeline,
+        hasMaterial,
+        activeClipId: entry.activeClipId,
+        hasSkeleton: entry.hasSkeleton,
+        morphTargets: entry.morphTargets.map((m) => ({ ...m })),
+        clips: clipsInfo
+      });
+    });
+
+    return {
+      revision: this._revision,
+      currentTime: this.currentTime,
+      duration: this.duration,
+      fps: this.fps,
+      isPlaying: this.isPlaying,
+      loopMode: this.loopMode,
+      playbackSpeed: this.playbackSpeed,
+      autoKeyEnabled: this.autoKeyEnabled,
+      autoPlayOnMarker: this.autoPlayOnMarker,
+      showArControls: this.showArControls,
+      targets: targetsList,
+      totalClips,
+      totalKeyframes,
+      hasAnyAnimation: totalClips > 0
+    };
+  }
+
+  dispose() {
+    for (const key of Array.from(this.targets.keys())) {
+      this.unregisterObject(key, { silent: true });
+    }
+    this.pendingConfigs.clear();
+    this._listeners.clear();
+  }
+}

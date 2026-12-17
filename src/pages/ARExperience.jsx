@@ -5,6 +5,7 @@ import 'mind-ar/dist/mindar-image-aframe.prod.js';
 import * as THREE from 'three';
 import BuyNowButton from '../components/BuyNowButton';
 import ARLightDiagnosticsDrawer from '../components/ARLightDiagnosticsDrawer';
+import ARAnimationCameraHUD from '../components/ARAnimationCameraHUD';
 import { useAuth } from '../context/AuthContext';
 import { isYouTubeShortUrl, resolveSceneVideoTargets, getVideoTargetMaterialSlots } from '../utils/aframe-components';
 import { registerSurfaceScatterComponent } from '../utils/surfaceScatter';
@@ -129,6 +130,9 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
           if (parsed.particleConfig && typeof parsed.particleConfig === 'object') {
             setLiveParticleConfig(parsed.particleConfig);
           }
+          if (parsed.animationConfig && typeof parsed.animationConfig === 'object') {
+            setLiveAnimationConfig(parsed.animationConfig);
+          }
         } catch {}
       }
     };
@@ -159,6 +163,65 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
   const [cameraEnabled, setCameraEnabled] = useState(!isTestMode);
   const [trackingStatus, setTrackingStatus] = useState('INITIALIZING'); // INITIALIZING | SCANNING | DETECTED | ERROR
   const [forceShowModel, setForceShowModel] = useState(false);
+
+  // Live AR Animation System State & Camera Feed HUD Binding
+  const [arAnimManager, setArAnimManager] = useState(null);
+  const arAnimManagerRef = useRef(null);
+  const [arAnimSnapshot, setArAnimSnapshot] = useState(null);
+  const [liveAnimationConfig, setLiveAnimationConfig] = useState(null);
+
+  useEffect(() => {
+    let unsub = null;
+    let subscribedMgr = null;
+
+    const bindManager = (mgr) => {
+      if (!mgr || subscribedMgr === mgr) return;
+      subscribedMgr = mgr;
+      arAnimManagerRef.current = mgr;
+      setArAnimManager(mgr);
+      setArAnimSnapshot(mgr.getSnapshot());
+      if (unsub) unsub();
+      unsub = mgr.subscribe((snap) => setArAnimSnapshot(snap));
+    };
+
+    const tryBind = () => {
+      const animEl = document.getElementById('ar-animation-system-experience');
+      const domMgr = animEl?.components?.['ar-animation-system']?.manager;
+      const existing = domMgr || window.__starwearAnimationManagers?.arexperience;
+      if (existing) {
+        bindManager(existing);
+        return true;
+      }
+      return false;
+    };
+
+    tryBind();
+    const pollTimer = setInterval(() => {
+      if (tryBind()) clearInterval(pollTimer);
+    }, 250);
+
+    const onReady = (e) => {
+      if (e.detail?.manager && e.detail?.instanceId === 'arexperience') {
+        bindManager(e.detail.manager);
+      }
+    };
+    window.addEventListener('starwear-animation-manager-ready', onReady);
+    return () => {
+      clearInterval(pollTimer);
+      window.removeEventListener('starwear-animation-manager-ready', onReady);
+      if (unsub) unsub();
+      subscribedMgr = null;
+    };
+  }, []);
+
+  // Re-sync AR animation targets whenever camera/preview/force mode switches
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      const animEl = document.getElementById('ar-animation-system-experience');
+      animEl?.components?.['ar-animation-system']?.syncSceneTargets?.();
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [cameraEnabled, forceShowModel, trackingStatus]);
 
   // Diagnostics State
   const [diagnosticLogs, setDiagnosticLogs] = useState([]);
@@ -766,6 +829,20 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
           assetCfg?.portalConfig ||
           null;
 
+        const resolvedAnimationConfig =
+          localPreviewConfig?.animationConfig ||
+          localPreviewConfig?.ar_config?.animationConfig ||
+          batchDocData?.animationConfig ||
+          batchDocData?.ar_config?.animationConfig ||
+          batchCfg?.animationConfig ||
+          assetDocData?.animationConfig ||
+          assetDocData?.ar_config?.animationConfig ||
+          assetCfg?.animationConfig ||
+          data?.animationConfig ||
+          data?.ar_config?.animationConfig ||
+          data?.arExperience?.config?.animationConfig ||
+          null;
+
         const mergedConfig = {
           ...(data.arExperience?.config || {}),
           ...(data.ar_config || {}),
@@ -783,6 +860,7 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
           ...(localPreviewConfig || {}),
           ...(resolvedBatchPortal ? { portalConfig: resolvedBatchPortal } : {}),
           ...(resolvedBatchParticles ? { particleConfig: resolvedBatchParticles } : {}),
+          ...(resolvedAnimationConfig ? { animationConfig: resolvedAnimationConfig } : {}),
           additionalGeometries: resolvedGeometries,
           customModels: resolvedCustomModels,
           custom3DTexts: resolved3DTexts,
@@ -1724,6 +1802,12 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
   const toggleMedia = () => {
     const nextState = !mediaPlaying;
     setMediaPlaying(nextState);
+    if (arAnimManagerRef.current) {
+      const animComp = document.getElementById('ar-animation-system-experience')?.components?.['ar-animation-system'];
+      if (animComp) animComp._userPausedInAR = !nextState;
+      if (nextState) arAnimManagerRef.current.play();
+      else arAnimManagerRef.current.pause();
+    }
     logToScreen('MEDIA_TOGGLE', `Playback state changed: ${nextState ? 'PLAY' : 'PAUSE'}`);
   };
 
@@ -2075,6 +2159,20 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
   const websiteLayerAttr = websiteLayerEnabled
     ? `enabled: true; url: ${encodeURIComponent(webCfg.url)}; width: ${webCfg.width ?? 1.2}; height: ${webCfg.height ?? 0.675}; aspectRatio: ${webCfg.aspectRatio || '16:9'}; resolution: ${webCfg.resolution || '1280x720'}; interactive: ${webCfg.interactive !== false}; opacity: ${webCfg.opacity ?? 1.0}; frameStyle: ${webCfg.frameStyle || 'cyber_bezel'}; frameColor: ${webCfg.frameColor || '#6366f1'}; frameGlow: ${webCfg.frameGlow !== false}; curved: ${webCfg.curved || false}; curveRadius: ${webCfg.curveRadius ?? 3.0}; billboard: ${webCfg.billboard || false}; posX: ${webCfg.posX ?? 0}; posY: ${webCfg.posY ?? 0.8}; posZ: ${webCfg.posZ ?? 0.05}; rotX: ${webCfg.rotX ?? 0}; rotY: ${webCfg.rotY ?? 0}; rotZ: ${webCfg.rotZ ?? 0}; scale: ${webCfg.scale ?? 1.0}; showAddressBar: ${webCfg.showAddressBar !== false};`
     : '';
+
+  const effectiveAnimationConfig = liveAnimationConfig || cfg?.animationConfig || arData?.animationConfig || null;
+  const animationConfigAttr = effectiveAnimationConfig
+    ? encodeURIComponent(JSON.stringify(effectiveAnimationConfig))
+    : '';
+  const activeAnimScopeId = forceShowModel && cameraEnabled
+    ? 'force-preview-anchor'
+    : (cameraEnabled ? 'target-entity' : 'preview-anchor');
+  const shouldAutoPlayArAnims = effectiveAnimationConfig?.autoPlayOnMarker !== false;
+  const showCameraAnimationHUD = Boolean(
+    arAnimSnapshot?.hasAnyAnimation &&
+    arAnimSnapshot?.showArControls !== false &&
+    (!cameraEnabled || trackingStatus === 'DETECTED' || forceShowModel)
+  );
 
   return (
     <div
@@ -2544,6 +2642,11 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
             )}
           </a-entity>
         )}
+        {/* Unified Native Three.js Animation Engine for Scanned Marker & 3D Preview */}
+        <a-entity
+          id="ar-animation-system-experience"
+          ar-animation-system={`config: ${animationConfigAttr}; scopeId: ${activeAnimScopeId}; autoPlay: ${shouldAutoPlayArAnims}; instanceId: arexperience;`}
+        ></a-entity>
       </a-scene>
 
       {/* Interactive Camera View Angle Presets Toolbar (Studio4D4 Style - Active in 3D Mode) */}
@@ -2741,6 +2844,19 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
           </div>
         </div>
       )}
+
+      {/* Live Camera Feed Animation Controls (Play, Pause, Reset, Scrub, Speed, Loop, Clips) */}
+      <ARAnimationCameraHUD
+        manager={arAnimManager}
+        snapshot={arAnimSnapshot}
+        visible={showCameraAnimationHUD}
+        hasBuyButton={Boolean(showBuyButton)}
+        isPreviewMode={!cameraEnabled}
+        onUserPauseChange={(isPaused) => {
+          const animComp = document.getElementById('ar-animation-system-experience')?.components?.['ar-animation-system'];
+          if (animComp) animComp._userPausedInAR = isPaused;
+        }}
+      />
 
       {/* Buy Button Overlay */}
       {showBuyButton && (

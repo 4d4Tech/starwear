@@ -1,5 +1,19 @@
 /* eslint-disable react/prop-types */
-import React, { useState, useRef } from 'react';
+import { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import {
+  getMeshTemplates,
+  fetchTemplatesFromBucket,
+  getTemplateCategories,
+  getTemplateSubcategories
+} from '../utils/meshTemplates';
+import Model3DThumbnail from './Model3DThumbnail';
+
+const formatTemplateSize = (bytes) => {
+  if (!bytes && bytes !== 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+};
 
 // Curated 3D Models with public CORS-friendly GLB endpoints
 export const SAMPLE_3D_MODELS = [
@@ -66,10 +80,20 @@ export default function AddModelModal({
   onSetRootModel,
   onOpenSam2Modal
 }) {
-  const [activeSource, setActiveSource] = useState('upload'); // 'upload' | 'url' | 'samples'
+  const [activeSource, setActiveSource] = useState('upload'); // 'upload' | 'templates' | 'url' | 'samples'
   const [selectedFile, setSelectedFile] = useState(null);
   const [modelUrlInput, setModelUrlInput] = useState('');
   const [selectedSample, setSelectedSample] = useState(SAMPLE_3D_MODELS[0]);
+
+  // Admin Model Templates State
+  const [adminTemplates, setAdminTemplates] = useState(() => getMeshTemplates());
+  const [loadingTemplates, setLoadingTemplates] = useState(false);
+  const [selectedTemplate, setSelectedTemplate] = useState(null);
+  const [templateSearch, setTemplateSearch] = useState('');
+  const [templateCategory, setTemplateCategory] = useState('All');
+  const [templateSubcategory, setTemplateSubcategory] = useState('All');
+  const [templateSourceFilter, setTemplateSourceFilter] = useState('all'); // 'all' | 'uploaded' | 'builtin'
+  const [hasCustomName, setHasCustomName] = useState(false);
   
   // Customization Settings
   const [modelName, setModelName] = useState('');
@@ -83,7 +107,81 @@ export default function AddModelModal({
   const [urlError, setUrlError] = useState('');
   const fileInputRef = useRef(null);
 
+  const syncAdminTemplates = useCallback(async () => {
+    setLoadingTemplates(true);
+    try {
+      const fresh = await fetchTemplatesFromBucket();
+      if (Array.isArray(fresh)) {
+        setAdminTemplates(fresh);
+      }
+    } catch (err) {
+      console.warn('[AddModelModal] Failed to sync admin model templates:', err);
+    } finally {
+      setLoadingTemplates(false);
+    }
+  }, []);
+
+  // Load live admin model templates whenever modal opens & subscribe to admin updates
+  useEffect(() => {
+    if (!isOpen) return;
+    syncAdminTemplates();
+
+    const handleUpdated = (e) => {
+      if (Array.isArray(e.detail)) {
+        setAdminTemplates(e.detail);
+      }
+    };
+    window.addEventListener('3dtemplates-updated', handleUpdated);
+    return () => window.removeEventListener('3dtemplates-updated', handleUpdated);
+  }, [isOpen, syncAdminTemplates]);
+
+  const templateCategories = useMemo(
+    () => ['All', ...getTemplateCategories(adminTemplates)],
+    [adminTemplates]
+  );
+
+  const templateSubcategories = useMemo(
+    () => ['All', ...getTemplateSubcategories(adminTemplates, templateCategory)],
+    [adminTemplates, templateCategory]
+  );
+
+  useEffect(() => {
+    if (templateSubcategory !== 'All' && !templateSubcategories.includes(templateSubcategory)) {
+      setTemplateSubcategory('All');
+    }
+  }, [templateCategory, templateSubcategories, templateSubcategory]);
+
+  const filteredAdminTemplates = useMemo(() => {
+    return adminTemplates.filter((item) => {
+      if (templateCategory !== 'All' && item.category !== templateCategory) return false;
+      if (templateSubcategory !== 'All' && item.subcategory !== templateSubcategory) return false;
+      if (templateSourceFilter === 'uploaded' && item.source !== 'uploaded') return false;
+      if (templateSourceFilter === 'builtin' && item.source === 'uploaded') return false;
+      if (templateSearch.trim()) {
+        const q = templateSearch.toLowerCase().trim();
+        const matchName = item.cleanName?.toLowerCase().includes(q);
+        const matchFile = item.filename?.toLowerCase().includes(q);
+        const matchCat = item.category?.toLowerCase().includes(q);
+        const matchSub = item.subcategory?.toLowerCase().includes(q);
+        const matchDesc = item.description?.toLowerCase().includes(q);
+        const matchTags = Array.isArray(item.tags) && item.tags.some((t) => t.toLowerCase().includes(q));
+        if (!matchName && !matchFile && !matchCat && !matchSub && !matchDesc && !matchTags) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [adminTemplates, templateCategory, templateSubcategory, templateSourceFilter, templateSearch]);
+
   if (!isOpen) return null;
+
+  const handleSelectAdminTemplate = (tpl) => {
+    setSelectedTemplate(tpl);
+    if (!hasCustomName || !modelName.trim()) {
+      setModelName(tpl.cleanName || tpl.filename?.replace(/\.[^/.]+$/, '') || 'Model Template');
+      setHasCustomName(false);
+    }
+  };
 
   const handleFileSelect = (file) => {
     if (!file) return;
@@ -132,6 +230,8 @@ export default function AddModelModal({
     let finalUrl = '';
     let finalFileName = '';
     let finalFileSize = null;
+    let finalFile = null;
+    let templateMeta = {};
 
     if (activeSource === 'upload') {
       if (!selectedFile) {
@@ -141,6 +241,21 @@ export default function AddModelModal({
       finalUrl = URL.createObjectURL(selectedFile);
       finalFileName = selectedFile.name;
       finalFileSize = selectedFile.size;
+      finalFile = selectedFile;
+    } else if (activeSource === 'templates') {
+      if (!selectedTemplate || !selectedTemplate.url) {
+        alert('Please select a 3D model template from the Admin Model Templates library');
+        return;
+      }
+      finalUrl = selectedTemplate.url;
+      finalFileName = selectedTemplate.filename || `${selectedTemplate.cleanName || 'template'}.glb`;
+      finalFileSize = selectedTemplate.size || null;
+      templateMeta = {
+        templateId: selectedTemplate.id,
+        templateCategory: selectedTemplate.category,
+        templateSubcategory: selectedTemplate.subcategory,
+        thumbnailUrl: selectedTemplate.thumbnailUrl || null
+      };
     } else if (activeSource === 'url') {
       const trimmed = modelUrlInput.trim();
       if (!trimmed) {
@@ -165,12 +280,13 @@ export default function AddModelModal({
     if (isPrimaryModel && typeof onSetRootModel === 'function') {
       onSetRootModel({
         url: finalUrl,
-        file: selectedFile,
+        file: finalFile,
         name: finalName,
         scale: Number(modelScale) || 1.0,
         posX,
         posY,
-        posZ
+        posZ,
+        ...templateMeta
       });
       onClose();
       return;
@@ -181,9 +297,10 @@ export default function AddModelModal({
       id: `model_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
       name: finalName,
       url: finalUrl,
-      file: selectedFile || null,
+      file: finalFile,
       fileName: finalFileName,
       fileSize: finalFileSize,
+      ...templateMeta,
       scale: Number(modelScale) || 1.0,
       scaleX: Number(modelScale) || 1.0,
       scaleY: Number(modelScale) || 1.0,
@@ -243,7 +360,7 @@ export default function AddModelModal({
           <button
             type="button"
             onClick={() => setActiveSource('upload')}
-            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer shrink-0 ${
               activeSource === 'upload'
                 ? 'bg-purple-600 text-white shadow-sm'
                 : 'text-slate-400 hover:text-white hover:bg-slate-800'
@@ -254,8 +371,20 @@ export default function AddModelModal({
           </button>
           <button
             type="button"
+            onClick={() => setActiveSource('templates')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer shrink-0 ${
+              activeSource === 'templates'
+                ? 'bg-indigo-600 text-white shadow-sm'
+                : 'text-slate-400 hover:text-white hover:bg-slate-800'
+            }`}
+          >
+            <span className="material-symbols-outlined text-sm">deployed_code</span>
+            <span>Model Templates ({adminTemplates.length})</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveSource('url')}
-            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer shrink-0 ${
               activeSource === 'url'
                 ? 'bg-purple-600 text-white shadow-sm'
                 : 'text-slate-400 hover:text-white hover:bg-slate-800'
@@ -267,7 +396,7 @@ export default function AddModelModal({
           <button
             type="button"
             onClick={() => setActiveSource('samples')}
-            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer shrink-0 ${
               activeSource === 'samples'
                 ? 'bg-purple-600 text-white shadow-sm'
                 : 'text-slate-400 hover:text-white hover:bg-slate-800'
@@ -352,6 +481,227 @@ export default function AddModelModal({
                   </div>
                 )}
               </div>
+            </div>
+          )}
+
+          {/* SOURCE 1B: ADMIN MODEL TEMPLATES */}
+          {activeSource === 'templates' && (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <label className="text-xs font-bold text-slate-300 uppercase tracking-wider block">
+                    Admin Model Templates Library
+                  </label>
+                  <p className="text-[11px] text-slate-400">
+                    Choose from custom admin-uploaded templates and built-in 3D models.
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  {[
+                    { id: 'all', label: 'All' },
+                    { id: 'uploaded', label: 'Admin Uploaded' },
+                    { id: 'builtin', label: 'Built-in' }
+                  ].map((sf) => (
+                    <button
+                      key={sf.id}
+                      type="button"
+                      onClick={() => setTemplateSourceFilter(sf.id)}
+                      className={`px-2 py-1 rounded-lg text-[10px] font-semibold border transition-colors cursor-pointer ${
+                        templateSourceFilter === sf.id
+                          ? 'bg-indigo-600/30 border-indigo-400 text-indigo-200'
+                          : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {sf.label}
+                    </button>
+                  ))}
+
+                  <button
+                    type="button"
+                    onClick={syncAdminTemplates}
+                    disabled={loadingTemplates}
+                    className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-800 hover:border-indigo-500/60 text-slate-300 hover:text-white text-[10px] font-mono flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    title="Refresh templates from Admin Model Templates library"
+                  >
+                    <span className={`material-symbols-outlined text-xs ${loadingTemplates ? 'animate-spin text-indigo-400' : ''}`}>
+                      refresh
+                    </span>
+                    <span>{loadingTemplates ? 'Syncing' : 'Sync'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Search & Category Filters */}
+              <div className="space-y-2">
+                <div className="relative">
+                  <span className="material-symbols-outlined absolute left-2.5 top-2 text-base text-slate-500">
+                    search
+                  </span>
+                  <input
+                    type="text"
+                    value={templateSearch}
+                    onChange={(e) => setTemplateSearch(e.target.value)}
+                    placeholder="Search templates by name, category, tag, or filename..."
+                    className="w-full pl-8 pr-8 py-2 bg-slate-950 border border-slate-800 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+                  />
+                  {templateSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setTemplateSearch('')}
+                      className="absolute right-2.5 top-2 text-slate-400 hover:text-white text-xs cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+
+                {/* Category Filter Pills */}
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+                  {templateCategories.map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => {
+                        setTemplateCategory(cat);
+                        setTemplateSubcategory('All');
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase tracking-wider whitespace-nowrap transition-all cursor-pointer ${
+                        templateCategory === cat
+                          ? 'bg-indigo-600 text-white shadow-sm'
+                          : 'bg-slate-950 border border-slate-800 text-slate-400 hover:text-white hover:border-slate-700'
+                      }`}
+                    >
+                      {cat}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Subcategory Filter Pills */}
+                {templateSubcategories.length > 2 && (
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+                    {templateSubcategories.map((sub) => (
+                      <button
+                        key={sub}
+                        type="button"
+                        onClick={() => setTemplateSubcategory(sub)}
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-semibold whitespace-nowrap transition-all cursor-pointer ${
+                          templateSubcategory === sub
+                            ? 'bg-indigo-950 text-indigo-300 border border-indigo-500/50'
+                            : 'bg-slate-950 text-slate-400 hover:text-slate-200 border border-slate-800'
+                        }`}
+                      >
+                        {sub}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Templates Grid */}
+              {loadingTemplates && adminTemplates.length === 0 ? (
+                <div className="py-10 text-center text-xs text-slate-400 flex flex-col items-center gap-2">
+                  <span className="material-symbols-outlined text-2xl animate-spin text-indigo-400">
+                    progress_activity
+                  </span>
+                  <span>Loading model templates...</span>
+                </div>
+              ) : filteredAdminTemplates.length === 0 ? (
+                <div className="py-8 text-center rounded-xl border border-slate-800 bg-slate-950/60 space-y-1.5">
+                  <span className="material-symbols-outlined text-2xl text-slate-500">inventory_2</span>
+                  <p className="text-xs font-semibold text-slate-300">No matching model templates found</p>
+                  <p className="text-[11px] text-slate-500">
+                    Try clearing your filters or upload new templates in Admin &gt; Model Templates.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 max-h-64 overflow-y-auto pr-1 studio-scroll">
+                  {filteredAdminTemplates.map((item) => {
+                    const isSelected = selectedTemplate?.id === item.id;
+                    const sizeLabel = formatTemplateSize(item.size);
+                    return (
+                      <div
+                        key={item.id}
+                        onClick={() => handleSelectAdminTemplate(item)}
+                        className={`rounded-xl border text-left cursor-pointer transition-all flex flex-col overflow-hidden group relative ${
+                          isSelected
+                            ? 'border-indigo-400 bg-indigo-950/45 ring-1 ring-indigo-400 shadow-md shadow-indigo-500/15'
+                            : 'border-slate-800 bg-slate-950/80 hover:border-slate-600 hover:bg-slate-900/70'
+                        }`}
+                      >
+                        {/* Preview Thumbnail */}
+                        <div className="relative h-24 bg-slate-900/90 border-b border-slate-800/80 overflow-hidden flex items-center justify-center">
+                          <Model3DThumbnail
+                            modelUrl={item.url}
+                            fallbackImageUrl={item.thumbnailUrl}
+                            category={item.category}
+                            subcategory={item.subcategory}
+                            cleanName={item.cleanName}
+                            className="w-full h-full"
+                            badge={false}
+                            interactiveOnHover={false}
+                          />
+
+                          {/* Format & Source Badges */}
+                          <div className="absolute top-1.5 left-1.5 flex items-center gap-1">
+                            <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-black/70 text-slate-200 border border-white/10">
+                              {item.ext || 'GLB'}
+                            </span>
+                            {item.source === 'uploaded' && (
+                              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-indigo-600/85 text-white">
+                                Admin
+                              </span>
+                            )}
+                          </div>
+
+                          {isSelected && (
+                            <div className="absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-indigo-500 text-white flex items-center justify-center shadow-md">
+                              <span className="material-symbols-outlined text-xs">check</span>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Metadata */}
+                        <div className="p-2.5 space-y-0.5">
+                          <div className="font-bold text-xs text-white truncate" title={item.cleanName}>
+                            {item.cleanName}
+                          </div>
+                          <div className="flex items-center justify-between gap-1 text-[10px] text-slate-400">
+                            <span className="truncate">
+                              {item.category}{item.subcategory && item.subcategory !== 'General' ? ` • ${item.subcategory}` : ''}
+                            </span>
+                            {sizeLabel && (
+                              <span className="font-mono text-[9px] text-slate-500 shrink-0">{sizeLabel}</span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {selectedTemplate && (
+                <div className="p-2.5 rounded-xl bg-indigo-950/35 border border-indigo-500/40 flex items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="material-symbols-outlined text-base text-indigo-400 shrink-0">check_circle</span>
+                    <div className="min-w-0">
+                      <div className="font-bold text-white truncate">
+                        Selected: {selectedTemplate.cleanName}
+                      </div>
+                      <div className="text-[10px] text-slate-400 truncate font-mono">
+                        {selectedTemplate.category} / {selectedTemplate.subcategory} • {selectedTemplate.ext || 'GLB'}
+                        {selectedTemplate.size ? ` • ${formatTemplateSize(selectedTemplate.size)}` : ''}
+                      </div>
+                    </div>
+                  </div>
+                  {selectedTemplate.ext && !['GLB', 'GLTF'].includes(selectedTemplate.ext.toUpperCase()) && (
+                    <span className="text-[10px] px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 shrink-0">
+                      .{selectedTemplate.ext} format
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -463,7 +813,10 @@ export default function AddModelModal({
               <input
                 type="text"
                 value={modelName}
-                onChange={(e) => setModelName(e.target.value)}
+                onChange={(e) => {
+                  setModelName(e.target.value);
+                  setHasCustomName(Boolean(e.target.value.trim()));
+                }}
                 placeholder="e.g. Cyber Sneaker"
                 className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-xs text-white focus:outline-none focus:border-purple-500"
               />

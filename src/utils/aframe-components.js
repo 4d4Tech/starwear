@@ -6,6 +6,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { createPrimitiveMesh, createPrimitiveThreeGeometry, createPrimitiveMaterial, computeGeometrySurfaceFrame } from './geometryHelper.js';
 import { create3DTextMesh, loadTypefaceFont } from './text3DHelper.js';
 import { createDefaultMarkerDataUrl } from './markerHelper.js';
+import { AnimationManager } from './AnimationManager.js';
 
 
 // =========================================================================
@@ -2725,6 +2726,15 @@ if (typeof AFRAME !== 'undefined') {
         }
       },
       tick: function (time, timeDelta) {
+        // Defer to ar-animation-system if active so two mixers never conflict on the same model
+        const animHost = this.el.sceneEl?.querySelector('[ar-animation-system]');
+        if (animHost?.components?.['ar-animation-system']?.manager) {
+          if (this.mixer) {
+            this.mixer.stopAllAction();
+            this.mixer = null;
+          }
+          return;
+        }
         if (this.mixer && this.data.playing) {
           this.mixer.update(timeDelta / 1000);
         }
@@ -5772,12 +5782,17 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-custom-models']) {
               const modelScene = gltf.scene || gltf.scenes[0];
               if (!modelScene) return;
 
+              const embeddedAnimations = Array.isArray(gltf.animations) ? gltf.animations : [];
+              modelScene.animations = embeddedAnimations;
+
               const wrapper = new THREE_LIB.Group();
               wrapper.name = `custom_model_${item.name || item.id}`;
+              wrapper.animations = embeddedAnimations;
               wrapper.userData = {
                 ...(item || {}),
                 isCustomModel: true,
-                modelId: item.id
+                modelId: item.id,
+                animations: embeddedAnimations
               };
 
               // Auto-center geometry inside wrapper so gizmo activates at the exact center
@@ -5822,12 +5837,12 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-custom-models']) {
               this.rootGroup.updateMatrixWorld(true);
 
               // Notify listeners that this custom model has loaded and mounted
-              this.el.emit('custom-model-loaded', { modelId: item.id, wrapper });
+              this.el.emit('custom-model-loaded', { modelId: item.id, wrapper, animations: embeddedAnimations });
               if (this.el.sceneEl) {
-                this.el.sceneEl.emit('custom-model-loaded', { modelId: item.id, wrapper });
+                this.el.sceneEl.emit('custom-model-loaded', { modelId: item.id, wrapper, animations: embeddedAnimations });
               }
               if (typeof window !== 'undefined') {
-                window.dispatchEvent(new CustomEvent('starwear-custom-model-loaded', { detail: { modelId: item.id, wrapper } }));
+                window.dispatchEvent(new CustomEvent('starwear-custom-model-loaded', { detail: { modelId: item.id, wrapper, animations: embeddedAnimations } }));
               }
             },
             undefined,
@@ -7000,10 +7015,14 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-custom-models']) {
 
             light.decay = effectiveDecay;
             light.distance = localDist > 0 ? localDist * worldScale : 0;
-            light.intensity = (baseIntensity * mult) * scaleFactor;
+            if (!ud.__isIntensityAnimated) {
+              light.intensity = (baseIntensity * mult) * scaleFactor;
+            }
           } else {
             const baseIntensity = ud.__baseIntensity !== undefined ? Number(ud.__baseIntensity) : light.intensity;
-            light.intensity = baseIntensity * mult;
+            if (!ud.__isIntensityAnimated) {
+              light.intensity = baseIntensity * mult;
+            }
           }
 
           if (light.target) {
@@ -7272,6 +7291,9 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-custom-models']) {
 
         // Force scene model materials to recompile shaders to receive custom lights
         this.refreshSceneMaterials();
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('starwear-scene-objects-updated'));
+        }
       },
 
       update: function (oldData) {
@@ -7380,6 +7402,334 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-custom-models']) {
               }
             });
           });
+        }
+      }
+    });
+  }
+
+  // =========================================================================
+  // 16. UNIFIED 3D ANIMATION SYSTEM COMPONENT (ar-animation-system)
+  // Connects AnimationManager directly to A-Frame's render loop in both
+  // ARTest Studio and live ARExperience (scanned marker & 3D preview).
+  // =========================================================================
+  if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-animation-system']) {
+    AFRAME.registerComponent('ar-animation-system', {
+      schema: {
+        config: { type: 'string', default: '' },
+        scopeId: { type: 'string', default: '' },
+        autoPlay: { type: 'boolean', default: false },
+        instanceId: { type: 'string', default: 'primary' }
+      },
+
+      init: function () {
+        const THREE_LIB = (typeof window !== 'undefined' && window.AFRAME && window.AFRAME.THREE)
+          ? window.AFRAME.THREE
+          : THREE;
+
+        this.manager = new AnimationManager({ THREE_LIB, isPlaying: Boolean(this.data.autoPlay) });
+        this._lastConfigStr = '';
+        this._scanTimer = 0;
+
+        if (typeof window !== 'undefined') {
+          window.__starwearAnimationManagers = window.__starwearAnimationManagers || {};
+          window.__starwearAnimationManagers[this.data.instanceId || 'primary'] = this.manager;
+          window.__starwearAnimationManager = this.manager;
+          window.dispatchEvent(new CustomEvent('starwear-animation-manager-ready', {
+            detail: { manager: this.manager, instanceId: this.data.instanceId || 'primary' }
+          }));
+        }
+
+        this.syncSceneTargets = this.syncSceneTargets.bind(this);
+        this.onModelLoaded = () => {
+          this.syncSceneTargets();
+        };
+        this.onTargetFound = () => {
+          this.syncSceneTargets();
+          if (this.manager && this.manager.autoPlayOnMarker !== false && this.manager.getSnapshot().hasAnyAnimation) {
+            if (!this._userPausedInAR) {
+              this.manager.play();
+            }
+          }
+        };
+
+        const sceneEl = this.el.sceneEl;
+        if (sceneEl) {
+          sceneEl.addEventListener('model-loaded', this.onModelLoaded);
+          sceneEl.addEventListener('custom-model-loaded', this.onModelLoaded);
+          sceneEl.addEventListener('targetFound', this.onTargetFound);
+        }
+        if (typeof window !== 'undefined') {
+          window.addEventListener('starwear-custom-model-loaded', this.onModelLoaded);
+          window.addEventListener('starwear-scene-objects-updated', this.onModelLoaded);
+        }
+
+        this.applyConfigString(this.data.config);
+        this.syncSceneTargets();
+        setTimeout(() => this.syncSceneTargets(), 350);
+      },
+
+      applyConfigString: function (rawConfig) {
+        if (!rawConfig || rawConfig === this._lastConfigStr) return;
+        this._lastConfigStr = rawConfig;
+        try {
+          let decoded = rawConfig;
+          if (decoded.startsWith('%7B') || decoded.includes('%22')) {
+            decoded = decodeURIComponent(decoded);
+          }
+          const parsed = JSON.parse(decoded);
+          if (parsed && typeof parsed === 'object') {
+            this.manager.importStateJSON(parsed);
+            if (this.data.autoPlay && parsed.autoPlayOnMarker !== false && this.manager.getSnapshot().hasAnyAnimation) {
+              this.manager.play();
+            }
+          }
+        } catch (err) {
+          console.warn('[ar-animation-system] Failed to parse config:', err);
+        }
+      },
+
+      getScopeRoot: function () {
+        if (this.data.scopeId) {
+          const scoped = document.getElementById(this.data.scopeId);
+          if (scoped) return scoped;
+        }
+        return this.el.sceneEl || document;
+      },
+
+      syncSceneTargets: function () {
+        if (!this.manager) return;
+        const THREE_LIB = (typeof window !== 'undefined' && window.AFRAME && window.AFRAME.THREE)
+          ? window.AFRAME.THREE
+          : THREE;
+        const scope = this.getScopeRoot();
+        if (!scope || typeof scope.querySelectorAll !== 'function') return;
+
+        const validKeys = new Set();
+
+        // 1. Primary GLTF model (#ar-model, #ar-model-preview, #ar-model-forced) + its Sub-Mesh Parts
+        const primaryEl =
+          scope.querySelector('#ar-model, #ar-model-preview, #ar-model-forced') ||
+          scope.querySelector('a-gltf-model');
+        if (primaryEl) {
+          const meshObj = primaryEl.getObject3D?.('mesh') || primaryEl.object3D;
+          if (meshObj) {
+            validKeys.add('model');
+            const embedded = Array.isArray(meshObj.animations) ? meshObj.animations : [];
+            // Register on entity object3D for transform tracks, or meshObj if it has skeletal/embedded clips
+            const animRoot = embedded.length > 0 ? meshObj : primaryEl.object3D;
+            this.manager.registerObject('model', animRoot, {
+              name: 'Primary 3D Model',
+              type: 'model',
+              embeddedClips: embedded,
+              THREE_LIB
+            });
+
+            // Register individual sub-meshes inside the primary model so users can animate specific parts
+            const rawModelMesh = primaryEl.getObject3D?.('mesh');
+            if (rawModelMesh && typeof rawModelMesh.traverse === 'function') {
+              let meshIndex = 0;
+              const usedNames = new Map();
+              rawModelMesh.traverse((node) => {
+                if (!node.isMesh || node.userData?.isHelper || node.userData?.isGizmo) return;
+                meshIndex++;
+                if (meshIndex > 60) return; // Keep large CAD models responsive
+                const baseName = (node.name && node.name.trim()) ? node.name.trim() : `Part_${meshIndex}`;
+                const seenCount = usedNames.get(baseName) || 0;
+                usedNames.set(baseName, seenCount + 1);
+                const stableKey = seenCount === 0 ? baseName : `${baseName}__${seenCount + 1}`;
+                const key = `mesh:${stableKey}`;
+                validKeys.add(key);
+                this.manager.registerObject(key, node, {
+                  name: baseName,
+                  type: 'mesh',
+                  meshUuid: node.uuid,
+                  THREE_LIB
+                });
+              });
+            }
+          }
+        }
+
+        // 2. Studio Shapes & Procedural Geometries
+        scope.querySelectorAll('[ar-additional-geometries]').forEach((el) => {
+          const root = el.getObject3D?.('additionalGeometriesRoot') || el.components?.['ar-additional-geometries']?.rootGroup;
+          if (root && Array.isArray(root.children)) {
+            root.children.forEach((mesh) => {
+              const id = mesh.userData?.geometryId;
+              if (!id) return;
+              const key = `geometry:${id}`;
+              validKeys.add(key);
+              const friendlyType = mesh.userData?.type
+                ? String(mesh.userData.type).replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
+                : 'Shape';
+              this.manager.registerObject(key, mesh, {
+                name: mesh.userData?.name || mesh.userData?.label || friendlyType || mesh.name || 'Shape',
+                type: 'geometry',
+                THREE_LIB
+              });
+            });
+          }
+        });
+
+        // 3. External Imported Custom Models (with embedded GLTF skeletal & morph clips!)
+        scope.querySelectorAll('[ar-custom-models]').forEach((el) => {
+          const root = el.getObject3D?.('customModelsRoot') || el.components?.['ar-custom-models']?.rootGroup;
+          if (root && Array.isArray(root.children)) {
+            root.children.forEach((wrapper) => {
+              const id = wrapper.userData?.modelId;
+              if (!id) return;
+              const key = `customModel:${id}`;
+              validKeys.add(key);
+              const embedded = Array.isArray(wrapper.userData?.animations)
+                ? wrapper.userData.animations
+                : (Array.isArray(wrapper.animations) ? wrapper.animations : []);
+              this.manager.registerObject(key, wrapper, {
+                name: wrapper.userData?.name || wrapper.name || 'External Model',
+                type: 'customModel',
+                embeddedClips: embedded,
+                THREE_LIB
+              });
+            });
+          }
+        });
+
+        // 4. Custom 3D Extruded Typography Texts
+        scope.querySelectorAll('[ar-3d-texts]').forEach((el) => {
+          const root = el.getObject3D?.('texts3DRoot') || el.components?.['ar-3d-texts']?.rootGroup;
+          if (root && Array.isArray(root.children)) {
+            root.children.forEach((mesh) => {
+              const id = mesh.userData?.textId;
+              if (!id) return;
+              const key = `text3d:${id}`;
+              validKeys.add(key);
+              this.manager.registerObject(key, mesh, {
+                name: mesh.userData?.name || mesh.userData?.text || mesh.name || '3D Text',
+                type: 'text3d',
+                THREE_LIB
+              });
+            });
+          }
+        });
+
+        // 5. Custom Scene Lights (Point, Spot, Directional, Hemisphere)
+        scope.querySelectorAll('[ar-custom-lights]').forEach((el) => {
+          const comp = el.components?.['ar-custom-lights'];
+          const lightNodes = Array.isArray(comp?.customLightNodes) ? comp.customLightNodes : [];
+          lightNodes.forEach((light) => {
+            const id = light?.userData?.lightId;
+            if (!id) return;
+            const key = `light:${id}`;
+            validKeys.add(key);
+            this.manager.registerObject(key, light, {
+              name: light.userData?.name || light.name || 'Custom Light',
+              type: 'light',
+              THREE_LIB
+            });
+          });
+        });
+
+        // 6. Surface Scatter / Foliage Layers
+        scope.querySelectorAll('[surface-scatter]').forEach((el) => {
+          const scatterComp = el.components?.['surface-scatter'];
+          const layerId = el.getAttribute('data-layer-id') || scatterComp?.data?.layerId || 'default';
+          const obj = el.object3D;
+          if (!obj) return;
+          const key = `scatterLayer:${layerId}`;
+          validKeys.add(key);
+          const proto = scatterComp?.data?.prototype || 'Scatter';
+          const displayName = `Scatter: ${String(proto).charAt(0).toUpperCase() + String(proto).slice(1)}`;
+          this.manager.registerObject(key, obj, {
+            name: displayName,
+            type: 'scatterLayer',
+            THREE_LIB
+          });
+        });
+
+        // 7. AR Portal / Virtual Window
+        const portalEl = scope.querySelector('[ar-portal]');
+        if (portalEl) {
+          const portalObj = portalEl.getObject3D?.('portalRoot') || portalEl.object3D;
+          if (portalObj && portalEl.components?.['ar-portal']?.data?.enabled !== false) {
+            validKeys.add('portal');
+            this.manager.registerObject('portal', portalObj, {
+              name: 'AR Portal',
+              type: 'portal',
+              THREE_LIB
+            });
+          }
+        }
+
+        // 8. Standalone AR Particle System
+        const particlesEl = scope.querySelector('[ar-particle-system]');
+        if (particlesEl) {
+          const particlesObj = particlesEl.getObject3D?.('particleSystemRoot') || particlesEl.object3D;
+          if (particlesObj && particlesEl.components?.['ar-particle-system']?.data?.enabled !== false) {
+            validKeys.add('particles');
+            this.manager.registerObject('particles', particlesObj, {
+              name: 'Particle System',
+              type: 'particles',
+              THREE_LIB
+            });
+          }
+        }
+
+        // 9. Live 3D Website Layer
+        const websiteEl = scope.querySelector('[ar-website-layer]');
+        if (websiteEl) {
+          const webObj = websiteEl.getObject3D?.('websiteLayerRoot') || websiteEl.object3D;
+          if (webObj && websiteEl.components?.['ar-website-layer']?.data?.enabled !== false) {
+            validKeys.add('websiteLayer');
+            this.manager.registerObject('websiteLayer', webObj, {
+              name: '3D Website Layer',
+              type: 'websiteLayer',
+              THREE_LIB
+            });
+          }
+        }
+
+        // Clean up deleted objects so mixers never leak memory
+        this.manager.pruneTargets(validKeys);
+      },
+
+      update: function (oldData) {
+        if (!oldData || oldData.config !== this.data.config) {
+          this.applyConfigString(this.data.config);
+        }
+        if (oldData && oldData.scopeId !== this.data.scopeId) {
+          this.syncSceneTargets();
+        }
+      },
+
+      tick: function (time, timeDelta) {
+        if (!this.manager) return;
+        this._scanTimer += (timeDelta || 16);
+        if (this._scanTimer >= 750) {
+          this._scanTimer = 0;
+          this.syncSceneTargets();
+        }
+        this.manager.update((timeDelta || 16) / 1000);
+      },
+
+      remove: function () {
+        const sceneEl = this.el.sceneEl;
+        if (sceneEl) {
+          sceneEl.removeEventListener('model-loaded', this.onModelLoaded);
+          sceneEl.removeEventListener('custom-model-loaded', this.onModelLoaded);
+          sceneEl.removeEventListener('targetFound', this.onTargetFound);
+        }
+        if (typeof window !== 'undefined') {
+          window.removeEventListener('starwear-custom-model-loaded', this.onModelLoaded);
+          window.removeEventListener('starwear-scene-objects-updated', this.onModelLoaded);
+          if (window.__starwearAnimationManager === this.manager) {
+            window.__starwearAnimationManager = null;
+          }
+          if (window.__starwearAnimationManagers?.[this.data.instanceId || 'primary'] === this.manager) {
+            delete window.__starwearAnimationManagers[this.data.instanceId || 'primary'];
+          }
+        }
+        if (this.manager) {
+          this.manager.dispose();
+          this.manager = null;
         }
       }
     });
