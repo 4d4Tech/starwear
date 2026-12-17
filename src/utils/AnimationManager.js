@@ -459,6 +459,12 @@ export class AnimationManager {
     const entry = this.targets.get(targetKey);
     if (!entry) return;
 
+    // Preserve custom/configured clips in pendingConfigs if the object is temporarily unmounting
+    // (e.g. switching between MindAR #target-entity and 3D #preview-anchor, or async A-Frame rebuilds)
+    if (options.preserveToPending && entry.clips.length > 0 && !this.pendingConfigs.has(targetKey)) {
+      this.pendingConfigs.set(targetKey, this._serializeTargetClips(entry));
+    }
+
     try {
       entry.mixer.stopAllAction();
       entry.mixer.uncacheRoot(entry.object);
@@ -525,11 +531,15 @@ export class AnimationManager {
   /**
    * Prunes any registered targets whose keys are no longer in `validKeysSet`.
    */
-  pruneTargets(validKeysSet) {
+  pruneTargets(validKeysSet, options = {}) {
     let removed = false;
     for (const key of Array.from(this.targets.keys())) {
       if (!validKeysSet.has(key)) {
-        this.unregisterObject(key, { silent: true, keepTimelineMembership: true });
+        this.unregisterObject(key, {
+          silent: true,
+          keepTimelineMembership: true,
+          preserveToPending: Boolean(options.preserveToPending)
+        });
         removed = true;
       }
     }

@@ -80,6 +80,17 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
         });
       }
 
+      const incomingAnimation = bData.animationConfig || bData.ar_config?.animationConfig || null;
+      if (incomingAnimation && typeof incomingAnimation === 'object' && incomingAnimation.targets && Object.keys(incomingAnimation.targets).length > 0) {
+        setLiveAnimationConfig((prev) => {
+          if (JSON.stringify(prev) !== JSON.stringify(incomingAnimation)) {
+            console.log('[ARExperience] Real-time batch animation sync received from Firestore:', Object.keys(incomingAnimation.targets));
+            return incomingAnimation;
+          }
+          return prev;
+        });
+      }
+
       setLiveStudioLighting((prev) => {
         const next = { ...(prev || {}) };
         let changed = false;
@@ -214,14 +225,40 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
     };
   }, []);
 
-  // Re-sync AR animation targets whenever camera/preview/force mode switches
+  // Re-sync AR animation targets & directly push animationConfig object into ar-animation-system
+  // (bypasses any HTML attribute length/encoding quirks and guarantees immediate playback on marker lock)
   useEffect(() => {
-    const timer = setTimeout(() => {
+    const syncAndApply = () => {
       const animEl = document.getElementById('ar-animation-system-experience');
-      animEl?.components?.['ar-animation-system']?.syncSceneTargets?.();
-    }, 250);
-    return () => clearTimeout(timer);
-  }, [cameraEnabled, forceShowModel, trackingStatus]);
+      const animComp = animEl?.components?.['ar-animation-system'];
+      if (!animComp) return;
+      const candidateCfg =
+        (liveAnimationConfig?.targets && Object.keys(liveAnimationConfig.targets).length > 0 ? liveAnimationConfig : null) ||
+        (arData?.config?.animationConfig?.targets && Object.keys(arData.config.animationConfig.targets).length > 0 ? arData.config.animationConfig : null) ||
+        (arData?.animationConfig?.targets && Object.keys(arData.animationConfig.targets).length > 0 ? arData.animationConfig : null) ||
+        liveAnimationConfig ||
+        arData?.config?.animationConfig ||
+        arData?.animationConfig ||
+        null;
+      if (candidateCfg && typeof animComp.applyConfigObject === 'function') {
+        animComp.applyConfigObject(candidateCfg);
+      }
+      animComp.syncSceneTargets?.();
+      if (trackingStatus === 'DETECTED' || !cameraEnabled || forceShowModel) {
+        if (animComp.manager && !animComp._userPausedInAR && animComp.manager.autoPlayOnMarker !== false && animComp.manager.getSnapshot().hasAnyAnimation) {
+          animComp.manager.play();
+        }
+      }
+    };
+
+    syncAndApply();
+    const t1 = setTimeout(syncAndApply, 250);
+    const t2 = setTimeout(syncAndApply, 700);
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+    };
+  }, [cameraEnabled, forceShowModel, trackingStatus, liveAnimationConfig, arData, arAnimManager]);
 
   // Diagnostics State
   const [diagnosticLogs, setDiagnosticLogs] = useState([]);
@@ -829,18 +866,26 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
           assetCfg?.portalConfig ||
           null;
 
+        // Pick the first animationConfig that actually contains animated targets so an empty
+        // stale localStorage `{ targets: {} }` never shadows saved Firestore batch animations!
+        const hasAnimTargets = (c) =>
+          Boolean(c && typeof c === 'object' && c.targets && Object.keys(c.targets).length > 0);
+        const animCandidates = [
+          batchDocData?.animationConfig,
+          batchDocData?.ar_config?.animationConfig,
+          batchCfg?.animationConfig,
+          localPreviewConfig?.animationConfig,
+          localPreviewConfig?.ar_config?.animationConfig,
+          assetDocData?.animationConfig,
+          assetDocData?.ar_config?.animationConfig,
+          assetCfg?.animationConfig,
+          data?.animationConfig,
+          data?.ar_config?.animationConfig,
+          data?.arExperience?.config?.animationConfig
+        ];
         const resolvedAnimationConfig =
-          localPreviewConfig?.animationConfig ||
-          localPreviewConfig?.ar_config?.animationConfig ||
-          batchDocData?.animationConfig ||
-          batchDocData?.ar_config?.animationConfig ||
-          batchCfg?.animationConfig ||
-          assetDocData?.animationConfig ||
-          assetDocData?.ar_config?.animationConfig ||
-          assetCfg?.animationConfig ||
-          data?.animationConfig ||
-          data?.ar_config?.animationConfig ||
-          data?.arExperience?.config?.animationConfig ||
+          animCandidates.find(hasAnimTargets) ||
+          animCandidates.find((c) => c && typeof c === 'object') ||
           null;
 
         const mergedConfig = {
@@ -874,6 +919,9 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
 
         if (resolvedBatchParticles && typeof resolvedBatchParticles === 'object') {
           setLiveParticleConfig(resolvedBatchParticles);
+        }
+        if (resolvedAnimationConfig && typeof resolvedAnimationConfig === 'object') {
+          setLiveAnimationConfig(resolvedAnimationConfig);
         }
         const mindUrl = data.trackingConfig?.mindUrl || '';
         const gltfUrl = data.arExperience?.modelUrl || '';
@@ -1317,6 +1365,12 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
             }
           }
         });
+
+        // Immediately sync & start saved batch animations on marker lock
+        const animComp = document.getElementById('ar-animation-system-experience')?.components?.['ar-animation-system'];
+        if (animComp && typeof animComp.onTargetFound === 'function') {
+          animComp.onTargetFound();
+        }
       };
       Promise.resolve().then(syncLightsOnLock);
       requestAnimationFrame(syncLightsOnLock);
@@ -2160,7 +2214,19 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
     ? `enabled: true; url: ${encodeURIComponent(webCfg.url)}; width: ${webCfg.width ?? 1.2}; height: ${webCfg.height ?? 0.675}; aspectRatio: ${webCfg.aspectRatio || '16:9'}; resolution: ${webCfg.resolution || '1280x720'}; interactive: ${webCfg.interactive !== false}; opacity: ${webCfg.opacity ?? 1.0}; frameStyle: ${webCfg.frameStyle || 'cyber_bezel'}; frameColor: ${webCfg.frameColor || '#6366f1'}; frameGlow: ${webCfg.frameGlow !== false}; curved: ${webCfg.curved || false}; curveRadius: ${webCfg.curveRadius ?? 3.0}; billboard: ${webCfg.billboard || false}; posX: ${webCfg.posX ?? 0}; posY: ${webCfg.posY ?? 0.8}; posZ: ${webCfg.posZ ?? 0.05}; rotX: ${webCfg.rotX ?? 0}; rotY: ${webCfg.rotY ?? 0}; rotZ: ${webCfg.rotZ ?? 0}; scale: ${webCfg.scale ?? 1.0}; showAddressBar: ${webCfg.showAddressBar !== false};`
     : '';
 
-  const effectiveAnimationConfig = liveAnimationConfig || cfg?.animationConfig || arData?.animationConfig || null;
+  const hasEffectiveAnimTargets = (c) =>
+    Boolean(c && typeof c === 'object' && c.targets && Object.keys(c.targets).length > 0);
+  const effectiveAnimationConfig =
+    (hasEffectiveAnimTargets(liveAnimationConfig) ? liveAnimationConfig : null) ||
+    (hasEffectiveAnimTargets(cfg?.animationConfig) ? cfg.animationConfig : null) ||
+    (hasEffectiveAnimTargets(arData?.animationConfig) ? arData.animationConfig : null) ||
+    liveAnimationConfig ||
+    cfg?.animationConfig ||
+    arData?.animationConfig ||
+    null;
+  const hasPrimaryModelAnimation = Boolean(
+    effectiveAnimationConfig?.targets?.model?.clips?.some((c) => c.enabled !== false)
+  );
   const animationConfigAttr = effectiveAnimationConfig
     ? encodeURIComponent(JSON.stringify(effectiveAnimationConfig))
     : '';
@@ -2337,7 +2403,7 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
               position={`${modelPosX} ${modelPosY} ${modelPosZ}`}
               scale={`${modelScale} ${modelScale} ${modelScale}`}
               rotation={`${modelRotX} ${modelRotY} ${modelRotZ}`}
-              {...(modelRotSpeed > 0
+              {...(modelRotSpeed > 0 && !hasPrimaryModelAnimation
                 ? {
                   animation: `property: rotation; from: ${modelRotX} ${modelRotY} ${modelRotZ}; to: ${modelRotX} ${modelRotY + 360
                     } ${modelRotZ}; loop: true; dur: ${modelRotSpeed}; easing: linear;`

@@ -5618,8 +5618,11 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-additional-geometrie
       if (!this.rootGroup || !this.rootGroup.visible) return;
       const deltaSec = (timeDelta || 16) / 1000;
 
+      const activeMgr = this.el?.sceneEl?.querySelector?.('[ar-animation-system]')?.components?.['ar-animation-system']?.manager;
       for (let i = 0; i < this.rootGroup.children.length; i++) {
         const mesh = this.rootGroup.children[i];
+        const gKey = mesh?.userData?.geometryId ? `geometry:${mesh.userData.geometryId}` : null;
+        if (gKey && activeMgr?.targets?.get(gKey)?.clips?.some((c) => c.enabled)) continue;
         if (mesh && mesh.userData && Number(mesh.userData.rotationSpeed)) {
           mesh.rotation.y += Number(mesh.userData.rotationSpeed) * deltaSec;
         }
@@ -5869,9 +5872,12 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-custom-models']) {
       if (!this.rootGroup || !this.rootGroup.visible) return;
       const deltaSec = (timeDelta || 16) / 1000;
 
+      const activeMgr = this.el?.sceneEl?.querySelector?.('[ar-animation-system]')?.components?.['ar-animation-system']?.manager;
       for (let i = 0; i < this.rootGroup.children.length; i++) {
         const wrapper = this.rootGroup.children[i];
         if (!wrapper || !wrapper.userData) continue;
+        const mKey = wrapper.userData.modelId ? `customModel:${wrapper.userData.modelId}` : null;
+        if (mKey && activeMgr?.targets?.get(mKey)?.clips?.some((c) => c.enabled)) continue;
         if (wrapper.userData.autoRotate && Number(wrapper.userData.rotationSpeed)) {
           if (typeof window !== 'undefined' && window.__isGizmoDragging && window.__activeGizmoTarget === wrapper) {
             continue;
@@ -6852,9 +6858,12 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-custom-models']) {
         const deltaSec = (timeDelta || 16) / 1000;
         const timeSec = (time || 0) / 1000;
 
+        const activeMgr = this.el?.sceneEl?.querySelector?.('[ar-animation-system]')?.components?.['ar-animation-system']?.manager;
         for (let i = 0; i < this.rootGroup.children.length; i++) {
           const mesh = this.rootGroup.children[i];
           if (!mesh || !mesh.userData) continue;
+          const tKey = mesh.userData.textId ? `text3d:${mesh.userData.textId}` : null;
+          if (tKey && activeMgr?.targets?.get(tKey)?.clips?.some((c) => c.enabled)) continue;
 
           // Rotation animation
           if (Number(mesh.userData.rotationSpeed)) {
@@ -7445,6 +7454,15 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-custom-models']) {
         };
         this.onTargetFound = () => {
           this.syncSceneTargets();
+          // Deferred re-sync after MindAR writes target matrix & child entities become visible
+          requestAnimationFrame(() => {
+            this.syncSceneTargets();
+            if (this.manager && this.manager.autoPlayOnMarker !== false && this.manager.getSnapshot().hasAnyAnimation) {
+              if (!this._userPausedInAR) {
+                this.manager.play();
+              }
+            }
+          });
           if (this.manager && this.manager.autoPlayOnMarker !== false && this.manager.getSnapshot().hasAnyAnimation) {
             if (!this._userPausedInAR) {
               this.manager.play();
@@ -7458,6 +7476,10 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-custom-models']) {
           sceneEl.addEventListener('custom-model-loaded', this.onModelLoaded);
           sceneEl.addEventListener('targetFound', this.onTargetFound);
         }
+        // MindAR dispatches non-bubbling targetFound on #target-entity — listen in capture phase on document!
+        if (typeof document !== 'undefined') {
+          document.addEventListener('targetFound', this.onTargetFound, true);
+        }
         if (typeof window !== 'undefined') {
           window.addEventListener('starwear-custom-model-loaded', this.onModelLoaded);
           window.addEventListener('starwear-scene-objects-updated', this.onModelLoaded);
@@ -7466,6 +7488,29 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-custom-models']) {
         this.applyConfigString(this.data.config);
         this.syncSceneTargets();
         setTimeout(() => this.syncSceneTargets(), 350);
+        setTimeout(() => this.syncSceneTargets(), 1000);
+      },
+
+      applyConfigObject: function (parsedObj) {
+        if (!this.manager || !parsedObj || typeof parsedObj !== 'object') return;
+        let sig = '';
+        try {
+          sig = JSON.stringify(parsedObj);
+        } catch {
+          return;
+        }
+        if (!sig || sig === this._lastConfigObjSig) return;
+        this._lastConfigObjSig = sig;
+        this.manager.importStateJSON(parsedObj);
+        this.syncSceneTargets();
+        if (
+          this.data.autoPlay &&
+          !this._userPausedInAR &&
+          parsedObj.autoPlayOnMarker !== false &&
+          this.manager.getSnapshot().hasAnyAnimation
+        ) {
+          this.manager.play();
+        }
       },
 
       applyConfigString: function (rawConfig) {
@@ -7478,10 +7523,7 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-custom-models']) {
           }
           const parsed = JSON.parse(decoded);
           if (parsed && typeof parsed === 'object') {
-            this.manager.importStateJSON(parsed);
-            if (this.data.autoPlay && parsed.autoPlayOnMarker !== false && this.manager.getSnapshot().hasAnyAnimation) {
-              this.manager.play();
-            }
+            this.applyConfigObject(parsed);
           }
         } catch (err) {
           console.warn('[ar-animation-system] Failed to parse config:', err);
@@ -7506,9 +7548,9 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-custom-models']) {
 
         const validKeys = new Set();
 
-        // 1. Primary GLTF model (#ar-model, #ar-model-preview, #ar-model-forced) + its Sub-Mesh Parts
+        // 1. Primary GLTF model (#ar-model, #preview-model, #ar-model-preview, #ar-model-forced) + its Sub-Mesh Parts
         const primaryEl =
-          scope.querySelector('#ar-model, #ar-model-preview, #ar-model-forced') ||
+          scope.querySelector('#ar-model, #preview-model, #ar-model-preview, #ar-model-forced') ||
           scope.querySelector('a-gltf-model');
         if (primaryEl) {
           const meshObj = primaryEl.getObject3D?.('mesh') || primaryEl.object3D;
@@ -7687,8 +7729,19 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-custom-models']) {
           }
         }
 
-        // Clean up deleted objects so mixers never leak memory
-        this.manager.pruneTargets(validKeys);
+        // Clean up deleted objects (preserving clips to pendingConfigs during scope switches/rebuilds)
+        this.manager.pruneTargets(validKeys, { preserveToPending: Boolean(this.data.scopeId) });
+
+        // Auto-start playback once targets finish mounting and rehydrating their saved clips
+        if (
+          this.data.autoPlay &&
+          !this._userPausedInAR &&
+          this.manager.autoPlayOnMarker !== false &&
+          !this.manager.isPlaying &&
+          this.manager.getSnapshot().hasAnyAnimation
+        ) {
+          this.manager.play();
+        }
       },
 
       update: function (oldData) {
@@ -7716,6 +7769,9 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-custom-models']) {
           sceneEl.removeEventListener('model-loaded', this.onModelLoaded);
           sceneEl.removeEventListener('custom-model-loaded', this.onModelLoaded);
           sceneEl.removeEventListener('targetFound', this.onTargetFound);
+        }
+        if (typeof document !== 'undefined') {
+          document.removeEventListener('targetFound', this.onTargetFound, true);
         }
         if (typeof window !== 'undefined') {
           window.removeEventListener('starwear-custom-model-loaded', this.onModelLoaded);
