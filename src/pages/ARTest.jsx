@@ -2202,6 +2202,34 @@ const ARTest = () => {
   const [editGeometryModalOpen, setEditGeometryModalOpen] = useState(false);
   const [editingGeometryTarget, setEditingGeometryTarget] = useState(null);
 
+  // Active Shapes List UI States (Ellipsis Menu, Inline Rename, Material Copy/Paste)
+  const [shapeActionMenu, setShapeActionMenu] = useState(null); // { geomId, top, left, openUp }
+  const [renamingGeomId, setRenamingGeomId] = useState(null);
+  const [renamingGeomDraft, setRenamingGeomDraft] = useState('');
+  const renamingCancelledRef = useRef(false);
+  const [copiedMaterial, setCopiedMaterial] = useState(null); // { sourceId, sourceName, color, surface, maps }
+  const [copyMaterialModal, setCopyMaterialModal] = useState(null); // { sourceGeomId, selectedTargets: [{type, id}], includeMaps: true }
+
+  useEffect(() => {
+    if (!shapeActionMenu) return undefined;
+    const handleClose = (e) => {
+      if (e.type === 'keydown' && e.key !== 'Escape') return;
+      if (e.type === 'mousedown' && e.target?.closest?.('[data-shape-action-menu="true"]')) return;
+      setShapeActionMenu(null);
+    };
+    const handleScrollClose = () => setShapeActionMenu(null);
+    window.addEventListener('mousedown', handleClose);
+    window.addEventListener('keydown', handleClose);
+    window.addEventListener('resize', handleScrollClose);
+    window.addEventListener('scroll', handleScrollClose, true);
+    return () => {
+      window.removeEventListener('mousedown', handleClose);
+      window.removeEventListener('keydown', handleClose);
+      window.removeEventListener('resize', handleScrollClose);
+      window.removeEventListener('scroll', handleScrollClose, true);
+    };
+  }, [shapeActionMenu]);
+
   // Normal Map Studio & Converter Modal State
   const [normalConverterOpen, setNormalConverterOpen] = useState(false);
   const [normalConverterTarget, setNormalConverterTarget] = useState(null); // { type: 'mesh'|'shape'|'global', ref: any, title: string, sourceUrl: string }
@@ -2414,6 +2442,345 @@ const ARTest = () => {
       wireframe: !!preset.wireframe,
       flatShading: !!preset.flatShading
     });
+  };
+
+  // Inline Shape Rename Helpers
+  const startRenamingGeometry = (geom) => {
+    if (!geom) return;
+    renamingCancelledRef.current = false;
+    setShapeActionMenu(null);
+    setRenamingGeomId(geom.id);
+    setRenamingGeomDraft(geom.name || '');
+  };
+
+  const commitRenamingGeometry = (geomId) => {
+    if (renamingCancelledRef.current) {
+      renamingCancelledRef.current = false;
+      return;
+    }
+    const trimmed = String(renamingGeomDraft || '').trim();
+    const existing = additionalGeometries.find((g) => g.id === geomId);
+    if (existing && trimmed && trimmed !== existing.name) {
+      triggerUndoSnapshot();
+      handleUpdateGeometry(geomId, { name: trimmed });
+      setSaveSuccessMsg(`Renamed shape to "${trimmed}"`);
+      setTimeout(() => setSaveSuccessMsg(''), 2500);
+    }
+    setRenamingGeomId(null);
+    setRenamingGeomDraft('');
+  };
+
+  const cancelRenamingGeometry = () => {
+    renamingCancelledRef.current = true;
+    setRenamingGeomId(null);
+    setRenamingGeomDraft('');
+  };
+
+  // Extract full PBR surface + texture map properties from a shape geometry
+  const extractShapeMaterialData = (geom) => {
+    if (!geom) return null;
+    const opacityVal = geom.opacity !== undefined ? Number(geom.opacity) : 1.0;
+    const transmissionVal = geom.transmission !== undefined ? Number(geom.transmission) : 0.0;
+    const surface = {
+      color: geom.color || '#38bdf8',
+      preset: geom.preset || 'default',
+      roughness: geom.roughness !== undefined ? Number(geom.roughness) : 0.35,
+      metalness: geom.metalness !== undefined ? Number(geom.metalness) : 0.15,
+      emissive: geom.emissive || '#000000',
+      emissiveIntensity: geom.emissiveIntensity !== undefined ? Number(geom.emissiveIntensity) : 0.0,
+      wireframe: Boolean(geom.wireframe),
+      flatShading: Boolean(geom.flatShading),
+      opacity: opacityVal,
+      transparent: Boolean(geom.transparent) || opacityVal < 1.0 || transmissionVal > 0,
+      envMapIntensity: geom.envMapIntensity !== undefined ? Number(geom.envMapIntensity) : 1.0,
+      transmission: transmissionVal,
+      ior: geom.ior !== undefined ? Number(geom.ior) : 1.5,
+      thickness: geom.thickness !== undefined ? Number(geom.thickness) : 0.5,
+      clearcoat: geom.clearcoat !== undefined ? Number(geom.clearcoat) : 0.0,
+      clearcoatRoughness: geom.clearcoatRoughness !== undefined ? Number(geom.clearcoatRoughness) : 0.1,
+      sheen: geom.sheen !== undefined ? Number(geom.sheen) : 0.0,
+      sheenRoughness: geom.sheenRoughness !== undefined ? Number(geom.sheenRoughness) : 0.5,
+      sheenColor: geom.sheenColor || '#ffffff',
+      normalScale: geom.normalScale !== undefined ? Number(geom.normalScale) : 1.0,
+      displacementScale: geom.displacementScale !== undefined ? Number(geom.displacementScale) : 0.0,
+      displacementBias: geom.displacementBias !== undefined ? Number(geom.displacementBias) : 0.0
+    };
+    const maps = {
+      textureUrl: geom.textureUrl || null,
+      textureFileName: geom.textureFileName || null,
+      textureRepeatX: geom.textureRepeatX !== undefined ? Number(geom.textureRepeatX) : 1.0,
+      textureRepeatY: geom.textureRepeatY !== undefined ? Number(geom.textureRepeatY) : 1.0,
+      textureOffsetX: geom.textureOffsetX !== undefined ? Number(geom.textureOffsetX) : 0.0,
+      textureOffsetY: geom.textureOffsetY !== undefined ? Number(geom.textureOffsetY) : 0.0,
+      textureRotation: geom.textureRotation !== undefined ? Number(geom.textureRotation) : 0,
+      textureFlipX: Boolean(geom.textureFlipX),
+      textureFlipY: Boolean(geom.textureFlipY),
+      normalMap: geom.normalMap || null,
+      normalMapFileName: geom.normalMapFileName || null,
+      displacementMap: geom.displacementMap || null,
+      displacementMapFileName: geom.displacementMapFileName || null,
+      emissiveMap: geom.emissiveMap || null,
+      emissiveMapFileName: geom.emissiveMapFileName || null
+    };
+    return {
+      sourceId: geom.id,
+      sourceName: geom.name || 'Shape',
+      color: surface.color,
+      surface,
+      maps
+    };
+  };
+
+  const handleCopyShapeMaterial = (geom) => {
+    const data = extractShapeMaterialData(geom);
+    if (!data) return;
+    setCopiedMaterial(data);
+    setShapeActionMenu(null);
+    setSaveSuccessMsg(`Copied material properties from "${data.sourceName}"`);
+    setTimeout(() => setSaveSuccessMsg(''), 3000);
+  };
+
+  const openCopyMaterialToModal = (geom) => {
+    if (!geom) return;
+    setShapeActionMenu(null);
+    setCopyMaterialModal({
+      sourceGeomId: geom.id,
+      selectedTargets: [],
+      includeMaps: true
+    });
+  };
+
+  const applyMaterialPayloadToTargets = (materialPayload, targets, includeMaps = true) => {
+    if (!materialPayload || !Array.isArray(targets) || targets.length === 0) return;
+    triggerUndoSnapshot();
+
+    const { surface, maps, sourceName } = materialPayload;
+    const geomIds = new Set(targets.filter((t) => t.type === 'geometry').map((t) => t.id));
+    const textIds = new Set(targets.filter((t) => t.type === 'text3d').map((t) => t.id));
+    const meshUuids = new Set(targets.filter((t) => t.type === 'mesh').map((t) => t.id));
+    const includeMainModel = targets.some((t) => t.type === 'mainModel');
+
+    // 1. Apply to target shapes
+    if (geomIds.size > 0) {
+      const geomPatch = includeMaps ? { ...surface, ...maps } : { ...surface };
+      setAdditionalGeometries((prev) =>
+        prev.map((g) => (geomIds.has(g.id) ? { ...g, ...geomPatch } : g))
+      );
+    }
+
+    // 2. Apply to target 3D texts
+    if (textIds.size > 0) {
+      const textPatch = {
+        color: surface.color,
+        emissive: surface.emissive,
+        emissiveIntensity: surface.emissiveIntensity,
+        metalness: surface.metalness,
+        roughness: surface.roughness,
+        wireframe: surface.wireframe
+      };
+      setCustom3DTexts((prev) =>
+        prev.map((t) => (textIds.has(t.id) ? { ...t, ...textPatch } : t))
+      );
+    }
+
+    // 3. Apply to Main 3D Model global material controls
+    if (includeMainModel) {
+      setUseNativePBR(false);
+      setMatMetalness(surface.metalness);
+      setMatRoughness(surface.roughness);
+      setMatEmissive(surface.emissive);
+      setMatEmissiveIntensity(surface.emissiveIntensity);
+      setMatWireframe(surface.wireframe);
+      setMatOpacity(surface.opacity);
+      setMatTransmission(surface.transmission);
+      setMatIor(surface.ior);
+      setMatThickness(surface.thickness);
+      setMatClearcoat(surface.clearcoat);
+      setMatClearcoatRoughness(surface.clearcoatRoughness);
+      setMatSheen(surface.sheen);
+      setMatSheenRoughness(surface.sheenRoughness);
+      setMatSheenColor(surface.sheenColor);
+      setMatEnvMapIntensity(surface.envMapIntensity);
+      setMatNormalScale(surface.normalScale);
+      setMatDisplacementScale(surface.displacementScale);
+      setMatDisplacementBias(surface.displacementBias);
+      if (includeMaps) {
+        setMatNormalMapUrl(maps.normalMap || '');
+        setMatDisplacementMapUrl(maps.displacementMap || '');
+        setMatEmissiveMapUrl(maps.emissiveMap || '');
+      }
+    }
+
+    // 4. Apply to Main Model Sub-Meshes (live Three.js + meshList + meshOverrides)
+    if (meshUuids.size > 0) {
+      const meshMatPatch = {
+        color: surface.color,
+        metalness: surface.metalness,
+        roughness: surface.roughness,
+        emissive: surface.emissive,
+        emissiveIntensity: surface.emissiveIntensity,
+        opacity: surface.opacity,
+        wireframe: surface.wireframe,
+        transmission: surface.transmission,
+        ior: surface.ior,
+        thickness: surface.thickness,
+        clearcoat: surface.clearcoat,
+        clearcoatRoughness: surface.clearcoatRoughness,
+        sheen: surface.sheen,
+        sheenRoughness: surface.sheenRoughness,
+        sheenColor: surface.sheenColor,
+        envMapIntensity: surface.envMapIntensity,
+        normalScale: surface.normalScale,
+        displacementScale: surface.displacementScale,
+        displacementBias: surface.displacementBias,
+        ...(includeMaps
+          ? {
+            textureUrl: maps.textureUrl || null,
+            textureRepeatX: maps.textureRepeatX,
+            textureRepeatY: maps.textureRepeatY,
+            textureOffsetX: maps.textureOffsetX,
+            textureOffsetY: maps.textureOffsetY,
+            textureRotation: maps.textureRotation,
+            textureFlipX: maps.textureFlipX,
+            textureFlipY: maps.textureFlipY,
+            normalMapUrl: maps.normalMap || '',
+            displacementMapUrl: maps.displacementMap || '',
+            emissiveMapUrl: maps.emissiveMap || ''
+          }
+          : {})
+      };
+
+      const modelEl = document.getElementById('ar-model');
+      const model3D = modelEl?.getObject3D('mesh');
+      if (model3D) {
+        const texLoader = new THREE.TextureLoader();
+        texLoader.setCrossOrigin('anonymous');
+        model3D.traverse((node) => {
+          if (!meshUuids.has(node.uuid) || !node.isMesh || !node.material) return;
+          const isMulti = Array.isArray(node.material);
+          const mats = isMulti ? node.material : [node.material];
+          const needsPhysical =
+            Number(surface.transmission) > 0 ||
+            Number(surface.clearcoat) > 0 ||
+            Number(surface.sheen) > 0;
+
+          mats.forEach((mat, idx) => {
+            let curM = mat;
+            if (needsPhysical && !curM.isMeshPhysicalMaterial) {
+              curM = new THREE.MeshPhysicalMaterial().copy(curM);
+              if (isMulti) node.material[idx] = curM;
+              else node.material = curM;
+            }
+            if (curM.color) curM.color.set(surface.color);
+            if (curM.metalness !== undefined) curM.metalness = surface.metalness;
+            if (curM.roughness !== undefined) curM.roughness = surface.roughness;
+            if (curM.emissive) curM.emissive.set(surface.emissive);
+            if (curM.emissiveIntensity !== undefined) curM.emissiveIntensity = surface.emissiveIntensity;
+            curM.opacity = surface.opacity;
+            curM.wireframe = surface.wireframe;
+            if (curM.transmission !== undefined) curM.transmission = surface.transmission;
+            if (curM.ior !== undefined) curM.ior = surface.ior;
+            if (curM.thickness !== undefined) curM.thickness = surface.thickness;
+            if (curM.clearcoat !== undefined) curM.clearcoat = surface.clearcoat;
+            if (curM.clearcoatRoughness !== undefined) curM.clearcoatRoughness = surface.clearcoatRoughness;
+            if (curM.sheen !== undefined) curM.sheen = surface.sheen;
+            if (curM.sheenRoughness !== undefined) curM.sheenRoughness = surface.sheenRoughness;
+            if (curM.sheenColor) curM.sheenColor.set(surface.sheenColor);
+            if (curM.normalScale) curM.normalScale.set(surface.normalScale, surface.normalScale);
+            if (curM.displacementScale !== undefined) curM.displacementScale = surface.displacementScale;
+            if (curM.displacementBias !== undefined) curM.displacementBias = surface.displacementBias;
+            if (curM.envMapIntensity !== undefined) {
+              curM.envMapIntensity = surface.envMapIntensity;
+              curM.userData = curM.userData || {};
+              curM.userData.envMapIntensity = surface.envMapIntensity;
+            }
+            curM.transparent = surface.opacity < 1.0 || surface.transmission > 0;
+
+            if (includeMaps) {
+              if (maps.textureUrl) {
+                texLoader.load(maps.textureUrl, (tex) => {
+                  tex.wrapS = THREE.RepeatWrapping;
+                  tex.wrapT = THREE.RepeatWrapping;
+                  if ('colorSpace' in tex) tex.colorSpace = THREE.SRGBColorSpace;
+                  curM.map = tex;
+                  applyMaterialTextureTransform(curM, meshMatPatch);
+                  curM.needsUpdate = true;
+                });
+              }
+              if (maps.normalMap) {
+                texLoader.load(maps.normalMap, (tex) => {
+                  tex.wrapS = THREE.RepeatWrapping;
+                  tex.wrapT = THREE.RepeatWrapping;
+                  curM.normalMap = tex;
+                  curM.needsUpdate = true;
+                });
+              }
+              if (maps.displacementMap) {
+                texLoader.load(maps.displacementMap, (tex) => {
+                  tex.wrapS = THREE.RepeatWrapping;
+                  tex.wrapT = THREE.RepeatWrapping;
+                  curM.displacementMap = tex;
+                  curM.needsUpdate = true;
+                });
+              }
+              if (maps.emissiveMap) {
+                texLoader.load(maps.emissiveMap, (tex) => {
+                  tex.wrapS = THREE.RepeatWrapping;
+                  tex.wrapT = THREE.RepeatWrapping;
+                  if ('colorSpace' in tex) tex.colorSpace = THREE.SRGBColorSpace;
+                  curM.emissiveMap = tex;
+                  curM.needsUpdate = true;
+                });
+              }
+            }
+            curM.needsUpdate = true;
+          });
+        });
+      }
+
+      setMeshList((prev) =>
+        prev.map((m) =>
+          meshUuids.has(m.uuid) ? { ...m, material: { ...m.material, ...meshMatPatch } } : m
+        )
+      );
+
+      const affectedMeshes = meshList.filter((m) => meshUuids.has(m.uuid));
+      if (affectedMeshes.length > 0) {
+        setArData((prev) => {
+          if (!prev) return prev;
+          const nextOverrides = { ...(prev.config?.meshOverrides || {}) };
+          affectedMeshes.forEach((m) => {
+            const existingOvr = nextOverrides[m.name] || nextOverrides[m.uuid] || {};
+            nextOverrides[m.name] = {
+              ...existingOvr,
+              material: {
+                ...(existingOvr.material || {}),
+                ...meshMatPatch
+              }
+            };
+          });
+          return {
+            ...prev,
+            config: {
+              ...(prev.config || {}),
+              meshOverrides: nextOverrides
+            }
+          };
+        });
+      }
+    }
+
+    const totalApplied = targets.length;
+    setSaveSuccessMsg(
+      `Applied "${sourceName}" material to ${totalApplied} ${totalApplied === 1 ? 'object' : 'objects'}`
+    );
+    setTimeout(() => setSaveSuccessMsg(''), 3500);
+  };
+
+  const handlePasteMaterialToGeometry = (targetGeomId) => {
+    if (!copiedMaterial || !targetGeomId) return;
+    setShapeActionMenu(null);
+    applyMaterialPayloadToTargets(copiedMaterial, [{ type: 'geometry', id: targetGeomId }], true);
   };
 
   // =========================================================================
@@ -4727,6 +5094,39 @@ const ARTest = () => {
     const camPos = new THREE.Vector3(center.x, center.y + (maxDim * 0.25), center.z + dist);
     transitionCamera(camPos, center, 350);
   }, [transitionCamera, findThreeObject]);
+
+  const focusCameraOnObject = useCallback((type, id) => {
+    if (!type || !id) return;
+    selectSceneObject(type, id);
+
+    const frameTarget = (obj) => {
+      if (!obj) return false;
+      obj.updateWorldMatrix(true, true);
+      const box = new THREE.Box3().setFromObject(obj);
+      if (box.isEmpty()) {
+        const p = obj.getWorldPosition(new THREE.Vector3());
+        transitionCamera(new THREE.Vector3(p.x, p.y + 0.8, p.z + 2.0), p, 350);
+        return true;
+      }
+      const center = new THREE.Vector3();
+      const size = new THREE.Vector3();
+      box.getCenter(center);
+      box.getSize(size);
+      const maxDim = Math.max(size.x, size.y, size.z, 0.2);
+      const fov = 45 * (Math.PI / 180);
+      const dist = Math.max(0.4, Math.min((maxDim / 2) / Math.tan(fov / 2) * 1.6, 8.0));
+      const camPos = new THREE.Vector3(center.x, center.y + (maxDim * 0.25), center.z + dist);
+      transitionCamera(camPos, center, 350);
+      return true;
+    };
+
+    const immediateObj = findThreeObject(type, id);
+    if (!frameTarget(immediateObj)) {
+      setTimeout(() => {
+        frameTarget(findThreeObject(type, id));
+      }, 60);
+    }
+  }, [selectSceneObject, findThreeObject, transitionCamera]);
 
   const currentSelectedObjectInfo = useMemo(() => {
     if (selectedTargetType === 'group' && selectedGroupId) {
@@ -15008,114 +15408,178 @@ const ARTest = () => {
                 </div>
               ) : (
                 <>
-                  {/* Horizontal Shape Selector Chips */}
+                  {/* Active Shapes in Scene List */}
                   <div className="p-3.5 bg-teal-950/20 border border-teal-500/30 rounded-xl space-y-2.5 shadow-sm">
-                    <div className="flex items-center justify-between border-b border-teal-500/20 pb-2">
+                    <div className="flex items-center justify-between gap-2 border-b border-teal-500/20 pb-2">
                       <span className="text-[10px] uppercase font-bold text-teal-200 tracking-wider">
                         Active Shapes in Scene ({additionalGeometries.length})
                       </span>
+                      {copiedMaterial && (
+                        <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-teal-500/15 border border-teal-400/35 text-[10px] text-teal-200 max-w-[165px]">
+                          <span
+                            className="w-2 h-2 rounded-full shrink-0 border border-white/30"
+                            style={{ backgroundColor: copiedMaterial.color || '#38bdf8' }}
+                          />
+                          <span className="truncate font-medium" title={`Copied material from ${copiedMaterial.sourceName}`}>
+                            {copiedMaterial.sourceName}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setCopiedMaterial(null)}
+                            className="text-teal-300/70 hover:text-white leading-none cursor-pointer"
+                            title="Clear copied material"
+                          >
+                            ×
+                          </button>
+                        </div>
+                      )}
                     </div>
-                    <div className="grid grid-cols-2 gap-1.5 max-h-36 overflow-y-auto pr-1">
+                    <div className="flex flex-col gap-1.5 max-h-56 overflow-y-auto pr-1">
                       {additionalGeometries.map((g) => {
                         const isSelected = selectedGeometryId === g.id && selectedTargetType === 'geometry';
                         const isMultiSelected = selectedObjects.some((it) => it.type === 'geometry' && it.id === g.id);
-                        const shapeGroup = sceneGroups.find((grp) => grp.itemIds.some((it) => it.type === 'geometry' && it.id === g.id));
+                        const isRenaming = renamingGeomId === g.id;
+                        const isHidden = g.visible === false;
+                        const isMenuOpen = shapeActionMenu?.geomId === g.id;
                         return (
                           <div
                             key={g.id}
                             onClick={(e) => {
+                              if (isRenaming) return;
                               if (e.shiftKey || e.metaKey || e.ctrlKey || isMultiSelectMode) {
                                 toggleObjectSelection('geometry', g.id);
                               } else {
                                 selectSceneObject('geometry', g.id);
                               }
                             }}
-                            className={`p-2 rounded-lg border text-left cursor-pointer transition-all flex items-center justify-between group ${isSelected
-                              ? 'bg-teal-950/60 border-teal-400 ring-1 ring-teal-500/50 shadow'
+                            className={`px-2.5 py-2 rounded-lg border text-left cursor-pointer transition-all flex items-center justify-between gap-2 ${isSelected
+                              ? 'bg-teal-950/60 border-teal-400 ring-1 ring-teal-500/40 shadow-sm'
                               : isMultiSelected
-                                ? 'bg-amber-950/20 border-amber-500/50 shadow-xs'
-                                : 'bg-neutral-900/60 border-neutral-800 hover:bg-neutral-900 hover:border-neutral-700'
+                                ? 'bg-amber-950/25 border-amber-500/50'
+                                : 'bg-neutral-900/70 border-neutral-800 hover:bg-neutral-900 hover:border-neutral-700'
                               }`}
                           >
-                            <div className="flex items-center gap-2 min-w-0">
-                              <input
-                                type="checkbox"
-                                checked={isMultiSelected}
-                                onClick={(e) => e.stopPropagation()}
-                                onChange={(e) => {
-                                  e.stopPropagation();
-                                  toggleObjectSelection('geometry', g.id);
-                                }}
-                                className="w-3.5 h-3.5 rounded bg-neutral-800 border-neutral-700 text-amber-500 focus:ring-amber-400 cursor-pointer shrink-0"
-                                title="Toggle selection for multi-object editing or grouping"
-                              />
-                              <span
-                                className="w-3 h-3 rounded-full shrink-0 border border-white/20"
-                                style={{ backgroundColor: g.color || '#38bdf8' }}
-                              />
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-1 flex-wrap">
-                                  <span className="text-xs font-bold text-neutral-200 truncate block">
-                                    {g.name}
-                                  </span>
-                                  {shapeGroup && (
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        selectGroup(shapeGroup.id);
-                                      }}
-                                      className="text-[8px] bg-amber-500/20 text-amber-300 border border-amber-500/40 px-1 py-0.2 rounded font-mono font-bold flex items-center gap-0.5 hover:bg-amber-500/30 transition-colors cursor-pointer"
-                                      title={`Part of group "${shapeGroup.name}". Click to select group.`}
-                                    >
-                                      <span className="material-symbols-outlined text-[10px]">folder</span>
-                                      {shapeGroup.name}
-                                    </button>
-                                  )}
+                            <div className="flex items-center gap-2 min-w-0 flex-1">
+                              {isMultiSelectMode && (
+                                <input
+                                  type="checkbox"
+                                  checked={isMultiSelected}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={(e) => {
+                                    e.stopPropagation();
+                                    toggleObjectSelection('geometry', g.id);
+                                  }}
+                                  className="w-3.5 h-3.5 rounded bg-neutral-800 border-neutral-700 text-amber-500 focus:ring-amber-400 cursor-pointer shrink-0"
+                                  title="Toggle multi-object selection"
+                                />
+                              )}
+                              {isRenaming ? (
+                                <div
+                                  className="flex items-center gap-1 flex-1 min-w-0"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <input
+                                    type="text"
+                                    autoFocus
+                                    value={renamingGeomDraft}
+                                    onChange={(e) => setRenamingGeomDraft(e.target.value)}
+                                    onFocus={(e) => e.target.select()}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        commitRenamingGeometry(g.id);
+                                      } else if (e.key === 'Escape') {
+                                        e.preventDefault();
+                                        cancelRenamingGeometry();
+                                      }
+                                    }}
+                                    onBlur={() => commitRenamingGeometry(g.id)}
+                                    className="w-full min-w-0 px-2 py-0.5 text-xs font-semibold text-white bg-neutral-950 border border-teal-400 rounded focus:outline-none"
+                                    placeholder="Shape name"
+                                  />
+                                  <button
+                                    type="button"
+                                    onMouseDown={(e) => e.preventDefault()}
+                                    onClick={() => commitRenamingGeometry(g.id)}
+                                    className="w-6 h-6 rounded flex items-center justify-center text-teal-300 hover:bg-teal-950/70 shrink-0 cursor-pointer"
+                                    title="Save name (Enter)"
+                                  >
+                                    <span className="material-symbols-outlined text-[15px]">check</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onMouseDown={(e) => e.preventDefault()}
+                                    onClick={cancelRenamingGeometry}
+                                    className="w-6 h-6 rounded flex items-center justify-center text-neutral-400 hover:text-white hover:bg-neutral-800 shrink-0 cursor-pointer"
+                                    title="Cancel (Esc)"
+                                  >
+                                    <span className="material-symbols-outlined text-[15px]">close</span>
+                                  </button>
                                 </div>
-                                <span className="text-[9px] text-teal-400 font-mono capitalize">
-                                  {g.type}
+                              ) : (
+                                <span
+                                  onDoubleClick={(e) => {
+                                    e.stopPropagation();
+                                    startRenamingGeometry(g);
+                                  }}
+                                  className={`text-xs font-semibold truncate block flex-1 ${isHidden ? 'text-neutral-500 line-through' : isSelected ? 'text-white' : 'text-neutral-200'}`}
+                                  title={`${g.name} — Double-click to rename`}
+                                >
+                                  {g.name}
                                 </span>
+                              )}
+                            </div>
+
+                            {!isRenaming && (
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    focusCameraOnObject('geometry', g.id);
+                                  }}
+                                  className="w-6 h-6 rounded-md flex items-center justify-center text-neutral-400 hover:text-teal-300 hover:bg-teal-950/60 transition-colors cursor-pointer"
+                                  title="Focus camera on shape"
+                                >
+                                  <span className="material-symbols-outlined text-[15px]">center_focus_strong</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleToggleGeometryVisibility(g.id);
+                                  }}
+                                  className={`w-6 h-6 rounded-md flex items-center justify-center transition-colors cursor-pointer ${!isHidden ? 'text-neutral-400 hover:text-white hover:bg-neutral-800' : 'text-amber-400/80 hover:text-amber-300 bg-neutral-800/80'}`}
+                                  title={isHidden ? 'Show shape' : 'Hide shape'}
+                                >
+                                  <span className="material-symbols-outlined text-[15px]">
+                                    {!isHidden ? 'visibility' : 'visibility_off'}
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
+                                  data-shape-action-menu="true"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (isMenuOpen) {
+                                      setShapeActionMenu(null);
+                                      return;
+                                    }
+                                    const rect = e.currentTarget.getBoundingClientRect();
+                                    const menuWidth = 216;
+                                    const menuEstHeight = 310;
+                                    const openUp = rect.bottom + menuEstHeight > window.innerHeight - 12;
+                                    const left = Math.max(8, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8));
+                                    const top = openUp ? Math.max(8, rect.top - 6) : rect.bottom + 6;
+                                    setShapeActionMenu({ geomId: g.id, top, left, openUp });
+                                  }}
+                                  className={`w-6 h-6 rounded-md flex items-center justify-center transition-colors cursor-pointer ${isMenuOpen ? 'bg-teal-500/25 text-teal-200' : 'text-neutral-400 hover:text-white hover:bg-neutral-800'}`}
+                                  title="More shape actions"
+                                >
+                                  <span className="material-symbols-outlined text-[16px]">more_horiz</span>
+                                </button>
                               </div>
-                            </div>
-                            <div className="flex items-center gap-0.5">
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setEditingGeometryTarget(g);
-                                  setEditGeometryModalOpen(true);
-                                }}
-                                className="p-1 rounded text-teal-400 hover:text-teal-200 hover:bg-teal-950/40 transition-colors cursor-pointer"
-                                title="Edit geometry vertices, edges, and faces"
-                              >
-                                <span className="material-symbols-outlined text-xs">shape_line</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleExportShapeAsGLB(g.id);
-                                }}
-                                className="p-1 rounded text-neutral-400 hover:text-teal-300 hover:bg-teal-950/40 transition-colors cursor-pointer"
-                                title="Export shape as .GLB"
-                              >
-                                <span className="material-symbols-outlined text-xs">download</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleToggleGeometryVisibility(g.id);
-                                }}
-                                className={`p-1 rounded transition-colors ${g.visible !== false ? 'text-neutral-400 hover:text-white' : 'text-neutral-600 hover:text-neutral-300'}`}
-                                title={g.visible !== false ? 'Hide' : 'Show'}
-                              >
-                                <span className="material-symbols-outlined text-xs">
-                                  {g.visible !== false ? 'visibility' : 'visibility_off'}
-                                </span>
-                              </button>
-                            </div>
+                            )}
                           </div>
                         );
                       })}
@@ -16469,11 +16933,44 @@ const ARTest = () => {
                           );
                         })()}
 
-                        {/* Material Presets Quick Select */}
+                        {/* Material Presets Quick Select & Copy/Paste Toolbar */}
                         <div className="space-y-1.5">
-                          <span className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider">
-                            Material Presets
-                          </span>
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <span className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider">
+                              Material Presets
+                            </span>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleCopyShapeMaterial(currentGeom)}
+                                className="px-2 py-0.5 rounded bg-neutral-900 hover:bg-teal-950/60 border border-neutral-700 hover:border-teal-500/50 text-[10px] font-semibold text-neutral-300 hover:text-teal-200 flex items-center gap-1 transition-colors cursor-pointer"
+                                title="Copy this shape's material properties to clipboard"
+                              >
+                                <span className="material-symbols-outlined text-[12px]">content_copy</span>
+                                <span>Copy</span>
+                              </button>
+                              {copiedMaterial && copiedMaterial.sourceId !== currentGeom.id && (
+                                <button
+                                  type="button"
+                                  onClick={() => handlePasteMaterialToGeometry(currentGeom.id)}
+                                  className="px-2 py-0.5 rounded bg-teal-500/20 hover:bg-teal-500/30 border border-teal-400/50 text-[10px] font-semibold text-teal-200 flex items-center gap-1 transition-colors cursor-pointer"
+                                  title={`Paste material properties from "${copiedMaterial.sourceName}"`}
+                                >
+                                  <span className="material-symbols-outlined text-[12px]">content_paste</span>
+                                  <span>Paste</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => openCopyMaterialToModal(currentGeom)}
+                                className="px-2 py-0.5 rounded bg-teal-950/60 hover:bg-teal-900/80 border border-teal-500/40 text-[10px] font-semibold text-teal-300 flex items-center gap-1 transition-colors cursor-pointer"
+                                title="Copy this shape's material properties to other shapes or objects in the scene"
+                              >
+                                <span className="material-symbols-outlined text-[12px]">format_paint</span>
+                                <span>Copy To...</span>
+                              </button>
+                            </div>
+                          </div>
                           <div className="grid grid-cols-5 gap-1">
                             {MATERIAL_PRESETS.map((p) => (
                               <button
@@ -26080,6 +26577,445 @@ const ARTest = () => {
         targetTitle={normalConverterTarget?.title || 'Material'}
         initialImageSource={normalConverterTarget?.sourceUrl}
       />
+
+      {/* Floating Ellipsis Action Menu for Active Shapes */}
+      {shapeActionMenu && (() => {
+        const menuGeom = additionalGeometries.find((g) => g.id === shapeActionMenu.geomId);
+        if (!menuGeom) return null;
+        const menuGroup = sceneGroups.find((grp) => grp.itemIds.some((it) => it.type === 'geometry' && it.id === menuGeom.id));
+        const isMenuMultiSelected = selectedObjects.some((it) => it.type === 'geometry' && it.id === menuGeom.id);
+        return (
+          <div
+            data-shape-action-menu="true"
+            style={{
+              position: 'fixed',
+              left: `${shapeActionMenu.left}px`,
+              top: `${shapeActionMenu.top}px`,
+              transform: shapeActionMenu.openUp ? 'translateY(-100%)' : 'none'
+            }}
+            className="z-[9998] w-56 rounded-xl bg-neutral-950/95 backdrop-blur-md border border-neutral-700/80 shadow-2xl py-1.5 text-xs text-neutral-200 select-none"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-3 py-1.5 border-b border-neutral-800/90 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span
+                  className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/25"
+                  style={{ backgroundColor: menuGeom.color || '#38bdf8' }}
+                />
+                <span className="font-bold text-[11px] text-white truncate">{menuGeom.name}</span>
+              </div>
+              <span className="text-[9px] font-mono uppercase text-teal-400 bg-teal-500/15 px-1.5 py-0.5 rounded shrink-0">
+                {menuGeom.type}
+              </span>
+            </div>
+
+            <div className="py-1">
+              <button
+                type="button"
+                onClick={() => startRenamingGeometry(menuGeom)}
+                className="w-full px-3 py-1.5 text-left hover:bg-neutral-800/80 flex items-center gap-2.5 transition-colors cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-sm text-neutral-400">edit</span>
+                <span>Rename Shape</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShapeActionMenu(null);
+                  setEditingGeometryTarget(menuGeom);
+                  setEditGeometryModalOpen(true);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-neutral-800/80 flex items-center gap-2.5 transition-colors cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-sm text-teal-400">shape_line</span>
+                <span>Edit Geometry</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShapeActionMenu(null);
+                  handleExportShapeAsGLB(menuGeom.id);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-neutral-800/80 flex items-center gap-2.5 transition-colors cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-sm text-sky-400">download</span>
+                <span>Export as .GLB</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShapeActionMenu(null);
+                  handleDuplicateGeometry(menuGeom.id);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-neutral-800/80 flex items-center gap-2.5 transition-colors cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-sm text-neutral-400">content_copy</span>
+                <span>Duplicate Shape</span>
+              </button>
+            </div>
+
+            <div className="border-t border-neutral-800/90 py-1">
+              <button
+                type="button"
+                onClick={() => handleCopyShapeMaterial(menuGeom)}
+                className="w-full px-3 py-1.5 text-left hover:bg-neutral-800/80 flex items-center gap-2.5 transition-colors cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-sm text-amber-400">format_paint</span>
+                <span>Copy Material Properties</span>
+              </button>
+
+              {copiedMaterial && copiedMaterial.sourceId !== menuGeom.id && (
+                <button
+                  type="button"
+                  onClick={() => handlePasteMaterialToGeometry(menuGeom.id)}
+                  className="w-full px-3 py-1.5 text-left hover:bg-teal-950/60 text-teal-200 flex items-center gap-2.5 transition-colors cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-sm text-teal-400">content_paste</span>
+                  <span className="truncate">Paste from {copiedMaterial.sourceName}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => openCopyMaterialToModal(menuGeom)}
+                className="w-full px-3 py-1.5 text-left hover:bg-neutral-800/80 flex items-center gap-2.5 transition-colors cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-sm text-purple-400">auto_fix_high</span>
+                <span>Copy Material To...</span>
+              </button>
+            </div>
+
+            <div className="border-t border-neutral-800/90 py-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setShapeActionMenu(null);
+                  toggleObjectSelection('geometry', menuGeom.id);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-neutral-800/80 flex items-center gap-2.5 transition-colors cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-sm text-amber-300">
+                  {isMenuMultiSelected ? 'check_box' : 'check_box_outline_blank'}
+                </span>
+                <span>{isMenuMultiSelected ? 'Remove from Multi-Select' : 'Add to Multi-Select'}</span>
+              </button>
+
+              {menuGroup && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShapeActionMenu(null);
+                    selectGroup(menuGroup.id);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-neutral-800/80 text-amber-300 flex items-center gap-2.5 transition-colors cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-sm">folder</span>
+                  <span className="truncate">Select Group: {menuGroup.name}</span>
+                </button>
+              )}
+            </div>
+
+            <div className="border-t border-neutral-800/90 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setShapeActionMenu(null);
+                  handleDeleteGeometry(menuGeom.id);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-red-950/60 text-red-300 hover:text-red-200 flex items-center gap-2.5 transition-colors cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-sm">delete</span>
+                <span>Delete Shape</span>
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Copy Material Properties To Other Shapes/Objects Modal */}
+      {copyMaterialModal && (() => {
+        const srcGeom = additionalGeometries.find((g) => g.id === copyMaterialModal.sourceGeomId);
+        if (!srcGeom) return null;
+        const otherShapes = additionalGeometries.filter((g) => g.id !== srcGeom.id);
+        const hasMainModel = Boolean(localGlbUrl || arData?.arExperience?.modelUrl || arData?.gltfPath || arData?.modelUrl);
+        const selectedKeys = new Set(copyMaterialModal.selectedTargets.map((t) => `${t.type}:${t.id}`));
+
+        const toggleTarget = (type, id) => {
+          const key = `${type}:${id}`;
+          setCopyMaterialModal((prev) => {
+            if (!prev) return prev;
+            const exists = prev.selectedTargets.some((t) => `${t.type}:${t.id}` === key);
+            return {
+              ...prev,
+              selectedTargets: exists
+                ? prev.selectedTargets.filter((t) => `${t.type}:${t.id}` !== key)
+                : [...prev.selectedTargets, { type, id }]
+            };
+          });
+        };
+
+        const selectAllShapes = () => {
+          setCopyMaterialModal((prev) => {
+            if (!prev) return prev;
+            const nonShapes = prev.selectedTargets.filter((t) => t.type !== 'geometry');
+            const allSelected = otherShapes.length > 0 && otherShapes.every((s) => selectedKeys.has(`geometry:${s.id}`));
+            return {
+              ...prev,
+              selectedTargets: allSelected
+                ? nonShapes
+                : [...nonShapes, ...otherShapes.map((s) => ({ type: 'geometry', id: s.id }))]
+            };
+          });
+        };
+
+        const hasAnyTargets = otherShapes.length > 0 || custom3DTexts.length > 0 || hasMainModel || meshList.length > 0;
+        const hasMaps = Boolean(srcGeom.textureUrl || srcGeom.normalMap || srcGeom.displacementMap || srcGeom.emissiveMap);
+
+        return (
+          <div
+            className="fixed inset-0 z-[9999] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+            onClick={() => setCopyMaterialModal(null)}
+          >
+            <div
+              className="w-full max-w-md rounded-2xl bg-neutral-950 border border-neutral-800 shadow-2xl overflow-hidden flex flex-col max-h-[82vh]"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Header */}
+              <div className="px-4 py-3.5 border-b border-neutral-800 flex items-center justify-between gap-2 bg-neutral-900/60">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-lg bg-teal-500/15 border border-teal-500/35 flex items-center justify-center shrink-0">
+                    <span className="material-symbols-outlined text-base text-teal-400">format_paint</span>
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-bold text-white truncate">Copy Material Properties</h3>
+                    <p className="text-[11px] text-neutral-400 truncate">
+                      From <span className="text-teal-300 font-semibold">{srcGeom.name}</span> to scene objects
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCopyMaterialModal(null)}
+                  className="w-7 h-7 rounded-lg hover:bg-neutral-800 text-neutral-400 hover:text-white flex items-center justify-center cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-base">close</span>
+                </button>
+              </div>
+
+              {/* Source Material Summary */}
+              <div className="px-4 py-2.5 bg-neutral-900/40 border-b border-neutral-800/80 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span
+                    className="w-6 h-6 rounded-lg border border-white/25 shadow-inner shrink-0"
+                    style={{ backgroundColor: srcGeom.color || '#38bdf8' }}
+                  />
+                  <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-neutral-300">
+                    <span>R:{Number(srcGeom.roughness ?? 0.35).toFixed(2)}</span>
+                    <span>•</span>
+                    <span>M:{Number(srcGeom.metalness ?? 0.15).toFixed(2)}</span>
+                    <span>•</span>
+                    <span>Op:{Number(srcGeom.opacity ?? 1).toFixed(2)}</span>
+                    {Number(srcGeom.clearcoat || 0) > 0 && <span className="px-1 rounded bg-rose-500/20 text-rose-300">Coat</span>}
+                    {Number(srcGeom.transmission || 0) > 0 && <span className="px-1 rounded bg-sky-500/20 text-sky-300">Glass</span>}
+                    {hasMaps && <span className="px-1 rounded bg-teal-500/20 text-teal-300">Maps</span>}
+                  </div>
+                </div>
+                <label className="flex items-center gap-1.5 text-[11px] text-neutral-300 cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={copyMaterialModal.includeMaps}
+                    onChange={(e) => setCopyMaterialModal((prev) => ({ ...prev, includeMaps: e.target.checked }))}
+                    className="rounded accent-teal-500 cursor-pointer"
+                  />
+                  <span>Include Maps</span>
+                </label>
+              </div>
+
+              {/* Target List */}
+              <div className="p-4 overflow-y-auto space-y-4 flex-1">
+                {!hasAnyTargets ? (
+                  <div className="text-center py-8 text-xs text-neutral-400">
+                    No other shapes or objects in the scene to copy material to.
+                  </div>
+                ) : (
+                  <>
+                    {/* Other Shapes */}
+                    {otherShapes.length > 0 && (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-teal-300">
+                            Shapes ({otherShapes.length})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={selectAllShapes}
+                            className="text-[10px] font-semibold text-teal-400 hover:text-teal-200 cursor-pointer"
+                          >
+                            {otherShapes.every((s) => selectedKeys.has(`geometry:${s.id}`)) ? 'Deselect All' : 'Select All'}
+                          </button>
+                        </div>
+                        <div className="space-y-1">
+                          {otherShapes.map((shape) => {
+                            const checked = selectedKeys.has(`geometry:${shape.id}`);
+                            return (
+                              <label
+                                key={shape.id}
+                                className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border cursor-pointer transition-colors ${checked
+                                  ? 'bg-teal-950/50 border-teal-400/70 text-white'
+                                  : 'bg-neutral-900/70 border-neutral-800 text-neutral-300 hover:border-neutral-700'
+                                  }`}
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() => toggleTarget('geometry', shape.id)}
+                                    className="rounded accent-teal-500 cursor-pointer shrink-0"
+                                  />
+                                  <span
+                                    className="w-3 h-3 rounded-full border border-white/25 shrink-0"
+                                    style={{ backgroundColor: shape.color || '#38bdf8' }}
+                                  />
+                                  <span className="text-xs font-medium truncate">{shape.name}</span>
+                                </div>
+                                <span className="text-[10px] font-mono text-neutral-500 capitalize shrink-0">{shape.type}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 3D Texts */}
+                    {custom3DTexts.length > 0 && (
+                      <div className="space-y-1.5">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-300">
+                          3D Text Objects ({custom3DTexts.length})
+                        </span>
+                        <div className="space-y-1">
+                          {custom3DTexts.map((txt) => {
+                            const checked = selectedKeys.has(`text3d:${txt.id}`);
+                            return (
+                              <label
+                                key={txt.id}
+                                className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border cursor-pointer transition-colors ${checked
+                                  ? 'bg-indigo-950/50 border-indigo-400/70 text-white'
+                                  : 'bg-neutral-900/70 border-neutral-800 text-neutral-300 hover:border-neutral-700'
+                                  }`}
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() => toggleTarget('text3d', txt.id)}
+                                    className="rounded accent-indigo-500 cursor-pointer shrink-0"
+                                  />
+                                  <span
+                                    className="w-3 h-3 rounded-full border border-white/25 shrink-0"
+                                    style={{ backgroundColor: txt.color || '#38bdf8' }}
+                                  />
+                                  <span className="text-xs font-medium truncate">{txt.name || txt.text}</span>
+                                </div>
+                                <span className="text-[10px] font-mono text-neutral-500 shrink-0">3D Text</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Main 3D Model & Sub-Meshes */}
+                    {(hasMainModel || meshList.length > 0) && (
+                      <div className="space-y-1.5">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-purple-300">
+                          3D Model &amp; Sub-Meshes
+                        </span>
+                        <div className="space-y-1">
+                          {hasMainModel && (
+                            <label
+                              className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border cursor-pointer transition-colors ${selectedKeys.has('mainModel:main')
+                                ? 'bg-purple-950/50 border-purple-400/70 text-white'
+                                : 'bg-neutral-900/70 border-neutral-800 text-neutral-300 hover:border-neutral-700'
+                                }`}
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={selectedKeys.has('mainModel:main')}
+                                  onChange={() => toggleTarget('mainModel', 'main')}
+                                  className="rounded accent-purple-500 cursor-pointer shrink-0"
+                                />
+                                <span className="material-symbols-outlined text-sm text-purple-400 shrink-0">view_in_ar</span>
+                                <span className="text-xs font-medium truncate">
+                                  {localGlbName || arData?.name || 'Main 3D Model'} (All Meshes)
+                                </span>
+                              </div>
+                              <span className="text-[10px] font-mono text-neutral-500 shrink-0">Model</span>
+                            </label>
+                          )}
+                          {meshList.map((mesh) => {
+                            const checked = selectedKeys.has(`mesh:${mesh.uuid}`);
+                            return (
+                              <label
+                                key={mesh.uuid}
+                                className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border cursor-pointer transition-colors ${checked
+                                  ? 'bg-purple-950/40 border-purple-400/60 text-white'
+                                  : 'bg-neutral-900/60 border-neutral-800 text-neutral-300 hover:border-neutral-700'
+                                  }`}
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() => toggleTarget('mesh', mesh.uuid)}
+                                    className="rounded accent-purple-500 cursor-pointer shrink-0"
+                                  />
+                                  <span className="material-symbols-outlined text-sm text-neutral-400 shrink-0">deployed_code</span>
+                                  <span className="text-xs font-medium truncate">{mesh.name || 'Sub-Mesh'}</span>
+                                </div>
+                                <span className="text-[10px] font-mono text-neutral-500 shrink-0">Mesh</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+
+              {/* Footer */}
+              <div className="px-4 py-3 border-t border-neutral-800 bg-neutral-900/60 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCopyMaterialModal(null)}
+                  className="px-3 py-1.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-xs font-semibold text-neutral-300 transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={copyMaterialModal.selectedTargets.length === 0}
+                  onClick={() => {
+                    const payload = extractShapeMaterialData(srcGeom);
+                    applyMaterialPayloadToTargets(payload, copyMaterialModal.selectedTargets, copyMaterialModal.includeMaps);
+                    setCopyMaterialModal(null);
+                  }}
+                  className="px-4 py-1.5 rounded-lg bg-gradient-to-r from-teal-500 to-cyan-600 hover:opacity-95 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-bold text-black flex items-center gap-1.5 transition-all cursor-pointer shadow"
+                >
+                  <span className="material-symbols-outlined text-sm">check</span>
+                  <span>
+                    Apply Material{copyMaterialModal.selectedTargets.length > 0 ? ` (${copyMaterialModal.selectedTargets.length})` : ''}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Save As — Compile MindAR Marker + Export 3D Scene .GLB + Add to Admin Inventory */}
       {isSaveAsModalOpen && (
