@@ -154,7 +154,7 @@ export function createCustomModelPayload({
     rotZ: 0,
     visible: true,
     autoRotate: false,
-    rotationSpeed: 25,
+    rotationSpeed: 0,
     isConvertedFrom2D: true,
     conversionModel: conversionModel || 'sam2.1_hiera_base_plus'
   };

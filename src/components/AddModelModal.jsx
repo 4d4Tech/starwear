@@ -101,7 +101,7 @@ export default function AddModelModal({
   const [placementPreset, setPlacementPreset] = useState('center'); // 'center' | 'left' | 'right' | 'elevated' | 'front' | 'behind'
   const [isPrimaryModel, setIsPrimaryModel] = useState(false);
   const [autoRotate, setAutoRotate] = useState(false);
-  const [rotationSpeed, setRotationSpeed] = useState(25);
+  const [rotationSpeed, setRotationSpeed] = useState(0);
   
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [urlError, setUrlError] = useState('');
@@ -313,7 +313,7 @@ export default function AddModelModal({
       rotZ: 0,
       visible: true,
       autoRotate,
-      rotationSpeed: Number(rotationSpeed) || 25
+      rotationSpeed: autoRotate ? (Number(rotationSpeed) || 25) : 0
     };
 
     if (typeof onAddModel === 'function') {
@@ -888,7 +888,11 @@ export default function AddModelModal({
                 <input
                   type="checkbox"
                   checked={autoRotate}
-                  onChange={(e) => setAutoRotate(e.target.checked)}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setAutoRotate(checked);
+                    if (checked && !rotationSpeed) setRotationSpeed(25);
+                  }}
                   className="rounded bg-slate-950 border-slate-700 text-purple-500 focus:ring-purple-400"
                 />
                 <span>Auto-rotate in 3D scene</span>

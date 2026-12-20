@@ -2918,7 +2918,7 @@ if (typeof AFRAME !== 'undefined') {
         modelPosX: { type: 'number', default: 0.0 },
         modelPosY: { type: 'number', default: 0.0 },
         modelPosZ: { type: 'number', default: -1.3 },
-        modelRotSpeed: { type: 'number', default: 6000 },
+        modelRotSpeed: { type: 'number', default: 0 },
         modelRotX: { type: 'number', default: 0 },
         modelRotY: { type: 'number', default: 0 },
         modelRotZ: { type: 'number', default: 0 },
@@ -4565,7 +4565,7 @@ export const PORTAL_PRESETS = {
     modelPosX: 0.0,
     modelPosY: 0.0,
     modelPosZ: -1.3,
-    modelRotSpeed: 6000,
+    modelRotSpeed: 0,
     showVideo: false,
     particles: 'stars',
     particleCount: 180,
@@ -4600,7 +4600,7 @@ export const PORTAL_PRESETS = {
     modelPosX: 0.0,
     modelPosY: 0.0,
     modelPosZ: -1.4,
-    modelRotSpeed: 4500,
+    modelRotSpeed: 0,
     showVideo: false,
     particles: 'cyber',
     particleCount: 180,
@@ -4670,7 +4670,7 @@ export const PORTAL_PRESETS = {
     modelPosX: 0.0,
     modelPosY: -0.15,
     modelPosZ: -1.4,
-    modelRotSpeed: 7000,
+    modelRotSpeed: 0,
     showVideo: false,
     particles: 'embers',
     particleCount: 120,
@@ -4705,7 +4705,7 @@ export const PORTAL_PRESETS = {
     modelPosX: 0.0,
     modelPosY: 0.0,
     modelPosZ: -1.5,
-    modelRotSpeed: 5000,
+    modelRotSpeed: 0,
     showVideo: false,
     particles: 'stars',
     particleCount: 220,
@@ -7858,6 +7858,32 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-custom-models']) {
           const key = `group:${grp.id}`;
           validKeys.add(key);
           this.manager.registerGroup(grp, memberKeys, { THREE_LIB });
+        });
+
+        // 11. Armature Rigs (skeletal bone hierarchies mounted in the scene graph)
+        const rigSearchRoots = [];
+        if (scope.object3D) rigSearchRoots.push(scope.object3D);
+        if (this.el?.sceneEl?.object3D && this.el.sceneEl.object3D !== scope.object3D) {
+          rigSearchRoots.push(this.el.sceneEl.object3D);
+        }
+        rigSearchRoots.forEach((searchRoot) => {
+          if (typeof searchRoot.traverse !== 'function') return;
+          searchRoot.traverse((node) => {
+            if (!node?.userData?.isArmatureRoot || !node.userData.armatureId) return;
+            const key = `armature:${node.userData.armatureId}`;
+            validKeys.add(key);
+            this.manager.registerObject(key, node, {
+              name: node.name || 'Armature Rig',
+              type: 'armature',
+              THREE_LIB
+            });
+          });
+        });
+        // Preserve any already-registered armature whose rootGroup is still mounted
+        this.manager.targets.forEach((entry, key) => {
+          if (entry?.type === 'armature' && entry.object?.parent) {
+            validKeys.add(key);
+          }
         });
 
         // Clean up deleted objects (preserving clips to pendingConfigs during scope switches/rebuilds)

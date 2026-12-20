@@ -10,6 +10,7 @@
  */
 
 import * as THREE from 'three';
+import { sampleRigPresetTracks, getRigPresetById } from '../rigging/rigAnimationPresets.js';
 
 export const ANIMATION_LOOP_MODES = [
   { id: 'repeat', label: 'Loop Repeat', icon: 'repeat' },
@@ -734,6 +735,12 @@ export class AnimationManager {
     let removed = false;
     for (const key of Array.from(this.targets.keys())) {
       if (!validKeysSet.has(key)) {
+        const entry = this.targets.get(key);
+        // Never accidentally prune a live mounted Armature rig during periodic scene scans;
+        // deleted rigs are explicitly unregistered via RigAnimationBridge.unregisterArmature().
+        if (entry?.type === 'armature' && entry.object?.parent && !options.pruneArmatures) {
+          continue;
+        }
         this.unregisterObject(key, {
           silent: true,
           keepTimelineMembership: true,
@@ -843,6 +850,22 @@ export class AnimationManager {
     }
     if (entry.isGroupTarget && o.material) {
       o.material.opacity = 1.0;
+    }
+    // Restore every child THREE.Bone to its rest pose for Armature targets
+    if (entry.type === 'armature' && typeof o.traverse === 'function') {
+      o.traverse((node) => {
+        if (!node.isBone) return;
+        const rPos = node.userData?.restPosition;
+        const rQuat = node.userData?.restQuaternion;
+        const rScale = node.userData?.restScale;
+        if (Array.isArray(rPos)) node.position.set(rPos[0], rPos[1], rPos[2]);
+        if (Array.isArray(rQuat)) node.quaternion.set(rQuat[0], rQuat[1], rQuat[2], rQuat[3]);
+        if (Array.isArray(rScale)) node.scale.set(rScale[0], rScale[1], rScale[2]);
+      });
+      o.updateMatrixWorld(true);
+      if (o.userData?.__skeletonRef && typeof o.userData.__skeletonRef.update === 'function') {
+        o.userData.__skeletonRef.update();
+      }
     }
 
     // Restore mesh material properties if they were modified by opacity/color/emissive/roughness tracks
@@ -1666,6 +1689,272 @@ export class AnimationManager {
     return rec;
   }
 
+  /**
+   * Applies a skeletal Rig Animation Preset (Humanoid, Quadruped, Avian, or Custom Chain)
+   * directly onto an Armature target starting at the current timeline playhead.
+   * Supports layering/chaining (`mode: 'merge'`) or creating a separate clip (`mode: 'newClip'`),
+   * plus configurable `intensity` and `speed`.
+   */
+  applyRigPreset(targetKey, presetId, options = {}) {
+    const entry = this.targets.get(targetKey);
+    if (!entry || !entry.object) return null;
+    const presetMeta = getRigPresetById(presetId);
+    if (!presetMeta) return null;
+
+    const mode = options.mode === 'newClip' ? 'newClip' : 'merge';
+    const defaultStart = mode === 'newClip' ? 0 : this.currentTime;
+    const startTime = Math.max(0, Number((options.startTime !== undefined ? options.startTime : defaultStart).toFixed(3)));
+    const effectiveFlipFacing = options.flipFacing !== undefined
+      ? Boolean(options.flipFacing)
+      : Boolean(entry.object?.userData?.facingFlipped);
+    const sampled = sampleRigPresetTracks(entry.object, presetId, this.THREE_LIB, {
+      startTime,
+      intensity: options.intensity ?? 1.0,
+      speed: options.speed ?? 1.0,
+      flipFacing: effectiveFlipFacing,
+      reverse: Boolean(options.reverse)
+    });
+    if (!sampled || !sampled.tracks || sampled.tracks.length === 0) return null;
+
+    const endTime = Number((startTime + sampled.duration).toFixed(3));
+    let clipRec = null;
+
+    if (mode === 'merge') {
+      const active = entry.clips.find((c) => c.id === entry.activeClipId && !c.isEmbedded);
+      if (active) {
+        clipRec = active;
+      } else {
+        const anyCustom = entry.clips.find((c) => !c.isEmbedded);
+        if (anyCustom) {
+          clipRec = anyCustom;
+          entry.activeClipId = anyCustom.id;
+          anyCustom.enabled = true;
+          if (!anyCustom.weight) anyCustom.weight = 1.0;
+        }
+      }
+    }
+
+    if (!clipRec) {
+      const clipDur = Math.max(this.duration, endTime);
+      clipRec = this.createCustomClip(targetKey, presetMeta.name, clipDur);
+      if (!clipRec) return null;
+      clipRec.loopMode = sampled.loopMode || 'repeat';
+      if (mode === 'newClip') {
+        clipRec.customDurationLocked = true;
+        clipRec.duration = Math.max(0.25, endTime);
+        clipRec.clip.duration = clipRec.duration;
+        entry.clips.forEach((c) => {
+          c.enabled = c.id === clipRec.id;
+          c.weight = c.id === clipRec.id ? 1.0 : 0.0;
+        });
+      }
+    }
+
+    this.timelineTargetKeys.add(targetKey);
+
+    // Insert all sampled bone quaternion/position tracks into the clip
+    sampled.tracks.forEach((tr) => {
+      for (let i = 0; i < tr.times.length; i++) {
+        this.insertOrUpdateKeyframe(targetKey, tr.propertyPath, {
+          clipId: clipRec.id,
+          time: tr.times[i],
+          value: tr.values[i],
+          interpolation: 'linear',
+          skipEvaluate: true,
+          silent: true
+        });
+      }
+    });
+
+    if (endTime > this.duration) {
+      this.duration = Math.ceil(endTime * 10) / 10;
+      this._syncCustomClipsToTimelineDuration();
+    } else if (clipRec.duration < endTime) {
+      clipRec.duration = Math.ceil(endTime * 10) / 10;
+      clipRec.clip.duration = clipRec.duration;
+    }
+
+    this._syncTargetActions(entry);
+    this.seek(startTime);
+    if (options.autoPlay !== false) {
+      this.play();
+    } else if (!options.silent) {
+      this._notify(true);
+    }
+    return clipRec;
+  }
+
+  /**
+   * Time-reverses every keyframe track in an editable clip (t -> minT + maxT - t)
+   * so any animation (rig preset, motion preset, or custom keyframes) plays backwards/forwards.
+   */
+  reverseClip(targetKey, clipId = null) {
+    const entry = this.targets.get(targetKey);
+    if (!entry) return false;
+    const rec = entry.clips.find((c) => c.id === (clipId || entry.activeClipId));
+    if (!rec || !rec.clip || !Array.isArray(rec.clip.tracks) || rec.clip.tracks.length === 0) {
+      return false;
+    }
+
+    // If embedded clip, duplicate to editable first so we never mutate read-only GLTF clip
+    let targetRec = rec;
+    if (rec.isEmbedded) {
+      targetRec = this.duplicateClipAsEditable(targetKey, rec.id);
+      if (!targetRec) return false;
+    }
+
+    // Find global [minT, maxT] span across all tracks in this clip
+    let minT = Infinity;
+    let maxT = -Infinity;
+    targetRec.clip.tracks.forEach((tr) => {
+      if (tr.times && tr.times.length > 0) {
+        if (tr.times[0] < minT) minT = tr.times[0];
+        if (tr.times[tr.times.length - 1] > maxT) maxT = tr.times[tr.times.length - 1];
+      }
+    });
+    if (!Number.isFinite(minT) || !Number.isFinite(maxT) || maxT <= minT) return false;
+
+    const T = this.THREE_LIB;
+    targetRec.clip.tracks = targetRec.clip.tracks.map((tr) => {
+      const n = tr.times.length;
+      const stride = tr.getValueSize();
+      const newTimes = new Float32Array(n);
+      const newValues = new tr.values.constructor(n * stride);
+      for (let i = 0; i < n; i++) {
+        const srcIdx = n - 1 - i;
+        newTimes[i] = Number((minT + maxT - tr.times[srcIdx]).toFixed(4));
+        for (let k = 0; k < stride; k++) {
+          newValues[i * stride + k] = tr.values[srcIdx * stride + k];
+        }
+      }
+      const TrackCtor = tr.constructor || T.KeyframeTrack;
+      const rebuilt = new TrackCtor(tr.name, newTimes, newValues, tr.getInterpolation());
+      return rebuilt;
+    });
+
+    this.restoreRestPose(targetKey);
+    this._rebindClip(entry, targetRec);
+    this._evaluateTargetAtTime(entry, this.currentTime);
+    this._notify(true);
+    return true;
+  }
+
+  /**
+   * Flips an Armature rig clip's front/back orientation (+Z <-> -Z) in-place using
+   * exact 180-degree Y-axis quaternion conjugation and Left/Right bone track swapping.
+   * Useful when a character mesh faces backwards relative to the default rig orientation.
+   */
+  flipRigClipFacing(targetKey, clipId = null) {
+    const entry = this.targets.get(targetKey);
+    if (!entry || entry.type !== 'armature' || !entry.object) return false;
+    const rec = entry.clips.find((c) => c.id === (clipId || entry.activeClipId));
+    if (!rec || !rec.clip || !Array.isArray(rec.clip.tracks) || rec.clip.tracks.length === 0) {
+      return false;
+    }
+
+    let targetRec = rec;
+    if (rec.isEmbedded) {
+      targetRec = this.duplicateClipAsEditable(targetKey, rec.id);
+      if (!targetRec) return false;
+    }
+
+    const T = this.THREE_LIB;
+    const boneByName = new Map();
+    entry.object.traverse((node) => {
+      if (node.isBone && node.name) {
+        boneByName.set(node.name, node);
+      }
+    });
+
+    const getRestQ = (bone) => {
+      const rq = bone?.userData?.restQuaternion;
+      return Array.isArray(rq)
+        ? new T.Quaternion(rq[0], rq[1], rq[2], rq[3])
+        : new T.Quaternion(0, 0, 0, 1);
+    };
+    const getRestP = (bone) => {
+      const rp = bone?.userData?.restPosition;
+      return Array.isArray(rp)
+        ? new T.Vector3(rp[0], rp[1], rp[2])
+        : (bone ? bone.position.clone() : new T.Vector3());
+    };
+    const swapLRName = (name) => {
+      if (/_L$/i.test(name)) return name.replace(/_L$/i, '_R');
+      if (/_R$/i.test(name)) return name.replace(/_R$/i, '_L');
+      if (/\.L$/i.test(name)) return name.replace(/\.L$/i, '.R');
+      if (/\.R$/i.test(name)) return name.replace(/\.R$/i, '.L');
+      return name;
+    };
+
+    const invSrcRestQ = new T.Quaternion();
+    const keyQ = new T.Quaternion();
+    const deltaQ = new T.Quaternion();
+    const outQ = new T.Quaternion();
+
+    targetRec.clip.tracks = targetRec.clip.tracks.map((tr) => {
+      const dotIdx = tr.name.lastIndexOf('.');
+      if (dotIdx === -1) return tr;
+      const srcBoneName = tr.name.slice(0, dotIdx);
+      const prop = tr.name.slice(dotIdx + 1);
+      const srcBone = boneByName.get(srcBoneName);
+      if (!srcBone) return tr;
+
+      const swappedName = swapLRName(srcBoneName);
+      const dstBone = boneByName.get(swappedName) || srcBone;
+      const dstTrackName = `${dstBone.name}.${prop}`;
+      const n = tr.times.length;
+
+      if (prop === 'quaternion') {
+        const srcRestQ = getRestQ(srcBone);
+        const dstRestQ = getRestQ(dstBone);
+        invSrcRestQ.copy(srcRestQ).invert();
+        const newValues = new Float32Array(n * 4);
+        for (let i = 0; i < n; i++) {
+          keyQ.set(
+            tr.values[i * 4],
+            tr.values[i * 4 + 1],
+            tr.values[i * 4 + 2],
+            tr.values[i * 4 + 3]
+          );
+          deltaQ.copy(invSrcRestQ).multiply(keyQ);
+          // Exact 180-deg Y conjugation: Qy * deltaQ * Qy^-1 = (-x, +y, -z, w)
+          deltaQ.x = -deltaQ.x;
+          deltaQ.z = -deltaQ.z;
+          outQ.copy(dstRestQ).multiply(deltaQ).normalize();
+          newValues[i * 4] = outQ.x;
+          newValues[i * 4 + 1] = outQ.y;
+          newValues[i * 4 + 2] = outQ.z;
+          newValues[i * 4 + 3] = outQ.w;
+        }
+        return new T.QuaternionKeyframeTrack(dstTrackName, Float32Array.from(tr.times), newValues, tr.getInterpolation());
+      }
+
+      if (prop === 'position') {
+        const srcRestP = getRestP(srcBone);
+        const dstRestP = getRestP(dstBone);
+        const newValues = new Float32Array(n * 3);
+        for (let i = 0; i < n; i++) {
+          const dx = tr.values[i * 3] - srcRestP.x;
+          const dy = tr.values[i * 3 + 1] - srcRestP.y;
+          const dz = tr.values[i * 3 + 2] - srcRestP.z;
+          newValues[i * 3] = dstRestP.x - dx;
+          newValues[i * 3 + 1] = dstRestP.y + dy;
+          newValues[i * 3 + 2] = dstRestP.z - dz;
+        }
+        return new T.VectorKeyframeTrack(dstTrackName, Float32Array.from(tr.times), newValues, tr.getInterpolation());
+      }
+
+      const TrackCtor = tr.constructor || T.KeyframeTrack;
+      return new TrackCtor(dstTrackName, Float32Array.from(tr.times), tr.values.slice(), tr.getInterpolation());
+    });
+
+    this.restoreRestPose(targetKey);
+    this._rebindClip(entry, targetRec);
+    this._evaluateTargetAtTime(entry, this.currentTime);
+    this._notify(true);
+    return true;
+  }
+
   _inferTrackType(track) {
     const valType = String(track?.ValueTypeName || '').toLowerCase();
     if (valType.includes('quaternion')) return 'quaternion';
@@ -2180,6 +2469,9 @@ export class AnimationManager {
         if (entry._crossfadeUntilMs && nowMs < entry._crossfadeUntilMs) {
           entry.mixer.update(rawDelta * Math.abs(this.playbackSpeed));
           entry.object.updateMatrixWorld(true);
+          if (entry.object?.userData?.__skeletonRef && typeof entry.object.userData.__skeletonRef.update === 'function') {
+            entry.object.userData.__skeletonRef.update();
+          }
           if (entry.isGroupTarget) {
             this._propagateGroupToMembers(entry, activeClips);
           }
@@ -2509,6 +2801,13 @@ export class AnimationManager {
         Math.abs(originOffset[2]) > 1e-5
       );
       const animateFromOrigin = entry.object?.userData?.animateFromOrigin !== false;
+      const rigPresetType = entry.type === 'armature' ? (entry.object?.userData?.presetId || 'custom') : null;
+      let rigBoneCount = 0;
+      if (entry.type === 'armature' && typeof entry.object?.traverse === 'function') {
+        entry.object.traverse((n) => {
+          if (n.isBone) rigBoneCount++;
+        });
+      }
 
       targetsList.push({
         targetKey: entry.targetKey,
@@ -2517,6 +2816,8 @@ export class AnimationManager {
         groupId: entry.groupId || null,
         memberCount: entry.isGroupTarget ? (entry.memberKeys?.length || 0) : 0,
         memberKeys: entry.isGroupTarget ? [...(entry.memberKeys || [])] : [],
+        rigPresetType,
+        rigBoneCount,
         name: entry.name,
         type: entry.type,
         inTimeline,

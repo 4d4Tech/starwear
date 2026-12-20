@@ -1,6 +1,7 @@
 /* eslint-disable react/prop-types */
 import { useState, useMemo } from 'react';
 import { RIG_PRESET_META } from '../rigging/rigTemplates';
+import RigPresetLibraryBrowser from './RigPresetLibraryBrowser';
 
 const MODE_TABS = [
   { id: 'object', label: 'Object', icon: 'view_in_ar' },
@@ -59,6 +60,11 @@ export default function RiggingInspectorPanel({
   onToggleIKChain,
   onKeyframeSelectedBone,
   onKeyframeWholeRig,
+  onApplyRigPreset,
+  onFlipRigFacing,
+  onFlipActiveRigClip,
+  onReverseActiveRigClip,
+  hasActiveRigClip = false,
   onOpenTimeline,
   onUpdateBrushSettings,
   onNormalizeWeights
@@ -399,6 +405,29 @@ export default function RiggingInspectorPanel({
                 );
               })}
             </div>
+
+            {/* 1-Click Flip Armature 180° (Front ↔ Back) */}
+            <button
+              type="button"
+              onClick={() => onFlipRigFacing?.(activeArmature.id)}
+              className={`w-full py-1.5 px-2.5 rounded-lg border text-[10px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                (activeArmature.rootFlipped180 || activeArmature.facingFlipped)
+                  ? 'bg-cyan-500/20 border-cyan-400/60 text-cyan-200'
+                  : 'bg-neutral-950 hover:bg-neutral-800 border-neutral-800 text-neutral-300 hover:text-white'
+              }`}
+              title={
+                activeArmature.isBound
+                  ? 'Flip rig animation orientation 180° (Front ↔ Back) for characters facing the opposite direction'
+                  : 'Rotate the unbound armature 180° around Y so its front (face, knees, feet) aligns with a backwards character before binding'
+              }
+            >
+              <span className="material-symbols-outlined text-sm">360</span>
+              <span>
+                {activeArmature.isBound
+                  ? (activeArmature.facingFlipped ? 'Rig Anim Facing: Flipped (Click to Reset)' : 'Flip Rig Anim 180° (Front ↔ Back)')
+                  : (activeArmature.rootFlipped180 ? 'Armature Rotated 180° (Click to Flip Back)' : 'Flip Armature 180° (Front ↔ Back)')}
+              </span>
+            </button>
           </div>
 
           {/* BIND / UNBIND & AUTO-WEIGHT SETTINGS */}
@@ -740,6 +769,22 @@ export default function RiggingInspectorPanel({
                 </div>
               )}
             </div>
+          )}
+
+          {/* RIG ANIMATION PRESET LIBRARY (Visible in Pose Mode & Object Mode for quick animating!) */}
+          {(mode === 'pose' || mode === 'object') && (
+            <RigPresetLibraryBrowser
+              rigType={activeArmature.presetId || 'humanoid'}
+              currentTime={currentTime}
+              facingFlipped={Boolean(activeArmature.facingFlipped)}
+              hasActiveClip={hasActiveRigClip}
+              compact
+              onApplyPreset={(presetId, opts) =>
+                onApplyRigPreset?.(activeArmature.id, presetId, opts)
+              }
+              onFlipActiveClip={() => onFlipActiveRigClip?.(activeArmature.id)}
+              onReverseActiveClip={() => onReverseActiveRigClip?.(activeArmature.id)}
+            />
           )}
 
           {/* WEIGHT PAINT TOOLS */}

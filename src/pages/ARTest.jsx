@@ -1225,7 +1225,7 @@ const ARTest = () => {
 
   // Global Model Transform States (for entire model root)
   const [modelScale, setModelScale] = useState(0.4);
-  const [modelRotSpeed, setModelRotSpeed] = useState(10000);
+  const [modelRotSpeed, setModelRotSpeed] = useState(0);
   const [modelRotX, setModelRotX] = useState(90);
   const [modelRotY, setModelRotY] = useState(0);
   const [modelRotZ, setModelRotZ] = useState(0);
@@ -1737,7 +1737,7 @@ const ARTest = () => {
   const [portalModelPosX, setPortalModelPosX] = useState(0.0);
   const [portalModelPosY, setPortalModelPosY] = useState(0.0);
   const [portalModelPosZ, setPortalModelPosZ] = useState(-1.3);
-  const [portalModelRotSpeed, setPortalModelRotSpeed] = useState(6000);
+  const [portalModelRotSpeed, setPortalModelRotSpeed] = useState(0);
   const [portalModelRotX, setPortalModelRotX] = useState(0);
   const [portalModelRotY, setPortalModelRotY] = useState(0);
   const [portalModelRotZ, setPortalModelRotZ] = useState(0);
@@ -3588,6 +3588,9 @@ const ARTest = () => {
 
   const selectedAnimTargetKey = useMemo(() => {
     if (manualAnimTargetKey) return manualAnimTargetKey;
+    if (rigSnapshot.mode !== 'object' && rigSnapshot.activeArmatureId) {
+      return `armature:${rigSnapshot.activeArmatureId}`;
+    }
     if (selectedTargetType === 'group' && selectedGroupId) return `group:${selectedGroupId}`;
     if (selectedTargetType === 'geometry' && selectedGeometryId) return `geometry:${selectedGeometryId}`;
     if (selectedTargetType === 'customModel' && selectedCustomModelId) return `customModel:${selectedCustomModelId}`;
@@ -3610,11 +3613,23 @@ const ARTest = () => {
     selectedLightId,
     selectedScatterLayerId,
     selectedMeshUuid,
-    animSnapshot
+    animSnapshot,
+    rigSnapshot.mode,
+    rigSnapshot.activeArmatureId
   ]);
 
   const handleSelectAnimTargetKey = useCallback((targetKey) => {
     if (!targetKey) return;
+    if (targetKey.startsWith('armature:')) {
+      const armId = targetKey.slice('armature:'.length);
+      setManualAnimTargetKey(targetKey);
+      const armMgr = armatureManagerRef.current;
+      if (armMgr && armMgr.armatures.has(armId)) {
+        const arm = armMgr.armatures.get(armId);
+        armMgr.selectBone(armMgr.selectedBoneId || arm?.boneOrder?.[0] || null, 'head', armId);
+      }
+      return;
+    }
     if (targetKey === 'portal' || targetKey === 'particles' || targetKey === 'websiteLayer') {
       setManualAnimTargetKey(targetKey);
       return;
@@ -5668,7 +5683,7 @@ const ARTest = () => {
     handleToggleAnimateFromOrigin(tk, true);
     mgr.addToTimeline(tk);
     mgr.applyQuickPreset(tk, presetId, { mode: 'merge' });
-    setSelectedAnimTargetKey(tk);
+    setManualAnimTargetKey(tk);
     setIsEditingOrigin(false);
     setIsOriginPopoverOpen(false);
     setIsTimelineOpen(true);
@@ -5987,9 +6002,15 @@ const ARTest = () => {
         onProgress: (p) => setRigBindingProgress(p)
       });
       if (res.ok) {
-        rigBridgeRef.current?.syncArmatureTarget(armatureId);
+        const rigKey = rigBridgeRef.current?.syncArmatureTarget(armatureId);
+        if (rigKey) {
+          const liveAnimMgr = animationManagerRef.current
+            || document.querySelector?.('[ar-animation-system]')?.components?.['ar-animation-system']?.manager;
+          liveAnimMgr?.addToTimeline(rigKey);
+          setManualAnimTargetKey(rigKey);
+        }
         setGizmoMode('rotate');
-        setSaveSuccessMsg(`Bound ${res.boundCount} mesh${res.boundCount === 1 ? '' : 'es'} to ${arm.name} — Pose Mode active`);
+        setSaveSuccessMsg(`Bound ${res.boundCount} mesh${res.boundCount === 1 ? '' : 'es'} to ${arm.name} — Pose Mode & Animation Engine ready`);
       } else {
         setSaveSuccessMsg(res.error || 'Could not bind mesh to armature');
       }
@@ -6057,7 +6078,7 @@ const ARTest = () => {
       || document.querySelector?.('[ar-animation-system]')?.components?.['ar-animation-system']?.manager;
     if (liveAnimMgr) bridge.setAnimationManager(liveAnimMgr);
     if (bridge.keyframeBone(armatureId, boneId)) {
-      setSelectedAnimTargetKey(bridge.getTargetKey(armatureId));
+      setManualAnimTargetKey(bridge.getTargetKey(armatureId));
       setIsTimelineOpen(true);
       setSaveSuccessMsg('Keyframed bone rotation');
       setTimeout(() => setSaveSuccessMsg(''), 2500);
@@ -6072,12 +6093,40 @@ const ARTest = () => {
       || document.querySelector?.('[ar-animation-system]')?.components?.['ar-animation-system']?.manager;
     if (liveAnimMgr) bridge.setAnimationManager(liveAnimMgr);
     if (bridge.keyframeWholeRig(armatureId)) {
-      setSelectedAnimTargetKey(bridge.getTargetKey(armatureId));
+      setManualAnimTargetKey(bridge.getTargetKey(armatureId));
       setIsTimelineOpen(true);
       setSaveSuccessMsg('Keyframed full rig pose at current playhead');
       setTimeout(() => setSaveSuccessMsg(''), 2500);
     }
   }, []);
+
+  const handleApplyRigPreset = useCallback((armatureId, presetId, options = {}) => {
+    const bridge = rigBridgeRef.current;
+    const armMgr = armatureManagerRef.current;
+    if (!bridge || !armMgr || !armatureId || !presetId) return;
+    const liveAnimMgr = animationManagerRef.current
+      || document.querySelector?.('[ar-animation-system]')?.components?.['ar-animation-system']?.manager;
+    if (!liveAnimMgr) return;
+
+    triggerUndoSnapshot();
+    bridge.setAnimationManager(liveAnimMgr);
+    const arm = armMgr.armatures.get(armatureId);
+    if (arm && armMgr.mode === 'edit') {
+      handleChangeRigMode('pose');
+    }
+
+    const clip = bridge.applyPreset(armatureId, presetId, {
+      ...options,
+      autoPlay: true
+    });
+    if (clip) {
+      const rigKey = bridge.getTargetKey(armatureId);
+      setManualAnimTargetKey(rigKey);
+      setIsTimelineOpen(true);
+      setSaveSuccessMsg(`Applied rig animation: ${clip.name}`);
+      setTimeout(() => setSaveSuccessMsg(''), 3000);
+    }
+  }, [handleChangeRigMode]);
 
   const handleUpdateWeightBrush = useCallback((partial) => {
     setWeightBrushSettings((prev) => {
@@ -11177,7 +11226,7 @@ const ARTest = () => {
       if (cfg.rimIntensity !== undefined) setRimIntensity(cfg.rimIntensity);
       if (cfg.rimPosition !== undefined) setRimPosition(cfg.rimPosition);
       if (cfg.modelScale !== undefined) setModelScale(cfg.modelScale);
-      if (cfg.modelRotSpeed !== undefined) setModelRotSpeed(cfg.modelRotSpeed);
+      setModelRotSpeed(cfg.modelRotSpeed !== undefined ? cfg.modelRotSpeed : 0);
       if (cfg.modelRotX !== undefined) setModelRotX(cfg.modelRotX);
       if (cfg.modelRotY !== undefined) setModelRotY(cfg.modelRotY);
       if (cfg.modelRotZ !== undefined) setModelRotZ(cfg.modelRotZ);
@@ -14960,7 +15009,7 @@ const ARTest = () => {
                       unit="ms"
                       color="indigo"
                       precision={0}
-                      resetValue={10000}
+                      resetValue={0}
                       description="Duration for full 360° spin (0 = Paused)"
                     />
                   </div>
@@ -23237,6 +23286,42 @@ const ARTest = () => {
               onToggleIKChain={(chainId) => armatureManagerRef.current?.toggleIKChain(chainId)}
               onKeyframeSelectedBone={handleKeyframeRigBone}
               onKeyframeWholeRig={handleKeyframeWholeRigPose}
+              onApplyRigPreset={handleApplyRigPreset}
+              hasActiveRigClip={Boolean(
+                rigSnapshot.activeArmatureId &&
+                animSnapshot?.targets?.find((t) => t.targetKey === `armature:${rigSnapshot.activeArmatureId}`)?.clips?.some((c) => c.tracks?.length > 0)
+              )}
+              onFlipRigFacing={(armId) => {
+                triggerUndoSnapshot();
+                const res = armatureManagerRef.current?.flipArmatureFacing(armId);
+                if (res?.mode === 'animFacingToggle') {
+                  const liveAnimMgr = animationManagerRef.current
+                    || document.querySelector?.('[ar-animation-system]')?.components?.['ar-animation-system']?.manager;
+                  liveAnimMgr?.flipRigClipFacing(`armature:${armId}`);
+                  setSaveSuccessMsg(`Flipped rig animation facing (${res.facingFlipped ? 'Flipped -Z' : 'Standard +Z'})`);
+                } else if (res?.mode === 'rotatedRoot') {
+                  setSaveSuccessMsg('Rotated armature 180° (Front ↔ Back)');
+                }
+                setTimeout(() => setSaveSuccessMsg(''), 2500);
+              }}
+              onFlipActiveRigClip={(armId) => {
+                triggerUndoSnapshot();
+                const liveAnimMgr = animationManagerRef.current
+                  || document.querySelector?.('[ar-animation-system]')?.components?.['ar-animation-system']?.manager;
+                if (liveAnimMgr?.flipRigClipFacing(`armature:${armId}`)) {
+                  setSaveSuccessMsg('Flipped active rig animation (Front ↔ Back)');
+                  setTimeout(() => setSaveSuccessMsg(''), 2500);
+                }
+              }}
+              onReverseActiveRigClip={(armId) => {
+                triggerUndoSnapshot();
+                const liveAnimMgr = animationManagerRef.current
+                  || document.querySelector?.('[ar-animation-system]')?.components?.['ar-animation-system']?.manager;
+                if (liveAnimMgr?.reverseClip(`armature:${armId}`)) {
+                  setSaveSuccessMsg('Reversed active rig animation direction');
+                  setTimeout(() => setSaveSuccessMsg(''), 2500);
+                }
+              }}
               onOpenTimeline={() => setIsTimelineOpen(true)}
               onUpdateBrushSettings={handleUpdateWeightBrush}
               onNormalizeWeights={() => {
@@ -23262,6 +23347,26 @@ const ARTest = () => {
                 if (tk) handleSelectAnimTargetKey(tk);
                 setIsEditingOrigin(true);
                 setIsOriginPopoverOpen(true);
+              }}
+              onKeyframeRigBone={(tk) => {
+                if (!tk?.startsWith('armature:')) return;
+                const armId = tk.slice('armature:'.length);
+                const boneId = armatureManagerRef.current?.selectedBoneId || armatureManagerRef.current?.armatures.get(armId)?.boneOrder?.[0];
+                if (boneId) handleKeyframeRigBone(armId, boneId);
+              }}
+              onKeyframeWholeRig={(tk) => {
+                if (!tk?.startsWith('armature:')) return;
+                handleKeyframeWholeRigPose(tk.slice('armature:'.length));
+              }}
+              onOpenRigPoseMode={(tk) => {
+                if (tk?.startsWith('armature:')) {
+                  const armId = tk.slice('armature:'.length);
+                  const armMgr = armatureManagerRef.current;
+                  const arm = armMgr?.armatures.get(armId);
+                  if (arm) armMgr.selectBone(armMgr.selectedBoneId || arm.boneOrder?.[0] || null, 'head', armId);
+                }
+                handleChangeRigMode('pose');
+                setActiveTab('rig');
               }}
             />
           )}
@@ -24969,7 +25074,7 @@ const ARTest = () => {
                         unit="ms"
                         color="emerald"
                         precision={0}
-                        resetValue={6000}
+                        resetValue={0}
                         showRange={true}
                         description="Duration per revolution. 0 = stationary."
                       />

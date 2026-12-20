@@ -304,7 +304,7 @@ const AdminInventory = () => {
           dir2Intensity: 1.0,
           dir2Position: '-1 -2 -1',
           modelScale: 0.4,
-          modelRotSpeed: 10000,
+          modelRotSpeed: 0,
           modelRotX: 90,
           modelRotY: 0,
           modelRotZ: 0,

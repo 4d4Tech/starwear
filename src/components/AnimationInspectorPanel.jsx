@@ -1,5 +1,6 @@
 /* eslint-disable react/prop-types */
 import { useState, useMemo } from 'react';
+import RigPresetLibraryBrowser from './RigPresetLibraryBrowser';
 import {
   ANIMATION_LOOP_MODES,
   INTERPOLATION_MODES,
@@ -29,7 +30,10 @@ export default function AnimationInspectorPanel({
   onBeforeMutate,
   onOpenTimeline,
   onToggleAnimateFromOrigin,
-  onOpenOriginControls
+  onOpenOriginControls,
+  onKeyframeRigBone,
+  onKeyframeWholeRig,
+  onOpenRigPoseMode
 }) {
   const [renamingClipId, setRenamingClipId] = useState(null);
   const [renameText, setRenameText] = useState('');
@@ -348,6 +352,66 @@ export default function AnimationInspectorPanel({
             </div>
           )}
 
+          {/* Armature Rig Skeletal Preset Library & Bone Keyframing */}
+          {activeTarget.type === 'armature' && (
+            <>
+              <div className="p-3 bg-cyan-950/25 border border-cyan-500/40 rounded-xl space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-cyan-300 flex items-center gap-1">
+                    <span className="material-symbols-outlined text-sm">accessibility_new</span>
+                    <span>Skeletal Rig ({activeTarget.rigBoneCount || 0} bones)</span>
+                  </span>
+                  {onOpenRigPoseMode && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenRigPoseMode(activeTarget.targetKey)}
+                      className="px-2 py-0.5 rounded bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/45 text-cyan-200 text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-xs">accessibility_new</span>
+                      <span>Pose Mode</span>
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onKeyframeRigBone?.(activeTarget.targetKey)}
+                    className="py-1.5 px-2 rounded-lg bg-gradient-to-r from-amber-500 to-orange-600 hover:opacity-95 text-white font-bold text-[11px] flex items-center justify-center gap-1 cursor-pointer shadow-sm"
+                  >
+                    <span>◆</span>
+                    <span>Key Selected Bone</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onKeyframeWholeRig?.(activeTarget.targetKey)}
+                    className="py-1.5 px-2 rounded-lg bg-gradient-to-r from-indigo-600 to-purple-600 hover:opacity-95 text-white font-bold text-[11px] flex items-center justify-center gap-1 cursor-pointer shadow-sm"
+                  >
+                    <span>◆</span>
+                    <span>Key Whole Pose</span>
+                  </button>
+                </div>
+              </div>
+
+              <RigPresetLibraryBrowser
+                rigType={activeTarget.rigPresetType || 'humanoid'}
+                currentTime={currentTime}
+                hasActiveClip={Boolean(activeClip && activeClip.tracks?.length > 0)}
+                onApplyPreset={(presetId, opts) =>
+                  runMutate(() => {
+                    manager.applyRigPreset(activeTarget.targetKey, presetId, opts);
+                    onOpenTimeline?.();
+                  })
+                }
+                onFlipActiveClip={() =>
+                  runMutate(() => manager.flipRigClipFacing(activeTarget.targetKey, activeClip?.id))
+                }
+                onReverseActiveClip={() =>
+                  runMutate(() => manager.reverseClip(activeTarget.targetKey, activeClip?.id))
+                }
+              />
+            </>
+          )}
+
           {/* Quick Keyframe Authoring Bar */}
           <div className="p-3 bg-neutral-900/90 border border-neutral-800 rounded-xl space-y-2.5">
             <div className="flex items-center justify-between">
@@ -492,6 +556,24 @@ export default function AnimationInspectorPanel({
 
                   {activeClip && (
                     <>
+                      <button
+                        type="button"
+                        onClick={() => runMutate(() => manager.reverseClip(activeTarget.targetKey, activeClip.id))}
+                        className="p-1.5 rounded-lg bg-neutral-800 hover:bg-amber-600/40 text-amber-300 cursor-pointer"
+                        title="Reverse clip playback direction (swap forward ↔ backwards)"
+                      >
+                        <span className="material-symbols-outlined text-sm">fast_rewind</span>
+                      </button>
+                      {activeTarget.type === 'armature' && (
+                        <button
+                          type="button"
+                          onClick={() => runMutate(() => manager.flipRigClipFacing(activeTarget.targetKey, activeClip.id))}
+                          className="p-1.5 rounded-lg bg-neutral-800 hover:bg-cyan-600/40 text-cyan-300 cursor-pointer"
+                          title="Flip rig clip orientation 180° (Front ↔ Back)"
+                        >
+                          <span className="material-symbols-outlined text-sm">360</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => runMutate(() => manager.duplicateClipAsEditable(activeTarget.targetKey, activeClip.id))}

@@ -1583,8 +1583,8 @@ function SceneContent({
         const mKey = wrapper?.userData?.modelId ? `customModel:${wrapper.userData.modelId}` : null;
         if (mKey && isTargetAnimated(mKey)) continue;
         if (wrapper && wrapper.userData) {
-          if (Number(wrapper.userData.rotationSpeed)) {
-            wrapper.rotation.y += Number(wrapper.userData.rotationSpeed) * delta;
+          if (wrapper.userData.autoRotate && Number(wrapper.userData.rotationSpeed)) {
+            wrapper.rotation.y += ((Number(wrapper.userData.rotationSpeed)) * Math.PI / 180) * delta;
           }
           if (Number(wrapper.userData.bobbingSpeed) > 0 && Number(wrapper.userData.bobbingHeight) > 0) {
             const basePosY = wrapper.userData.initialY ?? 0;

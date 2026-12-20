@@ -172,4 +172,16 @@ export class RigAnimationBridge {
     mgr._notify(true);
     return true;
   }
+
+  /**
+   * Applies a skeletal Rig Animation Preset (Humanoid, Quadruped, Avian, or Custom Chain)
+   * directly into AnimationManager starting at the current timeline playhead.
+   */
+  applyPreset(armatureId, presetId, options = {}) {
+    const mgr = this.animationManager;
+    if (!mgr || !armatureId || !presetId) return null;
+    const targetKey = this.syncArmatureTarget(armatureId);
+    if (!targetKey) return null;
+    return mgr.applyRigPreset(targetKey, presetId, options);
+  }
 }

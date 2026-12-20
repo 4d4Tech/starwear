@@ -181,6 +181,8 @@ export class ArmatureManager {
       ikChains: [],         // [{ id, label, upperBoneId, lowerBoneId, effectorBoneId, enabled, poleHint }]
       isBound: false,
       visible: true,
+      facingFlipped: false,
+      rootFlipped180: false,
       autoWeightSettings: {
         falloffPower: 3.0,
         smoothingPasses: 2,
@@ -1081,6 +1083,33 @@ export class ArmatureManager {
     this._notify();
   }
 
+  /**
+   * Flips an UNBOUND armature 180 degrees around the Y axis so its front (face, jaw, knees, feet)
+   * matches a character mesh that was authored facing -Z instead of +Z.
+   * For already-bound armatures, toggles `facingFlipped` so animation presets & clips invert front/back
+   * without spinning the bound mesh.
+   */
+  flipArmatureFacing(armatureId = null) {
+    const arm = armatureId ? this.armatures.get(armatureId) : this.getActiveArmature();
+    if (!arm || !arm.rootGroup) return null;
+
+    if (!arm.isBound) {
+      const T = this.T;
+      const q180 = new T.Quaternion().setFromAxisAngle(new T.Vector3(0, 1, 0), Math.PI);
+      arm.rootGroup.quaternion.premultiply(q180).normalize();
+      arm.rootGroup.updateMatrixWorld(true);
+      arm.rootFlipped180 = !arm.rootFlipped180;
+      this._notify();
+      return { mode: 'rotatedRoot', rootFlipped180: arm.rootFlipped180, facingFlipped: Boolean(arm.facingFlipped) };
+    }
+
+    arm.facingFlipped = !arm.facingFlipped;
+    arm.rootGroup.userData = arm.rootGroup.userData || {};
+    arm.rootGroup.userData.facingFlipped = arm.facingFlipped;
+    this._notify();
+    return { mode: 'animFacingToggle', rootFlipped180: Boolean(arm.rootFlipped180), facingFlipped: arm.facingFlipped };
+  }
+
   // =========================================================================
   // SERIALIZATION & UI SNAPSHOT
   // =========================================================================
@@ -1121,6 +1150,8 @@ export class ArmatureManager {
         rootScale: [arm.rootGroup.scale.x, arm.rootGroup.scale.y, arm.rootGroup.scale.z],
         isBound: Boolean(arm.isBound),
         visible: arm.visible !== false,
+        facingFlipped: Boolean(arm.facingFlipped),
+        rootFlipped180: Boolean(arm.rootFlipped180),
         autoWeightSettings: { ...arm.autoWeightSettings },
         ikChains: arm.ikChains.map((c) => ({ ...c })),
         attachedProps: arm.attachedProps.map((p) => ({ ...p })),
@@ -1171,7 +1202,8 @@ export class ArmatureManager {
       rootGroup.userData = {
         isArmatureRoot: true,
         armatureId: saved.id,
-        presetId: saved.presetId || 'custom'
+        presetId: saved.presetId || 'custom',
+        facingFlipped: Boolean(saved.facingFlipped)
       };
       if (this.sceneRoot) this.sceneRoot.add(rootGroup);
 
@@ -1192,6 +1224,8 @@ export class ArmatureManager {
         ikChains: Array.isArray(saved.ikChains) ? saved.ikChains.map((c) => ({ ...c })) : [],
         isBound: Boolean(saved.isBound),
         visible: saved.visible !== false,
+        facingFlipped: Boolean(saved.facingFlipped),
+        rootFlipped180: Boolean(saved.rootFlipped180),
         autoWeightSettings: {
           falloffPower: 3.0,
           smoothingPasses: 2,
@@ -1294,6 +1328,8 @@ export class ArmatureManager {
         isBound: Boolean(arm.isBound),
         boundMeshCount: arm.boundMeshes.length,
         visible: arm.visible !== false,
+        facingFlipped: Boolean(arm.facingFlipped),
+        rootFlipped180: Boolean(arm.rootFlipped180),
         autoWeightSettings: { ...arm.autoWeightSettings },
         ikChains: arm.ikChains.map((c) => ({ ...c })),
         attachedProps: arm.attachedProps.map((p) => ({ ...p })),

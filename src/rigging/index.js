@@ -20,3 +20,10 @@ export {
 export { WeightPainter, weightToHeatmapRGB } from './WeightPainter.js';
 export { IKSolver } from './IKSolver.js';
 export { RigAnimationBridge } from './RigAnimationBridge.js';
+export {
+  RIG_ANIMATION_PRESETS,
+  RIG_PRESET_CATEGORIES,
+  getRigPresetsForType,
+  getRigPresetById,
+  sampleRigPresetTracks
+} from './rigAnimationPresets.js';

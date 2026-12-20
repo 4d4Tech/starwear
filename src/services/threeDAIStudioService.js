@@ -684,7 +684,7 @@ export function generateVolumetric3DMesh({
     polyQuality,
     materials: { lit: [material] },
     animate: false,
-    rotationSpeed: 0.01,
+    rotationSpeed: 0,
     fabricProfile: 'cotton'
   };
 

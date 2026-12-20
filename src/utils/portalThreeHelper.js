@@ -225,7 +225,7 @@ export function createPortalObject3D(portalConfig, THREE_LIB = THREE, currentMod
     modelPosX: Number(portalConfig.modelPosX ?? 0.0),
     modelPosY: Number(portalConfig.modelPosY ?? 0.0),
     modelPosZ: Number(portalConfig.modelPosZ ?? -1.3),
-    modelRotSpeed: Number(portalConfig.modelRotSpeed ?? 6000),
+    modelRotSpeed: Number(portalConfig.modelRotSpeed ?? 0),
     modelRotX: Number(portalConfig.modelRotX ?? 0),
     modelRotY: Number(portalConfig.modelRotY ?? 0),
     modelRotZ: Number(portalConfig.modelRotZ ?? 0),
