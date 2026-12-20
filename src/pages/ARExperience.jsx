@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import BuyNowButton from '../components/BuyNowButton';
 import ARLightDiagnosticsDrawer from '../components/ARLightDiagnosticsDrawer';
 import ARAnimationCameraHUD from '../components/ARAnimationCameraHUD';
+import { ArmatureManager, bindTargetToArmature, unbindArmature, RigAnimationBridge } from '../rigging';
 import { useAuth } from '../context/AuthContext';
 import { isYouTubeShortUrl, resolveSceneVideoTargets, getVideoTargetMaterialSlots } from '../utils/aframe-components';
 import { registerSurfaceScatterComponent } from '../utils/surfaceScatter';
@@ -44,6 +45,8 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
   const [checkoutLoading, setCheckoutLoading] = useState(false);
   const [mediaPlaying, setMediaPlaying] = useState(true);
   const [mediaMuted, setMediaMuted] = useState(false);
+  const [liveRiggingConfig, setLiveRiggingConfig] = useState(null);
+  const arArmatureManagerRef = useRef(null);
 
   // Real-Time Batch Lighting, Fog, Particles & Scene Synchronization
   // Automatically syncs newly added or modified lights/effects when saved from ARTest or another admin session
@@ -94,6 +97,11 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
       const incomingGroups = bData.sceneGroups || bData.ar_config?.sceneGroups || null;
       if (Array.isArray(incomingGroups)) {
         setLiveSceneGroups((prev) => (JSON.stringify(prev) !== JSON.stringify(incomingGroups) ? incomingGroups : prev));
+      }
+
+      const incomingRig = bData.riggingConfig || bData.ar_config?.riggingConfig || null;
+      if (incomingRig && typeof incomingRig === 'object' && Array.isArray(incomingRig.armatures)) {
+        setLiveRiggingConfig((prev) => (JSON.stringify(prev) !== JSON.stringify(incomingRig) ? incomingRig : prev));
       }
 
       setLiveStudioLighting((prev) => {
@@ -151,6 +159,9 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
           }
           if (Array.isArray(parsed.sceneGroups)) {
             setLiveSceneGroups(parsed.sceneGroups);
+          }
+          if (parsed.riggingConfig && typeof parsed.riggingConfig === 'object') {
+            setLiveRiggingConfig(parsed.riggingConfig);
           }
         } catch {}
       }
@@ -279,6 +290,86 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
       clearTimeout(t2);
     };
   }, [cameraEnabled, forceShowModel, trackingStatus, liveAnimationConfig, liveSceneGroups, arData, arAnimManager]);
+
+  // Hydrate saved Armature & Rigging configurations into ARExperience so rigged skeletal animations play on marker lock
+  useEffect(() => {
+    const rigCfg =
+      (liveRiggingConfig?.armatures?.length ? liveRiggingConfig : null) ||
+      (arData?.config?.riggingConfig?.armatures?.length ? arData.config.riggingConfig : null) ||
+      (arData?.riggingConfig?.armatures?.length ? arData.riggingConfig : null) ||
+      null;
+    if (!rigCfg) return undefined;
+
+    let cancelled = false;
+    const hydrateRigs = async () => {
+      const animEl = document.getElementById('ar-animation-system-experience');
+      const animMgr = animEl?.components?.['ar-animation-system']?.manager || arAnimManager;
+      const scopeId = !cameraEnabled ? 'preview-anchor' : (forceShowModel ? 'forced-anchor' : 'target-entity');
+      const scopeEl = document.getElementById(scopeId) || document.querySelector('a-scene');
+      const scopeObj3D = scopeEl?.object3D;
+      if (!scopeObj3D || cancelled) return;
+
+      const T = (typeof window !== 'undefined' && window.AFRAME?.THREE) || THREE;
+      if (arArmatureManagerRef.current) {
+        arArmatureManagerRef.current.getAllArmatures().forEach((a) => unbindArmature(arArmatureManagerRef.current, a.id, { silent: true }));
+        arArmatureManagerRef.current.dispose();
+        arArmatureManagerRef.current = null;
+      }
+
+      const armMgr = new ArmatureManager({ THREE_LIB: T, sceneRoot: scopeObj3D });
+      arArmatureManagerRef.current = armMgr;
+      const bridge = new RigAnimationBridge(armMgr, animMgr || null);
+      const imported = armMgr.importStateJSON(rigCfg);
+
+      const resolveArTarget = (type, id) => {
+        if (type === 'model') {
+          const mEl = scopeEl?.querySelector?.('[gltf-model]') || document.getElementById('ar-model');
+          return mEl?.getObject3D?.('mesh') || mEl?.object3D || null;
+        }
+        let found = null;
+        scopeObj3D.traverse((node) => {
+          if (found) return;
+          if (type === 'geometry' && node.userData?.geometryId === id) found = node;
+          else if (type === 'customModel' && node.userData?.modelId === id && node.userData?.isCustomModel && node.isGroup) found = node;
+          else if (type === 'text3d' && node.userData?.textId === id) found = node;
+        });
+        return found;
+      };
+
+      for (const arm of imported) {
+        if (cancelled) return;
+        if (arm.isBound && arm.targetType) {
+          const tObj = resolveArTarget(arm.targetType, arm.targetId);
+          if (tObj) {
+            await bindTargetToArmature(armMgr, arm.id, tObj, {
+              enterPoseMode: false,
+              forceRecompute: false
+            });
+          }
+        }
+        if (!cancelled && animMgr) {
+          bridge.syncArmatureTarget(arm.id);
+        }
+      }
+
+      if (!cancelled && animMgr && (trackingStatus === 'DETECTED' || !cameraEnabled || forceShowModel)) {
+        if (animMgr.autoPlayOnMarker !== false && animMgr.getSnapshot().hasAnyAnimation) {
+          animMgr.play();
+        }
+      }
+    };
+
+    const timer = setTimeout(hydrateRigs, 500);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      if (arArmatureManagerRef.current) {
+        arArmatureManagerRef.current.getAllArmatures().forEach((a) => unbindArmature(arArmatureManagerRef.current, a.id, { silent: true }));
+        arArmatureManagerRef.current.dispose();
+        arArmatureManagerRef.current = null;
+      }
+    };
+  }, [liveRiggingConfig, arData, arAnimManager, cameraEnabled, forceShowModel, trackingStatus]);
 
   // Diagnostics State
   const [diagnosticLogs, setDiagnosticLogs] = useState([]);
@@ -919,6 +1010,22 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
           data?.ar_config?.sceneGroups
         );
 
+        const rigCandidates = [
+          batchDocData?.riggingConfig,
+          batchDocData?.ar_config?.riggingConfig,
+          batchCfg?.riggingConfig,
+          localPreviewConfig?.riggingConfig,
+          localPreviewConfig?.ar_config?.riggingConfig,
+          assetDocData?.riggingConfig,
+          assetDocData?.ar_config?.riggingConfig,
+          assetCfg?.riggingConfig,
+          data?.riggingConfig,
+          data?.ar_config?.riggingConfig
+        ];
+        const resolvedRiggingConfig =
+          rigCandidates.find((r) => r && Array.isArray(r.armatures) && r.armatures.length > 0) ||
+          null;
+
         const mergedConfig = {
           ...(data.arExperience?.config || {}),
           ...(data.ar_config || {}),
@@ -937,6 +1044,7 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
           ...(resolvedBatchPortal ? { portalConfig: resolvedBatchPortal } : {}),
           ...(resolvedBatchParticles ? { particleConfig: resolvedBatchParticles } : {}),
           ...(resolvedAnimationConfig ? { animationConfig: resolvedAnimationConfig } : {}),
+          ...(resolvedRiggingConfig ? { riggingConfig: resolvedRiggingConfig } : {}),
           additionalGeometries: resolvedGeometries,
           customModels: resolvedCustomModels,
           custom3DTexts: resolved3DTexts,
@@ -958,6 +1066,9 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
         if (Array.isArray(resolvedSceneGroups) && resolvedSceneGroups.length > 0) {
           setLiveSceneGroups(resolvedSceneGroups);
           if (typeof window !== 'undefined') window.__starwearSceneGroups = resolvedSceneGroups;
+        }
+        if (resolvedRiggingConfig) {
+          setLiveRiggingConfig(resolvedRiggingConfig);
         }
         const mindUrl = data.trackingConfig?.mindUrl || '';
         const gltfUrl = data.arExperience?.modelUrl || '';

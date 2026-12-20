@@ -12,6 +12,7 @@ import {
 const TIMELINE_PAD_LEFT = 14;
 
 const CATEGORY_ORDER = [
+  'Armatures & Rigs',
   'Scene Groups',
   'Shapes & Geometries',
   '3D Typography',
@@ -188,13 +189,14 @@ export default function AnimationTimelineDock({
     syncSceneTargetsNow();
     const mgr = getActiveManager();
     if (!mgr) return;
+    if (typeof onBeforeMutate === 'function') onBeforeMutate();
     mgr.addToTimeline(targetKey);
     setExpandedTargets((prev) => ({ ...prev, [targetKey]: true }));
     onSelectTargetKey?.(targetKey);
     if (openDock && !isOpen) {
       onToggleOpen?.(true);
     }
-  }, [syncSceneTargetsNow, getActiveManager, onSelectTargetKey, isOpen, onToggleOpen]);
+  }, [syncSceneTargetsNow, getActiveManager, onBeforeMutate, onSelectTargetKey, isOpen, onToggleOpen]);
 
   // Auto-expand & scroll selected scene target into view when clicked in the 3D scene
   useEffect(() => {
@@ -431,6 +433,7 @@ export default function AnimationTimelineDock({
   const cycleLoopMode = () => {
     const mgr = getActiveManager();
     if (!mgr) return;
+    if (typeof onBeforeMutate === 'function') onBeforeMutate();
     const idx = ANIMATION_LOOP_MODES.findIndex((m) => m.id === loopMode);
     const next = ANIMATION_LOOP_MODES[(idx + 1) % ANIMATION_LOOP_MODES.length];
     mgr.setLoopMode(next.id);
@@ -593,6 +596,7 @@ export default function AnimationTimelineDock({
                       onClick={() => {
                         syncSceneTargetsNow();
                         const mgr = getActiveManager();
+                        if (typeof onBeforeMutate === 'function') onBeforeMutate();
                         mgr?.addTargetsToTimeline(addableTopLevelKeys);
                         setIsObjectPickerOpen(false);
                       }}
@@ -836,7 +840,10 @@ export default function AnimationTimelineDock({
               max={120}
               step={0.5}
               value={duration}
-              onChange={(e) => getActiveManager()?.setDuration(parseFloat(e.target.value) || 5)}
+              onChange={(e) => {
+                if (typeof onBeforeMutate === 'function') onBeforeMutate();
+                getActiveManager()?.setDuration(parseFloat(e.target.value) || 5);
+              }}
               className="w-11 bg-transparent text-neutral-100 font-mono text-[11px] text-right focus:outline-none"
             />
             <span>s</span>
@@ -844,7 +851,10 @@ export default function AnimationTimelineDock({
 
           <select
             value={fps}
-            onChange={(e) => getActiveManager()?.setFps(Number(e.target.value))}
+            onChange={(e) => {
+              if (typeof onBeforeMutate === 'function') onBeforeMutate();
+              getActiveManager()?.setFps(Number(e.target.value));
+            }}
             className="bg-neutral-950 border border-neutral-800 rounded-lg px-1.5 py-1 text-[10px] font-mono text-neutral-300 cursor-pointer"
             title="Timeline Frame Rate"
           >
@@ -865,7 +875,10 @@ export default function AnimationTimelineDock({
 
           <select
             value={playbackSpeed}
-            onChange={(e) => getActiveManager()?.setPlaybackSpeed(parseFloat(e.target.value))}
+            onChange={(e) => {
+              if (typeof onBeforeMutate === 'function') onBeforeMutate();
+              getActiveManager()?.setPlaybackSpeed(parseFloat(e.target.value));
+            }}
             className="bg-neutral-950 border border-neutral-800 rounded-lg px-1.5 py-1 text-[10px] font-mono text-emerald-300 cursor-pointer"
             title="Global Playback Speed"
           >
@@ -880,7 +893,10 @@ export default function AnimationTimelineDock({
           {/* Auto-Key Toggle */}
           <button
             type="button"
-            onClick={() => getActiveManager()?.setAutoKey(!autoKeyEnabled)}
+            onClick={() => {
+              if (typeof onBeforeMutate === 'function') onBeforeMutate();
+              getActiveManager()?.setAutoKey(!autoKeyEnabled);
+            }}
             className={`px-2 py-1 rounded-lg border text-[10px] font-bold flex items-center gap-1 transition-all cursor-pointer ${
               autoKeyEnabled
                 ? 'bg-rose-600/30 border-rose-400 text-rose-200 shadow-sm shadow-rose-500/20'
@@ -972,7 +988,10 @@ export default function AnimationTimelineDock({
             {selectedTargetInfo.target.clips.length > 1 ? (
               <select
                 value={selectedTargetInfo.activeClip?.id || ''}
-                onChange={(e) => getActiveManager()?.setActiveClip(selectedTargetInfo.target.targetKey, e.target.value)}
+                onChange={(e) => {
+                  if (typeof onBeforeMutate === 'function') onBeforeMutate();
+                  getActiveManager()?.setActiveClip(selectedTargetInfo.target.targetKey, e.target.value);
+                }}
                 className="bg-neutral-950 border border-neutral-700 rounded px-1.5 py-0.5 text-[10px] text-indigo-200 cursor-pointer"
                 title="Active Animation Clip on Selected Object"
               >
@@ -1323,7 +1342,10 @@ export default function AnimationTimelineDock({
                         <div className="flex items-center gap-0.5 shrink-0">
                           <button
                             type="button"
-                            onClick={() => getActiveManager()?.toggleTrackMute(target.targetKey, activeClip.id, tr.name)}
+                            onClick={() => {
+                              if (typeof onBeforeMutate === 'function') onBeforeMutate();
+                              getActiveManager()?.toggleTrackMute(target.targetKey, activeClip.id, tr.name);
+                            }}
                             className={`w-4 h-4 rounded text-[9px] font-bold cursor-pointer ${
                               tr.muted ? 'bg-red-600 text-white' : 'bg-neutral-800 text-neutral-400 hover:text-white'
                             }`}
@@ -1333,7 +1355,10 @@ export default function AnimationTimelineDock({
                           </button>
                           <button
                             type="button"
-                            onClick={() => getActiveManager()?.toggleTrackSolo(target.targetKey, activeClip.id, tr.name)}
+                            onClick={() => {
+                              if (typeof onBeforeMutate === 'function') onBeforeMutate();
+                              getActiveManager()?.toggleTrackSolo(target.targetKey, activeClip.id, tr.name);
+                            }}
                             className={`w-4 h-4 rounded text-[9px] font-bold cursor-pointer ${
                               tr.solo ? 'bg-amber-500 text-black' : 'bg-neutral-800 text-neutral-400 hover:text-white'
                             }`}

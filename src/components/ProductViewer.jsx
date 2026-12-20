@@ -14,6 +14,7 @@ import { createCustomLightsGroup } from '../utils/lightingHelper';
 import { create3DTextsGroup } from '../utils/text3DHelper';
 import { generateSurfaceScatterMesh } from '../utils/surfaceScatter';
 import { AnimationManager } from '../utils/AnimationManager';
+import { ArmatureManager, bindTargetToArmature, unbindArmature, RigAnimationBridge } from '../rigging';
 
 // Module-level helper: Parse 3-element vector coordinates from array or whitespace-delimited string
 export function parseVector3(pos, fallback = [0, 0, 0]) {
@@ -735,7 +736,8 @@ function SceneContent({
             : (Array.isArray(subCfg.sceneGroups) && subCfg.sceneGroups.length > 0)
               ? subCfg.sceneGroups
               : (raw.sceneGroups || subAr.sceneGroups || subCfg.sceneGroups || []),
-      animationConfig: raw.animationConfig || subAr.animationConfig || subCfg.animationConfig || subExp.animationConfig || null
+      animationConfig: raw.animationConfig || subAr.animationConfig || subCfg.animationConfig || subExp.animationConfig || null,
+      riggingConfig: raw.riggingConfig || subAr.riggingConfig || subCfg.riggingConfig || subExp.riggingConfig || null
     };
   }, [config]);
 
@@ -1461,14 +1463,84 @@ function SceneContent({
 
     mgr.pruneTargets(validKeys);
 
+    // Hydrate saved Armature & Rigging configurations (bound SkinnedMeshes + bone AnimationManager targets)
+    const rigCfg = normCfg?.riggingConfig;
+    let previewArmMgr = null;
+    let cancelledRig = false;
+    if (rigCfg && Array.isArray(rigCfg.armatures) && rigCfg.armatures.length > 0 && scene) {
+      previewArmMgr = new ArmatureManager({ THREE_LIB: THREE, sceneRoot: scene });
+      const bridge = new RigAnimationBridge(previewArmMgr, mgr);
+      const imported = previewArmMgr.importStateJSON(rigCfg);
+
+      const resolvePreviewTarget = (type, id) => {
+        if (type === 'model') return modelGroup;
+        if (type === 'geometry' && geometriesGroup) {
+          let found = null;
+          geometriesGroup.traverse((n) => {
+            if (!found && n.userData?.geometryId === id) found = n;
+          });
+          return found;
+        }
+        if (type === 'customModel' && customModelsGroup) {
+          return customModelsGroup.children?.find((c) => c.userData?.modelId === id) || null;
+        }
+        if (type === 'text3d' && texts3DGroup) {
+          let found = null;
+          texts3DGroup.traverse((n) => {
+            if (!found && n.userData?.textId === id) found = n;
+          });
+          return found;
+        }
+        return null;
+      };
+
+      (async () => {
+        for (const arm of imported) {
+          if (cancelledRig) return;
+          if (arm.isBound && arm.targetType) {
+            const tObj = resolvePreviewTarget(arm.targetType, arm.targetId);
+            if (tObj) {
+              await bindTargetToArmature(previewArmMgr, arm.id, tObj, {
+                enterPoseMode: false,
+                forceRecompute: false
+              });
+            }
+          }
+          if (!cancelledRig) {
+            const tk = bridge.syncArmatureTarget(arm.id);
+            if (tk) validKeys.add(tk);
+          }
+        }
+        if (!cancelledRig) {
+          const postSnap = mgr.getSnapshot();
+          if (postSnap.hasAnyAnimation && !mgr.__userPausedPreview && !mgr.isPlaying) {
+            mgr.play();
+          }
+        }
+      })();
+    }
+
     // Auto-play batch animations in Product Preview unless user explicitly paused
     const snap = mgr.getSnapshot();
     if (snap.hasAnyAnimation && !mgr.__userPausedPreview && !mgr.isPlaying) {
       mgr.play();
     }
+
+    return () => {
+      cancelledRig = true;
+      if (previewArmMgr) {
+        previewArmMgr.getAllArmatures().forEach((a) => {
+          unbindArmature(previewArmMgr, a.id, { silent: true });
+          mgr.unregisterObject(`armature:${a.id}`, { silent: true, preserveToPending: true });
+        });
+        previewArmMgr.dispose();
+      }
+    };
   }, [
     animConfigStr,
     normCfg?.sceneGroups,
+    normCfg?.riggingConfig,
+    scene,
     modelGroup,
     geometriesGroup,
     customModelsGroup,

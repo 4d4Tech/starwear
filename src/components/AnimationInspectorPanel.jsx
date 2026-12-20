@@ -10,6 +10,7 @@ import {
 } from '../utils/AnimationManager';
 
 const INSPECTOR_CATEGORY_ORDER = [
+  'Armatures & Rigs',
   'Scene Groups',
   'Shapes & Geometries',
   '3D Typography',
@@ -199,7 +200,7 @@ export default function AnimationInspectorPanel({
                       if (activeTarget.inTimeline) {
                         onOpenTimeline?.();
                       } else {
-                        manager?.addToTimeline(activeTarget.targetKey);
+                        runMutate(() => manager.addToTimeline(activeTarget.targetKey));
                         onOpenTimeline?.();
                       }
                     }}
@@ -356,7 +357,7 @@ export default function AnimationInspectorPanel({
               </span>
               <button
                 type="button"
-                onClick={() => manager?.setAutoKey(!snapshot?.autoKeyEnabled)}
+                onClick={() => runMutate(() => manager.setAutoKey(!snapshot?.autoKeyEnabled))}
                 className={`px-2 py-0.5 rounded-full text-[10px] font-bold border flex items-center gap-1 cursor-pointer ${
                   snapshot?.autoKeyEnabled
                     ? 'bg-rose-600/30 border-rose-400 text-rose-200'
@@ -479,7 +480,7 @@ export default function AnimationInspectorPanel({
                 <div className="flex items-center gap-1.5">
                   <select
                     value={activeClip?.id || ''}
-                    onChange={(e) => manager?.setActiveClip(activeTarget.targetKey, e.target.value)}
+                    onChange={(e) => runMutate(() => manager.setActiveClip(activeTarget.targetKey, e.target.value))}
                     className="flex-1 px-2.5 py-1.5 rounded-lg bg-neutral-950 border border-neutral-700 text-xs text-white focus:outline-none focus:border-purple-400 cursor-pointer"
                   >
                     {activeTarget.clips.map((c) => (
@@ -745,10 +746,12 @@ export default function AnimationInspectorPanel({
                                 type="checkbox"
                                 checked={Boolean(c.enabled)}
                                 onChange={(e) =>
-                                  manager?.updateClipSettings(activeTarget.targetKey, c.id, {
-                                    enabled: e.target.checked,
-                                    weight: e.target.checked ? (c.weight || 1.0) : 0
-                                  })
+                                  runMutate(() =>
+                                    manager.updateClipSettings(activeTarget.targetKey, c.id, {
+                                      enabled: e.target.checked,
+                                      weight: e.target.checked ? (c.weight || 1.0) : 0
+                                    })
+                                  )
                                 }
                                 className="rounded text-sky-500 cursor-pointer"
                               />
@@ -758,7 +761,9 @@ export default function AnimationInspectorPanel({
                               <button
                                 type="button"
                                 onClick={() =>
-                                  manager?.crossfadeTo(activeTarget.targetKey, activeClip.id, c.id, crossfadeDuration, true)
+                                  runMutate(() =>
+                                    manager.crossfadeTo(activeTarget.targetKey, activeClip.id, c.id, crossfadeDuration, true)
+                                  )
                                 }
                                 className="px-2 py-0.5 rounded bg-sky-600/30 hover:bg-sky-600/50 border border-sky-400/40 text-sky-200 text-[10px] font-semibold cursor-pointer shrink-0"
                                 title={`Crossfade from "${activeClip.name}" into "${c.name}"`}
@@ -844,7 +849,7 @@ export default function AnimationInspectorPanel({
           <input
             type="checkbox"
             checked={snapshot?.autoPlayOnMarker !== false}
-            onChange={(e) => manager?.setArSettings({ autoPlayOnMarker: e.target.checked })}
+            onChange={(e) => runMutate(() => manager.setArSettings({ autoPlayOnMarker: e.target.checked }))}
             className="rounded text-emerald-500 cursor-pointer"
           />
         </label>
@@ -854,7 +859,7 @@ export default function AnimationInspectorPanel({
           <input
             type="checkbox"
             checked={snapshot?.showArControls !== false}
-            onChange={(e) => manager?.setArSettings({ showArControls: e.target.checked })}
+            onChange={(e) => runMutate(() => manager.setArSettings({ showArControls: e.target.checked }))}
             className="rounded text-emerald-500 cursor-pointer"
           />
         </label>

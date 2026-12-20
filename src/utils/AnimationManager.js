@@ -37,6 +37,7 @@ export const ANIMATABLE_PROPERTIES = [
 ];
 
 export const TARGET_TYPE_META = {
+  armature: { label: 'Armature Rig', category: 'Armatures & Rigs', icon: 'accessibility_new', color: '#22d3ee' },
   group: { label: 'Group', category: 'Scene Groups', icon: 'folder_copy', color: '#fbbf24' },
   geometry: { label: 'Shape', category: 'Shapes & Geometries', icon: 'category', color: '#38bdf8' },
   text3d: { label: '3D Text', category: '3D Typography', icon: 'title', color: '#a78bfa' },
@@ -139,6 +140,20 @@ function getPropertyMeta(propertyPath) {
       icon: 'face',
       color: '#f43f5e'
     };
+  }
+  const bonePropMatch = norm.match(/^([^.]+)\.(quaternion|position|scale)$/);
+  if (bonePropMatch) {
+    const [, nodeName, prop] = bonePropMatch;
+    const prettyNode = nodeName.replace(/_(L|R)$/i, '.$1');
+    if (prop === 'quaternion') {
+      return { path: norm, label: `${prettyNode} Rot`, type: 'quaternion', icon: 'rotate_right', color: '#c084fc' };
+    }
+    if (prop === 'position') {
+      return { path: norm, label: `${prettyNode} Pos`, type: 'vector', icon: 'open_with', color: '#38bdf8' };
+    }
+    if (prop === 'scale') {
+      return { path: norm, label: `${prettyNode} Scale`, type: 'vector', icon: 'zoom_out_map', color: '#34d399' };
+    }
   }
   return { path: norm, label: norm, type: 'number', icon: 'tune', color: '#94a3b8' };
 }
@@ -1169,6 +1184,17 @@ export class AnimationManager {
       }
     }
 
+    const bonePropMatch = propertyPath.match(/^([^.]+)\.(quaternion|position|scale)$/);
+    if (bonePropMatch && typeof obj.getObjectByName === 'function') {
+      const [, nodeName, prop] = bonePropMatch;
+      const boneNode = obj.getObjectByName(nodeName);
+      if (boneNode) {
+        if (prop === 'quaternion') return [boneNode.quaternion.x, boneNode.quaternion.y, boneNode.quaternion.z, boneNode.quaternion.w];
+        if (prop === 'position') return [boneNode.position.x, boneNode.position.y, boneNode.position.z];
+        if (prop === 'scale') return [boneNode.scale.x, boneNode.scale.y, boneNode.scale.z];
+      }
+    }
+
     return null;
   }
 
@@ -1178,6 +1204,9 @@ export class AnimationManager {
    */
   _resolveTrackName(entry, rawPropertyPath) {
     const propertyPath = normalizePropertyPath(rawPropertyPath);
+    if (/^[^.]+\.(quaternion|position|scale)$/.test(propertyPath)) {
+      return propertyPath;
+    }
     if (propertyPath.startsWith('material.') && !entry.object.isMesh && !entry.isGroupTarget && entry.firstMaterialMesh) {
       if (!entry.firstMaterialMesh.name) {
         entry.firstMaterialMesh.name = `mat_mesh_${entry.firstMaterialMesh.uuid.slice(0, 6)}`;
@@ -1955,6 +1984,9 @@ export class AnimationManager {
       }
 
       entry.object.updateMatrixWorld(true);
+      if (entry.object?.userData?.__skeletonRef && typeof entry.object.userData.__skeletonRef.update === 'function') {
+        entry.object.userData.__skeletonRef.update();
+      }
       if (entry.isGroupTarget) {
         this._propagateGroupToMembers(entry, activeClips);
       }
@@ -2182,6 +2214,15 @@ export class AnimationManager {
       name: entry.name,
       type: entry.type,
       activeClipId: entry.activeClipId,
+      ...(Array.isArray(entry.morphTargets) && entry.morphTargets.length > 0
+        ? {
+          morphValues: entry.morphTargets.map((m) => ({
+            meshUuid: m.meshUuid,
+            index: m.index,
+            value: Number(m.value ?? 0)
+          }))
+        }
+        : {}),
       clips: entry.clips.map((rec) => ({
         id: rec.id,
         name: rec.name,
@@ -2225,6 +2266,7 @@ export class AnimationManager {
       fps: this.fps,
       loopMode: this.loopMode,
       playbackSpeed: this.playbackSpeed,
+      autoKeyEnabled: Boolean(this.autoKeyEnabled),
       autoPlayOnMarker: this.autoPlayOnMarker,
       showArControls: this.showArControls,
       timelineTargetKeys: Array.from(this.timelineTargetKeys),
@@ -2289,6 +2331,7 @@ export class AnimationManager {
     if (typeof data.fps === 'number' && data.fps > 0) this.fps = data.fps;
     if (data.loopMode) this.loopMode = data.loopMode;
     if (typeof data.playbackSpeed === 'number' && data.playbackSpeed !== 0) this.playbackSpeed = data.playbackSpeed;
+    if (data.autoKeyEnabled !== undefined) this.autoKeyEnabled = Boolean(data.autoKeyEnabled);
     if (data.autoPlayOnMarker !== undefined) this.autoPlayOnMarker = Boolean(data.autoPlayOnMarker);
     if (data.showArControls !== undefined) this.showArControls = Boolean(data.showArControls);
 
@@ -2296,15 +2339,38 @@ export class AnimationManager {
     this.pendingConfigs.clear();
     if (Array.isArray(data.timelineTargetKeys)) {
       this.timelineTargetKeys = new Set(data.timelineTargetKeys);
+    } else {
+      this.timelineTargetKeys = new Set();
     }
 
-    // Clear existing custom clips before rehydrating snapshot (essential for Undo/Redo!)
+    // Properly stop, uncache, and clear existing custom clips before rehydrating snapshot (essential for Undo/Redo!)
     this.targets.forEach((entry) => {
-      entry.clips = entry.clips.filter((c) => c.isEmbedded);
       try {
         entry.mixer.stopAllAction();
       } catch { /* ignore */ }
-      entry.clips.forEach((c) => { c.action = null; });
+      entry.clips.forEach((rec) => {
+        if (!rec.isEmbedded) {
+          try {
+            if (rec.action) {
+              rec.action.stop();
+              entry.mixer.uncacheAction(rec._runtimeClip || rec.clip, entry.object);
+            }
+            if (rec._runtimeClip && rec._runtimeClip !== rec.clip) {
+              entry.mixer.uncacheClip(rec._runtimeClip);
+            }
+            if (rec.clip) {
+              entry.mixer.uncacheClip(rec.clip);
+            }
+          } catch { /* ignore */ }
+        } else {
+          rec.action = null;
+        }
+      });
+      entry.clips = entry.clips.filter((c) => c.isEmbedded);
+      entry.activeClipId = entry.clips[0]?.id || null;
+      if (entry.object?.isLight && entry.object.userData) {
+        entry.object.userData.__isIntensityAnimated = false;
+      }
     });
 
     Object.entries(targetsObj).forEach(([targetKey, cfg]) => {
@@ -2315,23 +2381,43 @@ export class AnimationManager {
       const entry = this.targets.get(targetKey);
       if (entry) {
         this._applySerializedTargetConfig(entry, cfg, this.THREE_LIB);
-        this._syncTargetActions(entry);
-        if (entry.clips.some((c) => c.enabled)) {
-          this._evaluateTargetAtTime(entry, this.currentTime);
-        } else {
-          this.restoreRestPose(targetKey);
+        if (Array.isArray(cfg?.morphValues)) {
+          cfg.morphValues.forEach((mv) => {
+            this.setMorphTargetInfluence(targetKey, mv.meshUuid, mv.index, mv.value);
+          });
         }
       } else {
         this.pendingConfigs.set(targetKey, JSON.parse(JSON.stringify(cfg)));
       }
     });
 
-    // Restore rest pose for any registered target that no longer has active clips after import (e.g. Undo/Redo)
-    this.targets.forEach((entry, key) => {
-      if (!entry.clips.some((c) => c.enabled)) {
-        this.restoreRestPose(key);
+    // Re-sync actions for ALL registered targets (including untouched embedded-clip models)
+    // and evaluate in two-pass order (non-groups first, then groups) so compositions match exactly.
+    let anyActiveLeft = false;
+    const nonGroupEntries = [];
+    const groupEntries = [];
+    this.targets.forEach((entry) => {
+      this._syncTargetActions(entry);
+      if (entry.clips.some((c) => c.enabled && c.clip?.tracks?.length > 0)) {
+        anyActiveLeft = true;
       }
+      if (entry.isGroupTarget) groupEntries.push(entry);
+      else nonGroupEntries.push(entry);
     });
+
+    const evalOrRestore = (entry) => {
+      if (entry.clips.some((c) => c.enabled && c.action && c._runtimeClip?.tracks?.length > 0)) {
+        this._evaluateTargetAtTime(entry, this.currentTime);
+      } else {
+        this.restoreRestPose(entry.targetKey);
+      }
+    };
+    nonGroupEntries.forEach(evalOrRestore);
+    groupEntries.forEach(evalOrRestore);
+
+    if (!anyActiveLeft) {
+      this.isPlaying = false;
+    }
 
     this._notify(true);
   }

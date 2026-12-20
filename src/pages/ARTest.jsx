@@ -57,6 +57,19 @@ import NormalMapConverterModal from '../components/NormalMapConverterModal';
 import Sam2ImageTo3DModal from '../components/Sam2ImageTo3DModal';
 import AnimationTimelineDock from '../components/AnimationTimelineDock';
 import AnimationInspectorPanel from '../components/AnimationInspectorPanel';
+import RiggingInspectorPanel from '../components/RiggingInspectorPanel';
+import {
+  ArmatureManager,
+  BoneVisualizer,
+  bindTargetToArmature,
+  unbindArmature,
+  attachPropToBone,
+  detachPropFromBone,
+  WeightPainter,
+  IKSolver,
+  RigAnimationBridge,
+  isRootMotionBone
+} from '../rigging';
 import { generateNormalMap, convertImageFileToNormalMap } from '../utils/normalMapGenerator';
 import SaveAsInventoryModal, { MarkerLibrarySelector } from '../components/SaveAsInventoryModal';
 import ProductViewer from '../components/ProductViewer';
@@ -3109,6 +3122,35 @@ const ARTest = () => {
   const activeOriginDragRef = useRef(null);
   const commitOriginHandleDragRef = useRef(null);
 
+  // Armature & Rigging Engine State & Refs (Modular Adapter)
+  const armatureManagerRef = useRef(null);
+  const boneVisualizerRef = useRef(null);
+  const weightPainterRef = useRef(null);
+  const ikSolverRef = useRef(null);
+  const rigBridgeRef = useRef(null);
+  const rigEditHandleRef = useRef(null);
+  const activeIKHandleRef = useRef(null);
+  const isWeightPaintingRef = useRef(false);
+  const [rigSnapshot, setRigSnapshot] = useState({
+    revision: 0,
+    mode: 'object',
+    symmetryEnabled: true,
+    activeArmatureId: null,
+    selectedBoneId: null,
+    selectedPart: 'head',
+    hasPoseClipboard: false,
+    armatures: []
+  });
+  const [rigBindingProgress, setRigBindingProgress] = useState(null);
+  const [weightBrushSettings, setWeightBrushSettings] = useState({
+    radius: 0.14,
+    strength: 0.35,
+    mode: 'add',
+    mirrorStrokes: true
+  });
+  const [customBonePlaceMode, setCustomBonePlaceMode] = useState(false);
+  const pendingRigImportRef = useRef(null);
+
   // =========================================================================
   // AR-TEST SCENE CONSTRUCTOR API HANDLERS (GOOGLE GEMINI & LLM VISION INPUT)
   // =========================================================================
@@ -5668,6 +5710,460 @@ const ARTest = () => {
 
   commitOriginHandleDragRef.current = commitOriginHandleDrag;
 
+  // =========================================================================
+  // ARMATURE & RIGGING ENGINE BRIDGE (PHASES 1-5)
+  // =========================================================================
+  const resolveRigTargetObject3D = useCallback((type, id) => {
+    if (!type) return null;
+    if (type === 'model') {
+      const modelEl = document.getElementById('ar-model');
+      return modelEl?.getObject3D('mesh') || modelEl?.object3D || null;
+    }
+    if (type === 'group') {
+      const grp = sceneGroupsRef.current.find((g) => g.id === id);
+      if (!grp || !grp.itemIds?.length) return null;
+      // Return first mesh-bearing member or a temporary container isn't needed: pass first member or scene group
+      for (const it of grp.itemIds) {
+        const obj = findThreeObject(it.type, it.id);
+        if (obj) return obj;
+      }
+      return null;
+    }
+    return findThreeObject(type, id);
+  }, [findThreeObject]);
+
+  const parseTargetKeyStr = (keyStr) => {
+    if (!keyStr || typeof keyStr !== 'string') return { type: null, id: null };
+    const idx = keyStr.indexOf(':');
+    if (idx <= 0) return { type: keyStr, id: 'main' };
+    return { type: keyStr.slice(0, idx), id: keyStr.slice(idx + 1) };
+  };
+
+  // Initialize self-contained ArmatureManager, BoneVisualizer, WeightPainter, IKSolver, and RigAnimationBridge
+  useEffect(() => {
+    let checkTimer = null;
+    let rafId = null;
+    let unsub = null;
+
+    const initRigging = () => {
+      const sceneEl = document.querySelector('a-scene');
+      const threeScene = sceneEl?.object3D;
+      if (!threeScene) return false;
+      if (armatureManagerRef.current) return true;
+
+      const T = (typeof window !== 'undefined' && window.AFRAME?.THREE) || THREE;
+      const armMgr = new ArmatureManager({ THREE_LIB: T, sceneRoot: threeScene });
+      const boneVis = new BoneVisualizer(T);
+      const painter = new WeightPainter(T);
+      const ik = new IKSolver(T);
+      const bridge = new RigAnimationBridge(armMgr, animationManagerRef.current || null);
+
+      threeScene.add(boneVis.group);
+      threeScene.add(ik.handlesGroup);
+      threeScene.add(painter.brushCursor);
+
+      armatureManagerRef.current = armMgr;
+      boneVisualizerRef.current = boneVis;
+      weightPainterRef.current = painter;
+      ikSolverRef.current = ik;
+      rigBridgeRef.current = bridge;
+
+      unsub = armMgr.subscribe((snap) => {
+        setRigSnapshot(snap);
+      });
+      setRigSnapshot(armMgr.getSnapshot());
+
+      // Zero-allocation visualizer loop (runs only while editing/posing/weight-painting)
+      const tickVisualizer = () => {
+        rafId = requestAnimationFrame(tickVisualizer);
+        const mgr = armatureManagerRef.current;
+        const vis = boneVisualizerRef.current;
+        const ikS = ikSolverRef.current;
+        if (!mgr || !vis) return;
+        const activeArm = mgr.getActiveArmature();
+        const showOverlay = mgr.mode !== 'object' && !isRenderPreviewActive;
+        vis.update(mgr.getAllArmatures(), {
+          selectedBoneId: mgr.selectedBoneId,
+          selectedPart: mgr.selectedPart,
+          hoveredBoneId: mgr.hoveredBoneId,
+          mode: showOverlay ? mgr.mode : 'object',
+          activeArmatureId: activeArm?.id || null
+        });
+        if (ikS) {
+          ikS.syncHandles(activeArm, showOverlay && mgr.mode === 'pose');
+        }
+      };
+      rafId = requestAnimationFrame(tickVisualizer);
+      return true;
+    };
+
+    if (!initRigging()) {
+      checkTimer = setInterval(() => {
+        if (initRigging()) {
+          clearInterval(checkTimer);
+          checkTimer = null;
+        }
+      }, 200);
+    }
+
+    return () => {
+      if (checkTimer) clearInterval(checkTimer);
+      if (rafId) cancelAnimationFrame(rafId);
+      if (unsub) unsub();
+      weightPainterRef.current?.dispose();
+      ikSolverRef.current?.dispose();
+      boneVisualizerRef.current?.dispose();
+      armatureManagerRef.current?.dispose();
+      armatureManagerRef.current = null;
+      boneVisualizerRef.current = null;
+      weightPainterRef.current = null;
+      ikSolverRef.current = null;
+      rigBridgeRef.current = null;
+    };
+  }, [isRenderPreviewActive]);
+
+  // Keep RigAnimationBridge synced with live AnimationManager reference
+  useEffect(() => {
+    const bridge = rigBridgeRef.current;
+    if (!bridge) return;
+    const liveAnimMgr = animationManagerRef.current
+      || document.querySelector?.('[ar-animation-system]')?.components?.['ar-animation-system']?.manager
+      || null;
+    if (liveAnimMgr) {
+      bridge.setAnimationManager(liveAnimMgr);
+      bridge.syncAllArmatures();
+    }
+  }, [animationManager, rigSnapshot.revision]);
+
+  const rebindImportedArmatures = useCallback(async (armaturesToBind = []) => {
+    const armMgr = armatureManagerRef.current;
+    if (!armMgr || !Array.isArray(armaturesToBind) || armaturesToBind.length === 0) return;
+    for (const arm of armaturesToBind) {
+      if (!arm?.isBound || !arm.targetType) continue;
+      const targetObj = resolveRigTargetObject3D(arm.targetType, arm.targetId);
+      if (targetObj) {
+        await bindTargetToArmature(armMgr, arm.id, targetObj, {
+          enterPoseMode: false,
+          forceRecompute: false
+        });
+        rigBridgeRef.current?.syncArmatureTarget(arm.id);
+      }
+    }
+  }, [resolveRigTargetObject3D]);
+
+  // Rehydrate any saved rigging config once scene targets mount
+  useEffect(() => {
+    const pending = pendingRigImportRef.current;
+    const armMgr = armatureManagerRef.current;
+    if (!pending || !armMgr) return;
+    const imported = armMgr.importStateJSON(pending);
+    pendingRigImportRef.current = null;
+    setTimeout(() => {
+      rebindImportedArmatures(imported);
+    }, 350);
+  }, [additionalGeometries, customModels, custom3DTexts, localGlbUrl, rebindImportedArmatures]);
+
+  const getCurrentRiggingConfig = useCallback(() => {
+    const armMgr = armatureManagerRef.current;
+    if (!armMgr || armMgr.armatures.size === 0) return null;
+    return armMgr.exportStateJSON();
+  }, []);
+
+  const availableRigBindTargets = useMemo(() => {
+    const list = [];
+    const hasMainModel = Boolean(localGlbUrl || arData?.arExperience?.modelUrl || arData?.gltfPath || arData?.modelUrl);
+    if (hasMainModel) {
+      list.push({
+        type: 'model',
+        id: 'main',
+        label: `Primary Model: ${localGlbName || arData?.name || 'Main 3D Model'}`
+      });
+    }
+    customModels.forEach((m) => {
+      list.push({ type: 'customModel', id: m.id, label: `Model: ${m.name}` });
+    });
+    additionalGeometries.forEach((g) => {
+      list.push({ type: 'geometry', id: g.id, label: `Shape: ${g.name}` });
+    });
+    custom3DTexts.forEach((t) => {
+      list.push({ type: 'text3d', id: t.id, label: `3D Text: ${t.name || t.text}` });
+    });
+    return list;
+  }, [localGlbUrl, localGlbName, arData, customModels, additionalGeometries, custom3DTexts]);
+
+  const availableRigPropTargets = useMemo(() => {
+    const activeArm = rigSnapshot.armatures.find((a) => a.id === rigSnapshot.activeArmatureId) || rigSnapshot.armatures[0];
+    return availableRigBindTargets.filter(
+      (t) => !(activeArm && activeArm.targetType === t.type && activeArm.targetId === t.id)
+    );
+  }, [availableRigBindTargets, rigSnapshot]);
+
+  const handleCreateRigFromPreset = useCallback((presetId, targetKeyStr, presetOptions = {}) => {
+    const armMgr = armatureManagerRef.current;
+    if (!armMgr) return;
+    triggerUndoSnapshot();
+    const { type, id } = parseTargetKeyStr(targetKeyStr);
+    const targetObj = type ? resolveRigTargetObject3D(type, id) : null;
+    const matchInfo = availableRigBindTargets.find((t) => t.type === type && t.id === id);
+
+    weightPainterRef.current?.exit();
+    activeIKHandleRef.current = null;
+    setIsEditingOrigin(false);
+    setIsOriginPopoverOpen(false);
+    setCustomBonePlaceMode(false);
+
+    const arm = armMgr.createFromPreset(presetId, targetObj, {
+      targetType: type,
+      targetId: id,
+      targetName: matchInfo?.label || '',
+      presetOptions,
+      enterEditMode: true
+    });
+    if (arm) {
+      rigBridgeRef.current?.syncArmatureTarget(arm.id);
+      setSaveSuccessMsg(`Created ${arm.name} (${arm.boneOrder.length} bones) — Drag joints to align, then click Bind Mesh`);
+      setTimeout(() => setSaveSuccessMsg(''), 4000);
+    }
+  }, [resolveRigTargetObject3D, availableRigBindTargets]);
+
+  const handleChangeRigMode = useCallback((nextMode) => {
+    const armMgr = armatureManagerRef.current;
+    const painter = weightPainterRef.current;
+    if (!armMgr) return;
+    const activeArm = armMgr.getActiveArmature();
+    if (nextMode === 'weight' && (!activeArm || !activeArm.isBound)) return;
+
+    if (armMgr.mode === 'weight' && nextMode !== 'weight') {
+      painter?.exit();
+    }
+    if (nextMode !== 'edit') {
+      setCustomBonePlaceMode(false);
+    }
+    activeIKHandleRef.current = null;
+
+    const targetObj = activeArm?.targetType
+      ? resolveRigTargetObject3D(activeArm.targetType, activeArm.targetId)
+      : null;
+
+    armMgr.setMode(nextMode, targetObj);
+
+    if (nextMode === 'pose') {
+      setGizmoMode('rotate');
+    } else if (nextMode === 'edit') {
+      setGizmoMode('translate');
+    } else if (nextMode === 'weight' && activeArm && painter) {
+      const boneIdx = Math.max(0, activeArm.boneOrder.indexOf(armMgr.selectedBoneId));
+      painter.setBrushSettings(weightBrushSettings);
+      painter.enter(activeArm, boneIdx);
+    }
+  }, [resolveRigTargetObject3D, weightBrushSettings]);
+
+  const handleBindRigMesh = useCallback(async (armatureId, targetKeyStr, opts = {}) => {
+    const armMgr = armatureManagerRef.current;
+    if (!armMgr) return;
+    const arm = armMgr.armatures.get(armatureId);
+    if (!arm) return;
+
+    const parsed = parseTargetKeyStr(targetKeyStr);
+    const tType = parsed.type || arm.targetType;
+    const tId = parsed.id || arm.targetId;
+    const targetObj = resolveRigTargetObject3D(tType, tId);
+    if (!targetObj) {
+      setSaveSuccessMsg('Select a mesh or 3D model to bind to this armature.');
+      setTimeout(() => setSaveSuccessMsg(''), 3000);
+      return;
+    }
+
+    triggerUndoSnapshot();
+    weightPainterRef.current?.exit();
+    arm.targetType = tType;
+    arm.targetId = tId;
+
+    setRigBindingProgress(0.05);
+    try {
+      const res = await bindTargetToArmature(armMgr, armatureId, targetObj, {
+        forceRecompute: Boolean(opts.forceRecompute),
+        enterPoseMode: true,
+        onProgress: (p) => setRigBindingProgress(p)
+      });
+      if (res.ok) {
+        rigBridgeRef.current?.syncArmatureTarget(armatureId);
+        setGizmoMode('rotate');
+        setSaveSuccessMsg(`Bound ${res.boundCount} mesh${res.boundCount === 1 ? '' : 'es'} to ${arm.name} — Pose Mode active`);
+      } else {
+        setSaveSuccessMsg(res.error || 'Could not bind mesh to armature');
+      }
+      setTimeout(() => setSaveSuccessMsg(''), 4000);
+    } finally {
+      setRigBindingProgress(null);
+    }
+  }, [resolveRigTargetObject3D]);
+
+  const handleUnbindRigMesh = useCallback((armatureId) => {
+    const armMgr = armatureManagerRef.current;
+    if (!armMgr) return;
+    triggerUndoSnapshot();
+    weightPainterRef.current?.exit();
+    unbindArmature(armMgr, armatureId);
+    setSaveSuccessMsg('Unbound rig — original static mesh restored');
+    setTimeout(() => setSaveSuccessMsg(''), 3000);
+  }, []);
+
+  const handleDeleteRigArmature = useCallback((armatureId) => {
+    const armMgr = armatureManagerRef.current;
+    if (!armMgr) return;
+    triggerUndoSnapshot();
+    weightPainterRef.current?.exit();
+    unbindArmature(armMgr, armatureId, { silent: true });
+    rigBridgeRef.current?.unregisterArmature(armatureId);
+    armMgr.deleteArmature(armatureId);
+    activeIKHandleRef.current = null;
+    setSaveSuccessMsg('Deleted armature rig');
+    setTimeout(() => setSaveSuccessMsg(''), 2500);
+  }, []);
+
+  const handleAttachRigProp = useCallback((armatureId, boneId, propKeyStr) => {
+    const armMgr = armatureManagerRef.current;
+    if (!armMgr) return;
+    const { type, id } = parseTargetKeyStr(propKeyStr);
+    const propObj = resolveRigTargetObject3D(type, id);
+    const propMeta = availableRigBindTargets.find((t) => t.type === type && t.id === id);
+    if (!propObj) return;
+    triggerUndoSnapshot();
+    attachPropToBone(armMgr, armatureId, boneId, propObj, {
+      propType: type,
+      propId: id,
+      propName: propMeta?.label || propObj.name || 'Accessory'
+    });
+    setSaveSuccessMsg(`Attached ${propMeta?.label || 'prop'} to bone`);
+    setTimeout(() => setSaveSuccessMsg(''), 3000);
+  }, [resolveRigTargetObject3D, availableRigBindTargets]);
+
+  const handleDetachRigProp = useCallback((armatureId, propType, propId) => {
+    const armMgr = armatureManagerRef.current;
+    if (!armMgr) return;
+    triggerUndoSnapshot();
+    const propObj = resolveRigTargetObject3D(propType, propId);
+    detachPropFromBone(armMgr, armatureId, propId, propObj);
+    setSaveSuccessMsg('Detached prop from bone');
+    setTimeout(() => setSaveSuccessMsg(''), 2500);
+  }, [resolveRigTargetObject3D]);
+
+  const handleKeyframeRigBone = useCallback((armatureId, boneId) => {
+    const bridge = rigBridgeRef.current;
+    if (!bridge || !armatureId || !boneId) return;
+    triggerUndoSnapshot();
+    const liveAnimMgr = animationManagerRef.current
+      || document.querySelector?.('[ar-animation-system]')?.components?.['ar-animation-system']?.manager;
+    if (liveAnimMgr) bridge.setAnimationManager(liveAnimMgr);
+    if (bridge.keyframeBone(armatureId, boneId)) {
+      setSelectedAnimTargetKey(bridge.getTargetKey(armatureId));
+      setIsTimelineOpen(true);
+      setSaveSuccessMsg('Keyframed bone rotation');
+      setTimeout(() => setSaveSuccessMsg(''), 2500);
+    }
+  }, []);
+
+  const handleKeyframeWholeRigPose = useCallback((armatureId) => {
+    const bridge = rigBridgeRef.current;
+    if (!bridge || !armatureId) return;
+    triggerUndoSnapshot();
+    const liveAnimMgr = animationManagerRef.current
+      || document.querySelector?.('[ar-animation-system]')?.components?.['ar-animation-system']?.manager;
+    if (liveAnimMgr) bridge.setAnimationManager(liveAnimMgr);
+    if (bridge.keyframeWholeRig(armatureId)) {
+      setSelectedAnimTargetKey(bridge.getTargetKey(armatureId));
+      setIsTimelineOpen(true);
+      setSaveSuccessMsg('Keyframed full rig pose at current playhead');
+      setTimeout(() => setSaveSuccessMsg(''), 2500);
+    }
+  }, []);
+
+  const handleUpdateWeightBrush = useCallback((partial) => {
+    setWeightBrushSettings((prev) => {
+      const next = { ...prev, ...partial };
+      weightPainterRef.current?.setBrushSettings(next);
+      return next;
+    });
+  }, []);
+
+  // Weight Paint Mode: canvas pointerdown / pointermove / pointerup brush stroke handling
+  useEffect(() => {
+    if (rigSnapshot.mode !== 'weight' || isRenderPreviewActive) return undefined;
+    const sceneEl = document.querySelector('a-scene');
+    const canvas = sceneEl?.canvas;
+    if (!canvas) return undefined;
+
+    const T = (typeof window !== 'undefined' && window.AFRAME?.THREE) || THREE;
+    const raycaster = new T.Raycaster();
+    const ndc = new T.Vector2();
+
+    const getHitOnBoundMeshes = (clientX, clientY) => {
+      const arm = armatureManagerRef.current?.getActiveArmature();
+      const camera = sceneEl?.camera || window.__arOrbitCamera;
+      if (!arm || !arm.isBound || !camera) return null;
+      const rect = canvas.getBoundingClientRect();
+      ndc.set(
+        ((clientX - rect.left) / rect.width) * 2 - 1,
+        -((clientY - rect.top) / rect.height) * 2 + 1
+      );
+      raycaster.setFromCamera(ndc, camera);
+      const meshes = arm.boundMeshes.map((r) => r.skinnedMesh).filter(Boolean);
+      if (meshes.length === 0) return null;
+      const hits = raycaster.intersectObjects(meshes, false);
+      return hits[0] || null;
+    };
+
+    const onDown = (e) => {
+      if (e.button !== 0 || e.altKey) return; // Left-drag paints; Alt/Right-drag orbits
+      const hit = getHitOnBoundMeshes(e.clientX, e.clientY);
+      if (!hit) return;
+      isWeightPaintingRef.current = true;
+      if (window.__arOrbitControls) window.__arOrbitControls.enabled = false;
+      triggerUndoSnapshot();
+      const armMgr = armatureManagerRef.current;
+      const arm = armMgr?.getActiveArmature();
+      const boneIdx = Math.max(0, arm?.boneOrder?.indexOf(armMgr.selectedBoneId) ?? 0);
+      weightPainterRef.current?.paintStroke(hit.object, hit.point, boneIdx);
+    };
+
+    const onMove = (e) => {
+      const hit = getHitOnBoundMeshes(e.clientX, e.clientY);
+      if (hit) {
+        const normalWorld = hit.face?.normal
+          ? hit.face.normal.clone().transformDirection(hit.object.matrixWorld)
+          : null;
+        weightPainterRef.current?.updateBrushCursor(hit.point, normalWorld);
+        if (isWeightPaintingRef.current) {
+          const armMgr = armatureManagerRef.current;
+          const arm = armMgr?.getActiveArmature();
+          const boneIdx = Math.max(0, arm?.boneOrder?.indexOf(armMgr.selectedBoneId) ?? 0);
+          weightPainterRef.current?.paintStroke(hit.object, hit.point, boneIdx);
+        }
+      } else {
+        weightPainterRef.current?.updateBrushCursor(null);
+      }
+    };
+
+    const onUp = () => {
+      if (isWeightPaintingRef.current) {
+        isWeightPaintingRef.current = false;
+        if (window.__arOrbitControls) window.__arOrbitControls.enabled = true;
+      }
+    };
+
+    canvas.addEventListener('pointerdown', onDown);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    return () => {
+      isWeightPaintingRef.current = false;
+      if (window.__arOrbitControls) window.__arOrbitControls.enabled = true;
+      canvas.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+  }, [rigSnapshot.mode, isRenderPreviewActive]);
+
   const currentSelectedObjectInfo = useMemo(() => {
     if (selectedTargetType === 'group' && selectedGroupId) {
       const groupItem = sceneGroups.find((g) => g.id === selectedGroupId);
@@ -6438,6 +6934,57 @@ const ARTest = () => {
         }
       }
 
+      // 0b. Rigging Mode Priority Raycasting (Edit Rig & Pose Modes)
+      const armMgr = armatureManagerRef.current;
+      const rigVis = boneVisualizerRef.current;
+      const ikS = ikSolverRef.current;
+      if (armMgr && (armMgr.mode === 'edit' || armMgr.mode === 'pose')) {
+        // Center-of-Volume Custom Bone Placement when active in Edit Mode
+        if (armMgr.mode === 'edit' && customBonePlaceMode) {
+          const activeArm = armMgr.getActiveArmature();
+          const targetObj = activeArm?.targetType
+            ? resolveRigTargetObject3D(activeArm.targetType, activeArm.targetId)
+            : null;
+          const covPoint = targetObj ? armMgr.raycastCenterOfVolume(raycaster, targetObj) : null;
+          if (covPoint) {
+            triggerUndoSnapshot();
+            armMgr.extrudeBone(armMgr.selectedBoneId, covPoint);
+            return;
+          }
+        }
+
+        // Priority 1 in Pose Mode: 2-Bone IK Handles
+        if (armMgr.mode === 'pose' && ikS) {
+          const ikHit = ikS.raycastHandles(raycaster);
+          if (ikHit && ikHit.handle) {
+            activeIKHandleRef.current = ikHit.handle;
+            const arm = armMgr.armatures.get(ikHit.armatureId);
+            const chain = arm?.ikChains?.find((c) => c.id === ikHit.chainId);
+            if (chain?.effectorBoneId) {
+              armMgr.selectBone(chain.effectorBoneId, 'head', ikHit.armatureId);
+            } else {
+              armMgr._notify();
+            }
+            return;
+          }
+        }
+
+        // Priority 2: Instanced X-Ray Bone Visualizer (always clickable through solid meshes!)
+        if (rigVis) {
+          const boneHit = rigVis.raycast(raycaster);
+          if (boneHit) {
+            activeIKHandleRef.current = null;
+            armMgr.selectBone(boneHit.boneId, boneHit.part === 'tail' ? 'tail' : 'head', boneHit.armatureId);
+            return;
+          }
+        }
+        return; // In Edit/Pose Rig mode, clicking empty space keeps rig mode focused instead of jumping to Object Mode
+      }
+
+      if (armMgr && armMgr.mode === 'weight') {
+        return; // Weight paint strokes are handled by the brush listener
+      }
+
       // Unified Multi-Object Single Pass Raycasting (Depth-Sorted)
       const candidates = [];
 
@@ -6694,7 +7241,13 @@ const ARTest = () => {
           if (isDragging) {
             triggerUndoSnapshot();
             const targetObj = tc.object;
-            if (targetObj && targetObj.userData?.isOriginHandle) {
+            if (targetObj && targetObj.userData?.isRigJointHandle) {
+              // Edit Armature Mode joint handle drag
+            } else if (targetObj && targetObj.userData?.isIKHandle) {
+              // Pose Mode 2-Bone IK Handle drag
+            } else if (targetObj && targetObj.userData?.isRigBone) {
+              // Pose Mode FK Bone drag
+            } else if (targetObj && targetObj.userData?.isOriginHandle) {
               const { originTargetType, originTargetId } = targetObj.userData;
               const realTarget = originTargetType === 'group'
                 ? null
@@ -6747,7 +7300,24 @@ const ARTest = () => {
               };
             }
           } else {
-            if (activeOriginDragRef.current) {
+            if (tc.object?.userData?.isRigJointHandle) {
+              const { boneId, part } = tc.object.userData;
+              armatureManagerRef.current?.moveBoneJoint(boneId, part, tc.object.position);
+            } else if (tc.object?.userData?.isIKHandle) {
+              const { armatureId, chainId } = tc.object.userData;
+              const arm = armatureManagerRef.current?.armatures.get(armatureId);
+              const chain = arm?.ikChains?.find((c) => c.id === chainId);
+              if (chain) {
+                rigBridgeRef.current?.onPoseGizmoDragEnd(armatureId, [chain.upperBoneId, chain.lowerBoneId]);
+              }
+              armatureManagerRef.current?._notify();
+            } else if (tc.object?.userData?.isRigBone) {
+              const { armatureId, boneId } = tc.object.userData;
+              const arm = armatureManagerRef.current?.armatures.get(armatureId);
+              if (arm?.skeleton) arm.skeleton.update();
+              rigBridgeRef.current?.onPoseGizmoDragEnd(armatureId, [boneId]);
+              armatureManagerRef.current?._notify();
+            } else if (activeOriginDragRef.current) {
               commitOriginHandleDragRef.current?.();
             } else if (activeGroupDragRef.current) {
               const { pivot, members, groupId } = activeGroupDragRef.current;
@@ -6817,7 +7387,21 @@ const ARTest = () => {
 
         tc.addEventListener('objectChange', () => {
           if (tc.object) {
-            if (tc.object.userData?.isOriginHandle) {
+            if (tc.object.userData?.isRigJointHandle) {
+              const { boneId, part } = tc.object.userData;
+              armatureManagerRef.current?.moveBoneJoint(boneId, part, tc.object.position, { silent: true });
+            } else if (tc.object.userData?.isIKHandle) {
+              const { armatureId, chainId } = tc.object.userData;
+              const arm = armatureManagerRef.current?.armatures.get(armatureId);
+              const chain = arm?.ikChains?.find((c) => c.id === chainId);
+              if (arm && chain) {
+                ikSolverRef.current?.solveTwoBone(arm, chain, tc.object.position);
+              }
+            } else if (tc.object.userData?.isRigBone) {
+              const arm = armatureManagerRef.current?.armatures.get(tc.object.userData.armatureId);
+              tc.object.updateMatrixWorld(true);
+              if (arm?.skeleton) arm.skeleton.update();
+            } else if (tc.object.userData?.isOriginHandle) {
               // Update live guide line between geometric center and dragged origin handle
               const guides = originGuidesRef.current;
               const line = guides?.getObjectByName?.('starwear-origin-guide-line');
@@ -6923,9 +7507,20 @@ const ARTest = () => {
     const tc = transformControlsRef.current;
     if (!tc) return;
     try {
-      const effectiveMode = isEditingOrigin ? 'translate' : gizmoMode;
+      const isRigEdit = rigSnapshot.mode === 'edit';
+      const isRigPose = rigSnapshot.mode === 'pose';
+      const isIKActive = Boolean(isRigPose && activeIKHandleRef.current);
+      let effectiveMode = isEditingOrigin || isRigEdit || isIKActive ? 'translate' : gizmoMode;
+      if (isRigPose && !isIKActive) {
+        const activeArm = armatureManagerRef.current?.getActiveArmature();
+        const boneMeta = activeArm?.boneMeta?.get(rigSnapshot.selectedBoneId);
+        const allowTranslate = boneMeta && isRootMotionBone(boneMeta.name);
+        if (effectiveMode === 'translate' && !allowTranslate) {
+          effectiveMode = 'rotate';
+        }
+      }
       tc.setMode(effectiveMode);
-      tc.setSpace(isEditingOrigin ? 'local' : gizmoSpace);
+      tc.setSpace(isEditingOrigin || isRigPose ? 'local' : gizmoSpace);
       if (effectiveMode === 'translate') {
         tc.setTranslationSnap(gizmoSnap);
       } else if (effectiveMode === 'rotate') {
@@ -6934,7 +7529,7 @@ const ARTest = () => {
         tc.setScaleSnap(gizmoSnap ? 0.1 : null);
       }
     } catch { }
-  }, [gizmoMode, gizmoSpace, gizmoSnap, isEditingOrigin]);
+  }, [gizmoMode, gizmoSpace, gizmoSnap, isEditingOrigin, rigSnapshot.mode, rigSnapshot.selectedBoneId]);
 
   // Dynamically Attach/Detach TransformControls to Active Target Object with Async Resilience
   useEffect(() => {
@@ -6948,6 +7543,62 @@ const ARTest = () => {
     let retryInterval = null;
 
     const resolveTargetObject = () => {
+      // Rigging Modes take gizmo attachment priority when active!
+      const armMgr = armatureManagerRef.current;
+      if (armMgr && armMgr.mode !== 'object') {
+        if (armMgr.mode === 'weight') return null; // Brush mode: no transform gizmo
+        const arm = armMgr.getActiveArmature();
+        if (!arm) return null;
+
+        if (armMgr.mode === 'edit' && armMgr.selectedBoneId) {
+          const bone = arm.boneMap.get(armMgr.selectedBoneId);
+          const meta = arm.boneMeta.get(armMgr.selectedBoneId);
+          const sceneEl = document.querySelector('a-scene');
+          const threeScene = sceneEl?.object3D;
+          if (bone && meta && threeScene) {
+            const T = (typeof window !== 'undefined' && window.AFRAME?.THREE) || THREE;
+            let handle = rigEditHandleRef.current;
+            if (!handle) {
+              handle = new T.Group();
+              handle.name = 'starwear-rig-joint-handle';
+              threeScene.add(handle);
+              rigEditHandleRef.current = handle;
+            } else if (handle.parent !== threeScene) {
+              threeScene.add(handle);
+            }
+            arm.rootGroup.updateMatrixWorld(true);
+            const posW = new T.Vector3();
+            if (armMgr.selectedPart === 'tail') {
+              posW.set(meta.tailLocal[0], meta.tailLocal[1], meta.tailLocal[2]).applyMatrix4(bone.matrixWorld);
+            } else {
+              bone.getWorldPosition(posW);
+            }
+            handle.position.copy(posW);
+            handle.quaternion.identity();
+            handle.scale.set(1, 1, 1);
+            handle.userData = {
+              isRigJointHandle: true,
+              armatureId: arm.id,
+              boneId: armMgr.selectedBoneId,
+              part: armMgr.selectedPart === 'tail' ? 'tail' : 'head'
+            };
+            handle.updateMatrixWorld(true);
+            return handle;
+          }
+          return null;
+        }
+
+        if (armMgr.mode === 'pose') {
+          if (activeIKHandleRef.current && activeIKHandleRef.current.parent) {
+            return activeIKHandleRef.current;
+          }
+          if (armMgr.selectedBoneId) {
+            return arm.boneMap.get(armMgr.selectedBoneId) || null;
+          }
+          return null;
+        }
+      }
+
       if (selectedTargetType === 'group' && selectedGroupId) {
         const currentGroup = sceneGroups.find((g) => g.id === selectedGroupId);
         if (currentGroup) {
@@ -7337,7 +7988,7 @@ const ARTest = () => {
       window.removeEventListener('starwear-custom-model-loaded', onModelLoadedEvent);
       window.removeEventListener('starwear-scene-objects-updated', onModelLoadedEvent);
     };
-  }, [gizmoReady, isEditingOrigin, selectedOriginContext, isRenderPreviewActive, faceSketchStudioOpen, selectedTargetType, selectedGroupId, selectedObjects, sceneGroups, selectedCustomModelId, selectedText3DId, selectedLightId, selectedGeometryId, selectedMeshUuid, selectedScatterLayerId, scatterLayers, customModels, custom3DTexts, customLights, additionalGeometries, computeObjectsCentroid, findThreeObject]);
+  }, [gizmoReady, rigSnapshot.mode, rigSnapshot.selectedBoneId, rigSnapshot.selectedPart, rigSnapshot.activeArmatureId, rigSnapshot.revision, isEditingOrigin, selectedOriginContext, isRenderPreviewActive, faceSketchStudioOpen, selectedTargetType, selectedGroupId, selectedObjects, sceneGroups, selectedCustomModelId, selectedText3DId, selectedLightId, selectedGeometryId, selectedMeshUuid, selectedScatterLayerId, scatterLayers, customModels, custom3DTexts, customLights, additionalGeometries, computeObjectsCentroid, findThreeObject]);
 
   // Temporarily hide TransformControls while Face Sketch & Extrude Studio or Render Preview is open
   useEffect(() => {
@@ -8125,7 +8776,15 @@ const ARTest = () => {
         customLights: JSON.parse(JSON.stringify(customLights)),
         scatterLayers: JSON.parse(JSON.stringify(scatterLayers)),
         sceneGroups: JSON.parse(JSON.stringify(sceneGroups)),
-        animationState: animationManagerRef.current ? animationManagerRef.current.exportStateJSON() : null,
+        animationState: (() => {
+          const mgr = animationManagerRef.current
+            || document.querySelector?.('[ar-animation-system]')?.components?.['ar-animation-system']?.manager
+            || null;
+          return mgr ? JSON.parse(JSON.stringify(mgr.exportStateJSON())) : null;
+        })(),
+        riggingState: armatureManagerRef.current
+          ? JSON.parse(JSON.stringify(armatureManagerRef.current.exportStateJSON()))
+          : null,
         deletedMeshNames: [...deletedMeshNames],
         meshOverrides: JSON.parse(JSON.stringify(arData?.config?.meshOverrides || {})),
         modelScale,
@@ -8344,8 +9003,23 @@ const ARTest = () => {
       if (snap.customLights) setCustomLights(JSON.parse(JSON.stringify(snap.customLights)));
       if (snap.scatterLayers) setScatterLayers(JSON.parse(JSON.stringify(snap.scatterLayers)));
       if (snap.sceneGroups) setSceneGroups(JSON.parse(JSON.stringify(snap.sceneGroups)));
-      if (snap.animationState && animationManagerRef.current) {
-        animationManagerRef.current.importStateJSON(snap.animationState);
+      if (snap.animationState) {
+        const mgr = animationManagerRef.current
+          || document.querySelector?.('[ar-animation-system]')?.components?.['ar-animation-system']?.manager
+          || null;
+        if (mgr) {
+          mgr.importStateJSON(JSON.parse(JSON.stringify(snap.animationState)));
+        }
+      }
+      if (snap.riggingState && armatureManagerRef.current) {
+        const armMgr = armatureManagerRef.current;
+        weightPainterRef.current?.exit();
+        armMgr.getAllArmatures().forEach((a) => unbindArmature(armMgr, a.id, { silent: true }));
+        const restoredArms = armMgr.importStateJSON(JSON.parse(JSON.stringify(snap.riggingState)));
+        setTimeout(() => {
+          rebindImportedArmatures(restoredArms);
+          rigBridgeRef.current?.syncAllArmatures();
+        }, 80);
       }
       if (snap.deletedMeshNames) {
         deletedMeshNames.forEach((n) => {
@@ -8573,11 +9247,18 @@ const ARTest = () => {
   // Ctrl/Cmd+Z: Undo, Ctrl/Cmd+Shift+Z or Ctrl/Cmd+Y: Redo
   useEffect(() => {
     const handleKeyDown = (e) => {
-      if (document.activeElement && ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement.tagName)) return;
+      const activeEl = document.activeElement;
+      const isTextTyping = Boolean(
+        activeEl && (
+          activeEl.tagName === 'TEXTAREA' ||
+          activeEl.isContentEditable ||
+          (activeEl.tagName === 'INPUT' && !['range', 'checkbox', 'radio', 'color', 'button'].includes(activeEl.type))
+        )
+      );
       const k = e.key.toLowerCase();
 
-      // Undo: Ctrl/Cmd+Z (without Shift)
-      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && k === 'z') {
+      // Undo: Ctrl/Cmd+Z (without Shift) — works even when focus is on sliders/checkboxes/selects in the Animations panel
+      if (!isTextTyping && (e.metaKey || e.ctrlKey) && !e.shiftKey && k === 'z') {
         e.preventDefault();
         handleUndo();
         return;
@@ -8585,13 +9266,17 @@ const ARTest = () => {
 
       // Redo: Ctrl/Cmd+Shift+Z or Ctrl/Cmd+Y
       if (
-        ((e.metaKey || e.ctrlKey) && e.shiftKey && k === 'z') ||
-        ((e.metaKey || e.ctrlKey) && k === 'y')
+        !isTextTyping && (
+          ((e.metaKey || e.ctrlKey) && e.shiftKey && k === 'z') ||
+          ((e.metaKey || e.ctrlKey) && k === 'y')
+        )
       ) {
         e.preventDefault();
         handleRedo();
         return;
       }
+
+      if (activeEl && ['INPUT', 'SELECT', 'TEXTAREA'].includes(activeEl.tagName)) return;
 
       if ((e.metaKey || e.ctrlKey) && k === 'd') {
         e.preventDefault();
@@ -8629,6 +9314,12 @@ const ARTest = () => {
         setIsEditingOrigin(false);
         setGizmoMode('translate');
       } else if (k === 'e') {
+        if (armatureManagerRef.current?.mode === 'edit') {
+          e.preventDefault();
+          triggerUndoSnapshot();
+          armatureManagerRef.current.extrudeBone(armatureManagerRef.current.selectedBoneId);
+          return;
+        }
         setIsEditingOrigin(false);
         setGizmoMode('rotate');
       } else if (k === 'r') {
@@ -8644,7 +9335,11 @@ const ARTest = () => {
         setIsEditingOrigin(false);
         setGizmoMode((prev) => (prev === 'translate' ? 'rotate' : prev === 'rotate' ? 'scale' : 'translate'));
       } else if (e.key === 'Escape') {
-        if (isEditingOrigin || isOriginPopoverOpen) {
+        if (customBonePlaceMode) {
+          setCustomBonePlaceMode(false);
+        } else if (armatureManagerRef.current && armatureManagerRef.current.mode !== 'object') {
+          handleChangeRigMode('object');
+        } else if (isEditingOrigin || isOriginPopoverOpen) {
           setIsEditingOrigin(false);
           setIsOriginPopoverOpen(false);
         } else if (faceSketchStudioOpen) {
@@ -10742,6 +11437,23 @@ const ARTest = () => {
         setAnimationConfig(null);
       }
 
+      // Populate Saved Armature & Rigging Configuration if present
+      const loadedRigConfig = cfg.riggingConfig || data.riggingConfig || data.arExperience?.riggingConfig || null;
+      if (loadedRigConfig && typeof loadedRigConfig === 'object' && Array.isArray(loadedRigConfig.armatures) && loadedRigConfig.armatures.length > 0) {
+        pendingRigImportRef.current = loadedRigConfig;
+        if (armatureManagerRef.current) {
+          const imported = armatureManagerRef.current.importStateJSON(loadedRigConfig);
+          pendingRigImportRef.current = null;
+          setTimeout(() => {
+            rebindImportedArmatures(imported);
+            rigBridgeRef.current?.syncAllArmatures();
+          }, 450);
+        }
+      } else if (armatureManagerRef.current) {
+        armatureManagerRef.current.getAllArmatures().forEach((a) => unbindArmature(armatureManagerRef.current, a.id, { silent: true }));
+        armatureManagerRef.current.importStateJSON({ armatures: [] });
+      }
+
       // Populate Scene Groups if configured on batch
       const loadedGroups = cfg.sceneGroups || data.sceneGroups || data.arExperience?.sceneGroups || null;
       if (Array.isArray(loadedGroups)) {
@@ -11064,6 +11776,7 @@ const ARTest = () => {
       scatterLayers: scatterLayers || [],
       sceneGroups: sceneGroups || [],
       animationConfig: getCurrentAnimationConfig(),
+      riggingConfig: getCurrentRiggingConfig(),
       updatedAt: new Date().toISOString()
     };
   };
@@ -11562,6 +12275,7 @@ const ARTest = () => {
         scatterLayers: scatterLayers || [],
         sceneGroups: sceneGroups || [],
         animationConfig: getCurrentAnimationConfig(),
+        riggingConfig: getCurrentRiggingConfig(),
         updatedAt: new Date().toISOString()
       };
 
@@ -11843,8 +12557,16 @@ const ARTest = () => {
           binary: true,
           embedImages: true
         };
+        const exportAnims = [];
         if (primaryModel3D?.animations?.length > 0) {
-          exportOptions.animations = primaryModel3D.animations;
+          exportAnims.push(...primaryModel3D.animations);
+        }
+        if (animationManagerRef.current) {
+          const customClips = animationManagerRef.current.collectExportClips();
+          if (customClips.length > 0) exportAnims.push(...customClips);
+        }
+        if (exportAnims.length > 0) {
+          exportOptions.animations = exportAnims;
         }
         exporter.parse(
           exportContainer,
@@ -12046,8 +12768,16 @@ const ARTest = () => {
           binary: true,
           embedImages: true
         };
+        const exportAnims = [];
         if (primaryModel3D?.animations?.length > 0) {
-          exportOptions.animations = primaryModel3D.animations;
+          exportAnims.push(...primaryModel3D.animations);
+        }
+        if (animationManagerRef.current) {
+          const customClips = animationManagerRef.current.collectExportClips();
+          if (customClips.length > 0) exportAnims.push(...customClips);
+        }
+        if (exportAnims.length > 0) {
+          exportOptions.animations = exportAnims;
         }
         exporter.parse(
           exportScene,
@@ -12512,6 +13242,7 @@ const ARTest = () => {
         scatterLayers: scatterLayers || [],
         sceneGroups: sceneGroups || [],
         animationConfig: getCurrentAnimationConfig(),
+        riggingConfig: getCurrentRiggingConfig(),
         ...(finalThumbnailUrl ? { thumbnailUrl: finalThumbnailUrl, thumbnail_url: finalThumbnailUrl } : {}),
         updatedAt: nowIso
       };
@@ -13883,6 +14614,25 @@ const ARTest = () => {
             )}
             {animSnapshot?.isPlaying && (
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse ml-0.5" />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('rig')}
+            className={`shrink-0 py-1.5 px-3 rounded-lg font-semibold text-xs transition-all flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${activeTab === 'rig'
+              ? 'bg-neutral-800 text-cyan-300 shadow border border-cyan-500/50'
+              : 'text-neutral-400 hover:text-neutral-200 hover:bg-neutral-900/50'
+              }`}
+          >
+            <span className="material-symbols-outlined text-sm text-cyan-400">accessibility_new</span>
+            <span>Rig</span>
+            {rigSnapshot.armatures.length > 0 && (
+              <span className="text-[10px] bg-cyan-500/25 text-cyan-200 px-1.5 py-0.2 rounded-full font-mono ml-0.5">
+                {rigSnapshot.armatures.length}
+              </span>
+            )}
+            {rigSnapshot.mode !== 'object' && (
+              <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse ml-0.5" />
             )}
           </button>
           <button
@@ -22402,6 +23152,101 @@ const ARTest = () => {
           )}
 
           {/* ========================================================================= */}
+          {/* TAB: ARMATURE & RIGGING STUDIO (HUMANOID, ANIMAL, POSE, WEIGHTS, IK)      */}
+          {/* ========================================================================= */}
+          {activeTab === 'rig' && (
+            <RiggingInspectorPanel
+              rigSnapshot={rigSnapshot}
+              selectedTargetInfo={currentSelectedObjectInfo}
+              availableBindTargets={availableRigBindTargets}
+              availablePropTargets={availableRigPropTargets}
+              bindingProgress={rigBindingProgress}
+              brushSettings={weightBrushSettings}
+              customBonePlaceMode={customBonePlaceMode}
+              currentTime={animSnapshot?.currentTime || 0}
+              onCreateFromPreset={handleCreateRigFromPreset}
+              onDeleteArmature={handleDeleteRigArmature}
+              onSelectArmature={(armId) => {
+                const armMgr = armatureManagerRef.current;
+                if (!armMgr) return;
+                const arm = armMgr.armatures.get(armId);
+                armMgr.selectBone(arm?.boneOrder?.[0] || null, 'head', armId);
+              }}
+              onChangeMode={handleChangeRigMode}
+              onToggleSymmetry={(en) => armatureManagerRef.current?.setSymmetryEnabled(en)}
+              onAutoFit={(armId, bindKey) => {
+                triggerUndoSnapshot();
+                const { type, id } = parseTargetKeyStr(bindKey);
+                const tObj = resolveRigTargetObject3D(type, id);
+                armatureManagerRef.current?.autoFitToTarget(armId, tObj);
+              }}
+              onExtrudeBone={(boneId) => {
+                triggerUndoSnapshot();
+                armatureManagerRef.current?.extrudeBone(boneId);
+              }}
+              onSubdivideBone={(boneId) => {
+                triggerUndoSnapshot();
+                armatureManagerRef.current?.subdivideBone(boneId);
+              }}
+              onDeleteBone={(boneId) => {
+                triggerUndoSnapshot();
+                armatureManagerRef.current?.deleteBone(boneId);
+              }}
+              onSelectBone={(boneId, part) => {
+                activeIKHandleRef.current = null;
+                armatureManagerRef.current?.selectBone(boneId, part);
+                if (rigSnapshot.mode === 'weight') {
+                  const arm = armatureManagerRef.current?.getActiveArmature();
+                  const idx = Math.max(0, arm?.boneOrder?.indexOf(boneId) ?? 0);
+                  weightPainterRef.current?.refreshHeatmap(idx);
+                }
+              }}
+              onRenameBone={(boneId, name) => {
+                triggerUndoSnapshot();
+                armatureManagerRef.current?.renameBone(boneId, name);
+              }}
+              onToggleBoneVisibility={(boneId) => armatureManagerRef.current?.toggleBoneVisibility(boneId)}
+              onToggleBoneLock={(boneId) => armatureManagerRef.current?.toggleBoneLock(boneId)}
+              onReparentBone={(boneId, newParentId) => {
+                triggerUndoSnapshot();
+                armatureManagerRef.current?.reparentBone(boneId, newParentId);
+              }}
+              onToggleCustomBonePlaceMode={() => setCustomBonePlaceMode((v) => !v)}
+              onBindMesh={handleBindRigMesh}
+              onUnbindMesh={handleUnbindRigMesh}
+              onUpdateAutoWeightSettings={(armId, partial) => armatureManagerRef.current?.updateAutoWeightSettings(armId, partial)}
+              onAttachPropToBone={handleAttachRigProp}
+              onDetachPropFromBone={handleDetachRigProp}
+              onResetBonePose={(boneId) => {
+                triggerUndoSnapshot();
+                armatureManagerRef.current?.resetBonePose(boneId);
+              }}
+              onResetAllPose={(armId) => {
+                triggerUndoSnapshot();
+                armatureManagerRef.current?.resetAllPose(armId);
+              }}
+              onCopyPose={(armId) => armatureManagerRef.current?.copyPose(armId)}
+              onPastePose={(armId) => {
+                triggerUndoSnapshot();
+                armatureManagerRef.current?.pastePose(armId);
+              }}
+              onMirrorPose={(armId) => {
+                triggerUndoSnapshot();
+                armatureManagerRef.current?.mirrorPose(armId);
+              }}
+              onToggleIKChain={(chainId) => armatureManagerRef.current?.toggleIKChain(chainId)}
+              onKeyframeSelectedBone={handleKeyframeRigBone}
+              onKeyframeWholeRig={handleKeyframeWholeRigPose}
+              onOpenTimeline={() => setIsTimelineOpen(true)}
+              onUpdateBrushSettings={handleUpdateWeightBrush}
+              onNormalizeWeights={() => {
+                triggerUndoSnapshot();
+                weightPainterRef.current?.normalizeAllWeights();
+              }}
+            />
+          )}
+
+          {/* ========================================================================= */}
           {/* TAB: NATIVE 3D ANIMATION STUDIO & KEYFRAME INSPECTOR                       */}
           {/* ========================================================================= */}
           {activeTab === 'animate' && (
@@ -26461,6 +27306,59 @@ const ARTest = () => {
                 <span className="material-symbols-outlined text-xs">photo_camera</span>
                 <span>Snap Thumb</span>
               </button>
+            </div>
+          )}
+
+          {/* Contextual Rigging Mode Switcher & Subtle Viewport HUD Hint */}
+          {!isRenderPreviewActive && rigSnapshot.armatures.length > 0 && (
+            <div className="pointer-events-auto flex flex-col items-center gap-1">
+              <div className="flex items-center gap-1 p-1 bg-neutral-950/92 backdrop-blur-md border border-cyan-500/40 rounded-xl shadow-2xl">
+                {[
+                  { id: 'object', label: 'Object', icon: 'view_in_ar' },
+                  { id: 'edit', label: 'Edit Rig', icon: 'account_tree' },
+                  { id: 'pose', label: 'Pose', icon: 'accessibility_new' },
+                  { id: 'weight', label: 'Weights', icon: 'brush' }
+                ].map((m) => {
+                  const activeArm = rigSnapshot.armatures.find((a) => a.id === rigSnapshot.activeArmatureId) || rigSnapshot.armatures[0];
+                  const disabled = m.id === 'weight' && !activeArm?.isBound;
+                  const active = rigSnapshot.mode === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => handleChangeRigMode(m.id)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed ${
+                        active
+                          ? m.id === 'edit'
+                            ? 'bg-amber-500 text-black shadow'
+                            : m.id === 'pose'
+                              ? 'bg-cyan-500 text-black shadow'
+                              : m.id === 'weight'
+                                ? 'bg-rose-500 text-white shadow'
+                                : 'bg-indigo-600 text-white shadow'
+                          : 'text-neutral-300 hover:text-white hover:bg-neutral-800'
+                      }`}
+                    >
+                      <span className="material-symbols-outlined text-sm">{m.icon}</span>
+                      <span>{m.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              {rigSnapshot.mode !== 'object' && (
+                <div className="px-3 py-0.5 rounded-full bg-black/75 border border-white/10 text-[10px] font-mono text-neutral-300 backdrop-blur-sm">
+                  {rigSnapshot.mode === 'edit' && (
+                    <>Edit Rig: Drag joints to align • Press <strong className="text-amber-300">E</strong> to extrude • Symmetry: <strong className={rigSnapshot.symmetryEnabled ? 'text-emerald-300' : 'text-neutral-400'}>{rigSnapshot.symmetryEnabled ? 'ON' : 'OFF'}</strong></>
+                  )}
+                  {rigSnapshot.mode === 'pose' && (
+                    <>Pose Mode: Click bones or pink IK handles to pose • Click <strong className="text-amber-300">Key Bone / Whole Pose</strong> to animate</>
+                  )}
+                  {rigSnapshot.mode === 'weight' && (
+                    <>Weight Paint: Left-drag on mesh to paint ({weightBrushSettings.mode}) • Right-drag to orbit • Mirror X: <strong className={weightBrushSettings.mirrorStrokes ? 'text-emerald-300' : 'text-neutral-400'}>{weightBrushSettings.mirrorStrokes ? 'ON' : 'OFF'}</strong></>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
