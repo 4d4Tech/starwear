@@ -315,7 +315,7 @@ export default function StoreFront() {
                           'modelPosX', 'modelPosY', 'modelPosZ', 'modelRotSpeed',
                           'matMetalness', 'matRoughness', 'matEmissive', 'matEmissiveIntensity',
                           'matWireframe', 'matOpacity', 'meshOverrides',
-                          'portalConfig', 'particleConfig', 'animationConfig'
+                          'portalConfig', 'particleConfig', 'sceneGroups', 'animationConfig'
                         ];
                         keys.forEach((k) => {
                           if (bCfg[k] !== undefined && bCfg[k] !== null) res[k] = bCfg[k];

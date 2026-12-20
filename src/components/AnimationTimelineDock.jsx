@@ -12,6 +12,7 @@ import {
 const TIMELINE_PAD_LEFT = 14;
 
 const CATEGORY_ORDER = [
+  'Scene Groups',
   'Shapes & Geometries',
   '3D Typography',
   '3D Models & Parts',
@@ -129,13 +130,13 @@ export default function AnimationTimelineDock({
     const seen = new Set();
 
     // Put currently selected scene object first if it isn't pinned yet so clicking any object immediately shows it
-    if (selectedSceneTarget && !selectedSceneTarget.inTimeline && selectedSceneTarget.clips.length === 0) {
+    if (selectedSceneTarget && !selectedSceneTarget.inTimeline) {
       list.push(selectedSceneTarget);
       seen.add(selectedSceneTarget.targetKey);
     }
 
     targets.forEach((t) => {
-      if (!seen.has(t.targetKey) && (t.inTimeline || t.clips.length > 0)) {
+      if (!seen.has(t.targetKey) && t.inTimeline) {
         list.push(t);
         seen.add(t.targetKey);
       }
@@ -178,7 +179,7 @@ export default function AnimationTimelineDock({
   }, [targets, pickerSearch, showSubMeshesInPicker, selectedTargetKey]);
 
   const addableTopLevelKeys = useMemo(
-    () => targets.filter((t) => t.type !== 'mesh' && !t.inTimeline && t.clips.length === 0).map((t) => t.targetKey),
+    () => targets.filter((t) => t.type !== 'mesh' && !t.inTimeline).map((t) => t.targetKey),
     [targets]
   );
 
@@ -617,7 +618,7 @@ export default function AnimationTimelineDock({
                   type="text"
                   value={pickerSearch}
                   onChange={(e) => setPickerSearch(e.target.value)}
-                  placeholder="Search shapes, 3D text, lights, models..."
+                  placeholder="Search groups, shapes, 3D text, lights, models..."
                   className="w-full pl-8 pr-2.5 py-1.5 rounded-lg bg-neutral-950 border border-neutral-700 text-xs text-neutral-100 placeholder:text-neutral-500 focus:outline-none focus:border-indigo-400"
                 />
               </div>
@@ -648,7 +649,7 @@ export default function AnimationTimelineDock({
                       {category} ({items.length})
                     </div>
                     {items.map((item) => {
-                      const onTimeline = Boolean(item.inTimeline || item.clips.length > 0);
+                      const onTimeline = Boolean(item.inTimeline);
                       const isSel = item.targetKey === selectedTargetKey;
                       return (
                         <button
@@ -687,6 +688,7 @@ export default function AnimationTimelineDock({
                               </div>
                               <div className="text-[10px] text-neutral-500 truncate">
                                 {item.meta.label}
+                                {item.type === 'group' ? ` • ${item.memberCount || 0} ${item.memberCount === 1 ? 'item' : 'items'}` : ''}
                                 {item.clips.length > 0 ? ` • ${item.clips.length} clip(s)` : ''}
                               </div>
                             </div>
@@ -1124,7 +1126,7 @@ export default function AnimationTimelineDock({
                 const tracks = activeClip?.tracks || [];
                 const targetMeta = TARGET_TYPE_META[target.type] || TARGET_TYPE_META.object;
                 const animProps = getAnimatablePropertiesForTarget(target);
-                const isPinned = Boolean(target.inTimeline || target.clips.length > 0);
+                const isPinned = Boolean(target.inTimeline);
 
                 return (
                   <div
@@ -1164,6 +1166,11 @@ export default function AnimationTimelineDock({
                           {targetMeta.icon}
                         </span>
                         <span className="truncate font-semibold text-[11px]">{target.name}</span>
+                        {target.type === 'group' && (
+                          <span className="text-[9px] font-mono px-1 rounded bg-amber-500/20 text-amber-300 border border-amber-500/35 shrink-0">
+                            {target.memberCount || 0}
+                          </span>
+                        )}
                         {!isPinned && (
                           <span className="text-[8px] uppercase px-1 rounded bg-sky-500/20 text-sky-300 border border-sky-400/40 shrink-0">
                             Selected
@@ -1235,10 +1242,10 @@ export default function AnimationTimelineDock({
                             onClick={(e) => {
                               e.stopPropagation();
                               if (typeof onBeforeMutate === 'function') onBeforeMutate();
-                              getActiveManager()?.removeFromTimeline(target.targetKey, { clearClips: target.clips.some((c) => !c.isEmbedded) });
+                              getActiveManager()?.removeFromTimeline(target.targetKey, { clearClips: true });
                             }}
                             className="w-5 h-5 rounded hover:bg-red-500/25 text-neutral-500 hover:text-red-300 flex items-center justify-center cursor-pointer"
-                            title="Remove object from timeline (keeps object in 3D scene)"
+                            title="Remove from timeline & clear animation (keeps object in 3D scene)"
                           >
                             <span className="material-symbols-outlined text-xs">close</span>
                           </button>

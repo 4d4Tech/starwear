@@ -37,6 +37,7 @@ export const ANIMATABLE_PROPERTIES = [
 ];
 
 export const TARGET_TYPE_META = {
+  group: { label: 'Group', category: 'Scene Groups', icon: 'folder_copy', color: '#fbbf24' },
   geometry: { label: 'Shape', category: 'Shapes & Geometries', icon: 'category', color: '#38bdf8' },
   text3d: { label: '3D Text', category: '3D Typography', icon: 'title', color: '#a78bfa' },
   model: { label: 'Primary Model', category: '3D Models & Parts', icon: 'view_in_ar', color: '#818cf8' },
@@ -357,12 +358,40 @@ export class AnimationManager {
 
     const caps = this._inspectObjectCapabilities(object3D);
 
+    // Snapshot initial mesh material properties once so restoreRestPose can cleanly revert
+    // material tracks (opacity, color, emissiveIntensity, roughness) when animations are removed.
+    const snapshotRestMaterials = (node) => {
+      if (!node || !node.isMesh || !node.material) return;
+      const mats = Array.isArray(node.material) ? node.material : [node.material];
+      mats.forEach((mat) => {
+        if (!mat) return;
+        mat.userData = mat.userData || {};
+        if (!mat.userData.__starwearAnimRestMat) {
+          mat.userData.__starwearAnimRestMat = {
+            opacity: mat.opacity !== undefined ? Number(mat.opacity) : 1,
+            transparent: Boolean(mat.transparent),
+            color: mat.color ? [mat.color.r, mat.color.g, mat.color.b] : null,
+            emissiveIntensity: mat.emissiveIntensity !== undefined ? Number(mat.emissiveIntensity) : undefined,
+            roughness: mat.roughness !== undefined ? Number(mat.roughness) : undefined
+          };
+        }
+      });
+    };
+    if (typeof object3D.traverse === 'function') {
+      object3D.traverse(snapshotRestMaterials);
+    } else {
+      snapshotRestMaterials(object3D);
+    }
+
     const entry = {
       targetKey,
       uuid: object3D.uuid,
       meshUuid: options.meshUuid || (options.type === 'mesh' ? object3D.uuid : null),
       name: options.name || object3D.name || targetKey,
       type: options.type || 'object',
+      isGroupTarget: Boolean(options.isGroupTarget || options.type === 'group'),
+      groupId: options.groupId || null,
+      memberKeys: Array.isArray(options.memberKeys) ? [...options.memberKeys] : [],
       object: object3D,
       mixer,
       clips: [], // Array of ClipRecord
@@ -407,6 +436,110 @@ export class AnimationManager {
 
     this._notify(true);
     return entry;
+  }
+
+  /**
+   * Registers a Scene Group as a first-class animated target (`group:<groupId>`).
+   * Animates a virtual pivot at the group's center and propagates transforms, visibility,
+   * and material tracks onto every member object — composing cleanly with member-level clips!
+   */
+  registerGroup(groupData, memberKeys = [], options = {}) {
+    if (!groupData || !groupData.id) return null;
+    const T = getThreeLib(options.THREE_LIB || this.THREE_LIB);
+    this.THREE_LIB = T;
+
+    const targetKey = `group:${groupData.id}`;
+    const px = Number(groupData.posX ?? 0);
+    const py = Number(groupData.posY ?? 0);
+    const pz = Number(groupData.posZ ?? 0);
+    const rx = ((Number(groupData.rotX ?? 0)) * Math.PI) / 180;
+    const ry = ((Number(groupData.rotY ?? 0)) * Math.PI) / 180;
+    const rz = ((Number(groupData.rotZ ?? 0)) * Math.PI) / 180;
+    const baseS = Number(groupData.scale ?? 1);
+    const sx = Number(groupData.scaleX ?? baseS);
+    const sy = Number(groupData.scaleY ?? baseS);
+    const sz = Number(groupData.scaleZ ?? baseS);
+    const vis = groupData.visible !== false;
+
+    const existing = this.targets.get(targetKey);
+    if (existing && existing.isGroupTarget && existing.object) {
+      const nameChanged = Boolean(groupData.name && existing.name !== groupData.name);
+      const membersChanged = JSON.stringify(existing.memberKeys || []) !== JSON.stringify(memberKeys);
+      if (groupData.name) existing.name = groupData.name;
+      existing.memberKeys = [...memberKeys];
+
+      // Only overwrite restPose & pivot from static group config when the group has no active clips
+      const hasActiveClips = existing.clips.some((c) => c.enabled && c.clip?.tracks?.length > 0);
+      if (!hasActiveClips) {
+        const pivot = existing.object;
+        pivot.position.set(px, py, pz);
+        pivot.rotation.order = 'YXZ';
+        pivot.rotation.set(rx, ry, rz, 'YXZ');
+        pivot.scale.set(sx, sy, sz);
+        pivot.visible = vis;
+        existing.restPose = {
+          position: [pivot.position.x, pivot.position.y, pivot.position.z],
+          quaternion: [pivot.quaternion.x, pivot.quaternion.y, pivot.quaternion.z, pivot.quaternion.w],
+          scale: [pivot.scale.x, pivot.scale.y, pivot.scale.z],
+          visible: vis
+        };
+      }
+      if (nameChanged || membersChanged) {
+        this._notify(true);
+      }
+      return existing;
+    }
+
+    const pivot = new T.Object3D();
+    pivot.name = `anim_group_pivot_${groupData.id}`;
+    pivot.position.set(px, py, pz);
+    pivot.rotation.order = 'YXZ';
+    pivot.rotation.set(rx, ry, rz, 'YXZ');
+    pivot.scale.set(sx, sy, sz);
+    pivot.visible = vis;
+    // Lightweight material proxy so Opacity / Fade In / Base Color / Emissive Glow / Roughness tracks work on groups!
+    pivot.material = {
+      opacity: 1.0,
+      transparent: false,
+      color: new T.Color(1, 1, 1),
+      emissiveIntensity: 0.0,
+      roughness: 0.5
+    };
+    pivot.userData = {
+      isAnimGroupPivot: true,
+      groupId: groupData.id
+    };
+
+    return this.registerObject(targetKey, pivot, {
+      name: groupData.name || 'Scene Group',
+      type: 'group',
+      isGroupTarget: true,
+      groupId: groupData.id,
+      memberKeys,
+      THREE_LIB: T
+    });
+  }
+
+  /**
+   * Syncs a Group's virtual animation pivot from a live TransformControls gizmo pivot or inspector edit.
+   */
+  syncGroupPivotTransform(targetKey, sourceObj3D, options = {}) {
+    const entry = this.targets.get(targetKey);
+    if (!entry || !entry.isGroupTarget || !entry.object || !sourceObj3D) return;
+    const pivot = entry.object;
+    pivot.position.copy(sourceObj3D.position);
+    pivot.quaternion.copy(sourceObj3D.quaternion);
+    pivot.scale.copy(sourceObj3D.scale);
+    if (options.updateRestPose || entry.clips.length === 0) {
+      entry.restPose = {
+        position: [pivot.position.x, pivot.position.y, pivot.position.z],
+        quaternion: [pivot.quaternion.x, pivot.quaternion.y, pivot.quaternion.z, pivot.quaternion.w],
+        scale: [pivot.scale.x, pivot.scale.y, pivot.scale.z],
+        visible: pivot.visible !== false
+      };
+      // Also refresh each member's restPose when permanently moving an un-animated group
+      (entry.memberKeys || []).forEach((mKey) => this.captureRestPose(mKey));
+    }
   }
 
   _ingestEmbeddedClips(entry, rawClips, T) {
@@ -510,13 +643,64 @@ export class AnimationManager {
 
   removeFromTimeline(targetKey, options = {}) {
     if (!targetKey) return;
+    const shouldClear = options.clearClips !== false;
     const entry = this.targets.get(targetKey);
     this.timelineTargetKeys.delete(targetKey);
-    if (options.clearClips && entry) {
-      const customIds = entry.clips.filter((c) => !c.isEmbedded).map((c) => c.id);
-      customIds.forEach((id) => this.deleteClip(targetKey, id));
-      if (entry.clips.length === 0) {
-        this.restoreRestPose(targetKey);
+    this.pendingConfigs.delete(targetKey);
+
+    if (shouldClear && entry) {
+      try {
+        entry.mixer.stopAllAction();
+      } catch { /* ignore */ }
+
+      // Remove all custom clips completely and uncache from mixer
+      const customClips = entry.clips.filter((c) => !c.isEmbedded);
+      customClips.forEach((rec) => {
+        try {
+          if (rec.action) {
+            rec.action.stop();
+            entry.mixer.uncacheAction(rec._runtimeClip || rec.clip, entry.object);
+          }
+          if (rec._runtimeClip && rec._runtimeClip !== rec.clip) {
+            entry.mixer.uncacheClip(rec._runtimeClip);
+          }
+          if (rec.clip) {
+            entry.mixer.uncacheClip(rec.clip);
+          }
+        } catch { /* ignore */ }
+      });
+
+      // Keep embedded GLB clip definitions intact for future re-adding, but stop & disable them completely
+      entry.clips = entry.clips.filter((c) => c.isEmbedded);
+      entry.clips.forEach((rec) => {
+        rec.enabled = false;
+        rec.weight = 0;
+        if (rec.action) {
+          rec.action.stop();
+          rec.action.enabled = false;
+          rec.action.setEffectiveWeight(0);
+        }
+      });
+
+      entry.activeClipId = null;
+      if (entry.object?.isLight && entry.object.userData) {
+        entry.object.userData.__isIntensityAnimated = false;
+      }
+
+      this.restoreRestPose(targetKey);
+
+      // If no active animated clips remain anywhere in the scene, stop global playback;
+      // otherwise re-evaluate remaining targets so still-animated members/groups keep their exact pose.
+      let anyActiveLeft = false;
+      this.targets.forEach((t) => {
+        if (t.clips.some((c) => c.enabled && c.clip?.tracks?.length > 0)) {
+          anyActiveLeft = true;
+        }
+      });
+      if (!anyActiveLeft) {
+        this.isPlaying = false;
+      } else {
+        this._evaluateAllAtTime(this.currentTime);
       }
     }
     this._notify(true);
@@ -525,7 +709,7 @@ export class AnimationManager {
   isInTimeline(targetKey) {
     const entry = this.targets.get(targetKey);
     if (!entry) return false;
-    return this.timelineTargetKeys.has(targetKey) || entry.clips.length > 0;
+    return this.timelineTargetKeys.has(targetKey) || entry.clips.some((c) => !c.isEmbedded || c.enabled);
   }
 
   /**
@@ -573,7 +757,55 @@ export class AnimationManager {
     o.quaternion.set(rp.quaternion[0], rp.quaternion[1], rp.quaternion[2], rp.quaternion[3]);
     o.scale.set(rp.scale[0], rp.scale[1], rp.scale[2]);
     o.visible = rp.visible;
+    if (o.isLight && rp.intensity !== undefined) {
+      o.intensity = rp.intensity;
+    }
+    if (entry.isGroupTarget && o.material) {
+      o.material.opacity = 1.0;
+    }
+
+    // Restore mesh material properties if they were modified by opacity/color/emissive/roughness tracks
+    const restoreNodeMat = (node) => {
+      if (!node || !node.isMesh || !node.material) return;
+      const mats = Array.isArray(node.material) ? node.material : [node.material];
+      mats.forEach((mat) => {
+        const saved = mat?.userData?.__starwearAnimRestMat;
+        if (!saved) return;
+        if (mat.opacity !== undefined && saved.opacity !== undefined) mat.opacity = saved.opacity;
+        if (mat.transparent !== undefined && saved.transparent !== undefined) mat.transparent = saved.transparent;
+        if (mat.color && Array.isArray(saved.color)) {
+          mat.color.setRGB(saved.color[0], saved.color[1], saved.color[2]);
+        }
+        if (mat.emissiveIntensity !== undefined && saved.emissiveIntensity !== undefined) {
+          mat.emissiveIntensity = saved.emissiveIntensity;
+        }
+        if (mat.roughness !== undefined && saved.roughness !== undefined) {
+          mat.roughness = saved.roughness;
+        }
+      });
+    };
+    if (typeof o.traverse === 'function') {
+      o.traverse(restoreNodeMat);
+    } else {
+      restoreNodeMat(o);
+    }
+
     o.updateMatrixWorld(true);
+    if (entry.isGroupTarget) {
+      if (entry.groupId && typeof document !== 'undefined') {
+        const sceneEl = document.querySelector('a-scene');
+        const gizmoPivot = sceneEl?.object3D?.getObjectByName?.(`starwear-group-pivot-${entry.groupId}`);
+        if (gizmoPivot) {
+          gizmoPivot.position.set(rp.position[0], rp.position[1], rp.position[2]);
+          gizmoPivot.quaternion.set(rp.quaternion[0], rp.quaternion[1], rp.quaternion[2], rp.quaternion[3]);
+          gizmoPivot.scale.set(rp.scale[0], rp.scale[1], rp.scale[2]);
+          gizmoPivot.updateMatrixWorld(true);
+        }
+      }
+      if (Array.isArray(entry.memberKeys)) {
+        entry.memberKeys.forEach((mKey) => this.restoreRestPose(mKey));
+      }
+    }
   }
 
   // ============================================================================
@@ -845,7 +1077,7 @@ export class AnimationManager {
 
     if (propertyPath.startsWith('material.')) {
       const matProp = propertyPath.slice('material.'.length);
-      const mesh = obj.isMesh ? obj : entry.firstMaterialMesh;
+      const mesh = (obj.isMesh || entry.isGroupTarget) ? obj : entry.firstMaterialMesh;
       const mat = Array.isArray(mesh?.material) ? mesh.material[0] : mesh?.material;
       if (!mat) return null;
       if (matProp === 'color') {
@@ -880,7 +1112,7 @@ export class AnimationManager {
    */
   _resolveTrackName(entry, rawPropertyPath) {
     const propertyPath = normalizePropertyPath(rawPropertyPath);
-    if (propertyPath.startsWith('material.') && !entry.object.isMesh && entry.firstMaterialMesh) {
+    if (propertyPath.startsWith('material.') && !entry.object.isMesh && !entry.isGroupTarget && entry.firstMaterialMesh) {
       if (!entry.firstMaterialMesh.name) {
         entry.firstMaterialMesh.name = `mat_mesh_${entry.firstMaterialMesh.uuid.slice(0, 6)}`;
       }
@@ -1442,13 +1674,151 @@ export class AnimationManager {
     });
   }
 
+  /**
+   * Propagates an animated Group pivot's transform, visibility, and material tracks
+   * onto all of its member objects in anchor-local space (composing cleanly with member-level animations).
+   */
+  _propagateGroupToMembers(entry, activeClips) {
+    if (!entry?.isGroupTarget || !entry.object || !entry.restPose) return;
+    const memberKeys = Array.isArray(entry.memberKeys) ? entry.memberKeys : [];
+    if (memberKeys.length === 0) return;
+
+    const pivot = entry.object;
+    const rp = entry.restPose;
+
+    const restPos = new THREE.Vector3(rp.position[0], rp.position[1], rp.position[2]);
+    const restQuat = new THREE.Quaternion(rp.quaternion[0], rp.quaternion[1], rp.quaternion[2], rp.quaternion[3]);
+    const restScale = new THREE.Vector3(
+      Math.abs(rp.scale[0]) > 1e-5 ? rp.scale[0] : 1,
+      Math.abs(rp.scale[1]) > 1e-5 ? rp.scale[1] : 1,
+      Math.abs(rp.scale[2]) > 1e-5 ? rp.scale[2] : 1
+    );
+    const restPivotMatrix = new THREE.Matrix4().compose(restPos, restQuat, restScale);
+    const invRestPivot = restPivotMatrix.clone().invert();
+
+    const curPivotMatrix = new THREE.Matrix4().compose(
+      new THREE.Vector3(pivot.position.x, pivot.position.y, pivot.position.z),
+      new THREE.Quaternion(pivot.quaternion.x, pivot.quaternion.y, pivot.quaternion.z, pivot.quaternion.w),
+      new THREE.Vector3(pivot.scale.x, pivot.scale.y, pivot.scale.z)
+    );
+    const deltaMatrix = new THREE.Matrix4().multiplyMatrices(curPivotMatrix, invRestPivot);
+
+    // Check which material tracks are actively animated on this group
+    const activeTrackNames = new Set();
+    (activeClips || []).forEach((rec) => {
+      (rec._runtimeClip?.tracks || []).forEach((tr) => activeTrackNames.add(normalizePropertyPath(tr.name)));
+    });
+    const hasOpacityTrack = activeTrackNames.has('material.opacity');
+    const hasColorTrack = activeTrackNames.has('material.color');
+    const hasEmissiveTrack = activeTrackNames.has('material.emissiveIntensity');
+    const hasRoughnessTrack = activeTrackNames.has('material.roughness');
+    const hasVisibilityTrack = activeTrackNames.has('visible');
+    const hasTransformTrack =
+      activeTrackNames.has('position') ||
+      activeTrackNames.has('quaternion') ||
+      activeTrackNames.has('scale');
+
+    const tmpPos = new THREE.Vector3();
+    const tmpQuat = new THREE.Quaternion();
+    const tmpScale = new THREE.Vector3();
+    const memberBaseMat = new THREE.Matrix4();
+    const finalMat = new THREE.Matrix4();
+
+    for (let i = 0; i < memberKeys.length; i++) {
+      const mEntry = this.targets.get(memberKeys[i]);
+      if (!mEntry || !mEntry.object) continue;
+      if (typeof window !== 'undefined' && window.__isGizmoDragging && window.__activeGizmoTarget === mEntry.object) {
+        continue;
+      }
+
+      const mObj = mEntry.object;
+      if (hasTransformTrack) {
+        const memberHasOwnAnim = mEntry.clips.some((c) => c.enabled && c.action && c._runtimeClip?.tracks?.length > 0);
+        if (memberHasOwnAnim) {
+          // Compose on top of member's own animated pose (already evaluated in Pass 1!)
+          memberBaseMat.compose(
+            new THREE.Vector3(mObj.position.x, mObj.position.y, mObj.position.z),
+            new THREE.Quaternion(mObj.quaternion.x, mObj.quaternion.y, mObj.quaternion.z, mObj.quaternion.w),
+            new THREE.Vector3(mObj.scale.x, mObj.scale.y, mObj.scale.z)
+          );
+        } else if (mEntry.restPose) {
+          const mrp = mEntry.restPose;
+          memberBaseMat.compose(
+            new THREE.Vector3(mrp.position[0], mrp.position[1], mrp.position[2]),
+            new THREE.Quaternion(mrp.quaternion[0], mrp.quaternion[1], mrp.quaternion[2], mrp.quaternion[3]),
+            new THREE.Vector3(mrp.scale[0], mrp.scale[1], mrp.scale[2])
+          );
+        } else {
+          continue;
+        }
+        finalMat.multiplyMatrices(deltaMatrix, memberBaseMat);
+        finalMat.decompose(tmpPos, tmpQuat, tmpScale);
+        mObj.position.set(tmpPos.x, tmpPos.y, tmpPos.z);
+        mObj.quaternion.set(tmpQuat.x, tmpQuat.y, tmpQuat.z, tmpQuat.w);
+        mObj.scale.set(tmpScale.x, tmpScale.y, tmpScale.z);
+        mObj.updateMatrixWorld(true);
+      }
+
+      if (hasVisibilityTrack) {
+        const baseVis = mEntry.restPose ? mEntry.restPose.visible !== false : true;
+        mObj.visible = Boolean(pivot.visible) && baseVis;
+      }
+
+      if ((hasOpacityTrack || hasColorTrack || hasEmissiveTrack || hasRoughnessTrack) && pivot.material) {
+        const applyMatToMesh = (node) => {
+          if (!node.isMesh || !node.material) return;
+          const mats = Array.isArray(node.material) ? node.material : [node.material];
+          mats.forEach((mat) => {
+            if (!mat) return;
+            if (hasOpacityTrack) {
+              mat.transparent = true;
+              mat.opacity = Number(pivot.material.opacity ?? 1);
+            }
+            if (hasColorTrack && mat.color && pivot.material.color) {
+              mat.color.setRGB(pivot.material.color.r, pivot.material.color.g, pivot.material.color.b);
+            }
+            if (hasEmissiveTrack && mat.emissiveIntensity !== undefined) {
+              mat.emissiveIntensity = Number(pivot.material.emissiveIntensity ?? 0);
+            }
+            if (hasRoughnessTrack && mat.roughness !== undefined) {
+              mat.roughness = Number(pivot.material.roughness ?? 0.5);
+            }
+          });
+        };
+        if (typeof mObj.traverse === 'function') {
+          mObj.traverse(applyMatToMesh);
+        } else {
+          applyMatToMesh(mObj);
+        }
+      }
+    }
+
+    // Keep ARTest's TransformControls group gizmo pivot visually synced while playing/scrubbing
+    if (
+      hasTransformTrack &&
+      entry.groupId &&
+      typeof document !== 'undefined' &&
+      !(typeof window !== 'undefined' && window.__isGizmoDragging)
+    ) {
+      const sceneEl = document.querySelector('a-scene');
+      const gizmoPivot = sceneEl?.object3D?.getObjectByName?.(`starwear-group-pivot-${entry.groupId}`);
+      if (gizmoPivot) {
+        gizmoPivot.position.set(pivot.position.x, pivot.position.y, pivot.position.z);
+        gizmoPivot.quaternion.set(pivot.quaternion.x, pivot.quaternion.y, pivot.quaternion.z, pivot.quaternion.w);
+        gizmoPivot.scale.set(pivot.scale.x, pivot.scale.y, pivot.scale.z);
+        gizmoPivot.updateMatrixWorld(true);
+      }
+    }
+  }
+
   _evaluateTargetAtTime(entry, timeSec) {
     const activeClips = entry.clips.filter((c) => c.enabled && c.action && c._runtimeClip?.tracks?.length > 0);
     if (activeClips.length === 0) return;
 
     // Never overwrite the object currently being dragged by TransformControls
-    if (typeof window !== 'undefined' && window.__isGizmoDragging && window.__activeGizmoTarget === entry.object) {
-      return;
+    if (typeof window !== 'undefined' && window.__isGizmoDragging) {
+      if (window.__activeGizmoTarget === entry.object) return;
+      if (entry.isGroupTarget && window.__activeGizmoTarget?.userData?.groupId === entry.groupId) return;
     }
 
     try {
@@ -1461,8 +1831,33 @@ export class AnimationManager {
       }
       entry.mixer.setTime(Math.max(0, Number(timeSec) || 0));
       entry.object.updateMatrixWorld(true);
+      if (entry.isGroupTarget) {
+        this._propagateGroupToMembers(entry, activeClips);
+      }
     } catch (err) {
       console.warn('[AnimationManager] setTime warning:', err);
+    }
+  }
+
+  /**
+   * Evaluates all targets in two passes:
+   * Pass 1: Non-group targets (individual models, shapes, texts, lights)
+   * Pass 2: Group targets (propagating group transforms/visibility/materials onto members)
+   */
+  _evaluateAllAtTime(timeSec, { syncActions = false } = {}) {
+    const groups = [];
+    this.targets.forEach((entry) => {
+      if (entry.isGroupTarget) {
+        groups.push(entry);
+        return;
+      }
+      if (syncActions) this._syncTargetActions(entry);
+      this._evaluateTargetAtTime(entry, timeSec);
+    });
+    for (let i = 0; i < groups.length; i++) {
+      const g = groups[i];
+      if (syncActions) this._syncTargetActions(g);
+      this._evaluateTargetAtTime(g, timeSec);
     }
   }
 
@@ -1471,10 +1866,7 @@ export class AnimationManager {
       this.currentTime = 0;
     }
     this.isPlaying = true;
-    this.targets.forEach((entry) => {
-      this._syncTargetActions(entry);
-      this._evaluateTargetAtTime(entry, this.currentTime);
-    });
+    this._evaluateAllAtTime(this.currentTime, { syncActions: true });
     this._notify(true);
   }
 
@@ -1508,10 +1900,7 @@ export class AnimationManager {
   seek(timeSec) {
     const clamped = Math.max(0, Math.min(this.duration, Number(timeSec) || 0));
     this.currentTime = clamped;
-    this.targets.forEach((entry) => {
-      this._syncTargetActions(entry);
-      this._evaluateTargetAtTime(entry, clamped);
-    });
+    this._evaluateAllAtTime(clamped, { syncActions: true });
     this._notify(true);
   }
 
@@ -1551,10 +1940,7 @@ export class AnimationManager {
     this.duration = Math.max(0.2, Number(dur) || 5.0);
     if (this.currentTime > this.duration) this.currentTime = this.duration;
     this._syncCustomClipsToTimelineDuration();
-    this.targets.forEach((entry) => {
-      this._syncTargetActions(entry);
-      this._evaluateTargetAtTime(entry, this.currentTime);
-    });
+    this._evaluateAllAtTime(this.currentTime, { syncActions: true });
     this._notify(true);
   }
 
@@ -1623,20 +2009,24 @@ export class AnimationManager {
     this.currentTime = nextTime;
     const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
-    // Evaluate EVERY active target from the single master clock `this.currentTime` so
-    // animations on different objects stay 100% locked in sync across every loop iteration!
-    this.targets.forEach((entry) => {
+    // Evaluate EVERY active target in two passes (non-groups first, then groups) from the single
+    // master clock `this.currentTime` so multi-object & group animations stay 100% locked in sync!
+    const evalEntry = (entry) => {
       if (!entry.object) return;
-      if (typeof window !== 'undefined' && window.__isGizmoDragging && window.__activeGizmoTarget === entry.object) {
-        return;
+      if (typeof window !== 'undefined' && window.__isGizmoDragging) {
+        if (window.__activeGizmoTarget === entry.object) return;
+        if (entry.isGroupTarget && window.__activeGizmoTarget?.userData?.groupId === entry.groupId) return;
       }
-      const hasActive = entry.clips.some((c) => c.enabled && c.action && c._runtimeClip?.tracks?.length > 0);
-      if (!hasActive) return;
+      const activeClips = entry.clips.filter((c) => c.enabled && c.action && c._runtimeClip?.tracks?.length > 0);
+      if (activeClips.length === 0) return;
 
       try {
         if (entry._crossfadeUntilMs && nowMs < entry._crossfadeUntilMs) {
           entry.mixer.update(rawDelta * Math.abs(this.playbackSpeed));
           entry.object.updateMatrixWorld(true);
+          if (entry.isGroupTarget) {
+            this._propagateGroupToMembers(entry, activeClips);
+          }
         } else {
           entry._crossfadeUntilMs = 0;
           this._evaluateTargetAtTime(entry, this.currentTime);
@@ -1644,7 +2034,16 @@ export class AnimationManager {
       } catch (err) {
         console.warn('[AnimationManager] update error:', err);
       }
+    };
+
+    const groupEntries = [];
+    this.targets.forEach((entry) => {
+      if (entry.isGroupTarget) groupEntries.push(entry);
+      else evalEntry(entry);
     });
+    for (let i = 0; i < groupEntries.length; i++) {
+      evalEntry(groupEntries[i]);
+    }
 
     this._notify(false);
   }
@@ -1785,14 +2184,28 @@ export class AnimationManager {
     });
 
     Object.entries(targetsObj).forEach(([targetKey, cfg]) => {
-      this.timelineTargetKeys.add(targetKey);
+      const hasPlayableClip = Array.isArray(cfg?.clips) && cfg.clips.some((c) => !c.isEmbedded || c.enabled);
+      if (hasPlayableClip) {
+        this.timelineTargetKeys.add(targetKey);
+      }
       const entry = this.targets.get(targetKey);
       if (entry) {
         this._applySerializedTargetConfig(entry, cfg, this.THREE_LIB);
         this._syncTargetActions(entry);
-        this._evaluateTargetAtTime(entry, this.currentTime);
+        if (entry.clips.some((c) => c.enabled)) {
+          this._evaluateTargetAtTime(entry, this.currentTime);
+        } else {
+          this.restoreRestPose(targetKey);
+        }
       } else {
         this.pendingConfigs.set(targetKey, JSON.parse(JSON.stringify(cfg)));
+      }
+    });
+
+    // Restore rest pose for any registered target that no longer has active clips after import (e.g. Undo/Redo)
+    this.targets.forEach((entry, key) => {
+      if (!entry.clips.some((c) => c.enabled)) {
+        this.restoreRestPose(key);
       }
     });
 
@@ -1811,6 +2224,7 @@ export class AnimationManager {
       const entry = this.targets.get(key);
       if (!entry) return;
       entry.clips.forEach((rec) => {
+        if (rec.isEmbedded && !rec.enabled) return;
         if (!rec.clip || !rec.clip.tracks || rec.clip.tracks.length === 0) return;
         try {
           const json = rec.clip.toJSON();
@@ -1831,14 +2245,17 @@ export class AnimationManager {
   getSnapshot() {
     const targetsList = [];
     let totalClips = 0;
+    let activePlaybackClips = 0;
     let totalKeyframes = 0;
 
     this.targets.forEach((entry) => {
       const clipsInfo = entry.clips.map((rec) => {
-        totalClips++;
+        const isPlayable = !rec.isEmbedded || rec.enabled;
+        if (isPlayable) totalClips++;
+        if (rec.enabled && (rec.clip?.tracks?.length || 0) > 0) activePlaybackClips++;
         const tracks = (rec.clip?.tracks || []).map((tr) => {
           const times = Array.from(tr.times || []);
-          totalKeyframes += times.length;
+          if (isPlayable) totalKeyframes += times.length;
           const cleanPath = normalizePropertyPath(tr.name);
           const meta = getPropertyMeta(cleanPath);
           return {
@@ -1869,13 +2286,17 @@ export class AnimationManager {
         };
       });
 
-      const inTimeline = this.timelineTargetKeys.has(entry.targetKey) || clipsInfo.length > 0;
-      const hasMaterial = Boolean(entry.object?.isMesh || entry.firstMaterialMesh);
+      const hasPlayableClips = clipsInfo.some((c) => !c.isEmbedded || c.enabled);
+      const inTimeline = this.timelineTargetKeys.has(entry.targetKey) || hasPlayableClips;
+      const hasMaterial = Boolean(entry.object?.isMesh || entry.firstMaterialMesh || entry.isGroupTarget);
 
       targetsList.push({
         targetKey: entry.targetKey,
         uuid: entry.uuid,
         meshUuid: entry.meshUuid || null,
+        groupId: entry.groupId || null,
+        memberCount: entry.isGroupTarget ? (entry.memberKeys?.length || 0) : 0,
+        memberKeys: entry.isGroupTarget ? [...(entry.memberKeys || [])] : [],
         name: entry.name,
         type: entry.type,
         inTimeline,
@@ -1901,7 +2322,7 @@ export class AnimationManager {
       targets: targetsList,
       totalClips,
       totalKeyframes,
-      hasAnyAnimation: totalClips > 0
+      hasAnyAnimation: activePlaybackClips > 0
     };
   }
 

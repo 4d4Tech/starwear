@@ -91,6 +91,11 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
         });
       }
 
+      const incomingGroups = bData.sceneGroups || bData.ar_config?.sceneGroups || null;
+      if (Array.isArray(incomingGroups)) {
+        setLiveSceneGroups((prev) => (JSON.stringify(prev) !== JSON.stringify(incomingGroups) ? incomingGroups : prev));
+      }
+
       setLiveStudioLighting((prev) => {
         const next = { ...(prev || {}) };
         let changed = false;
@@ -144,6 +149,9 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
           if (parsed.animationConfig && typeof parsed.animationConfig === 'object') {
             setLiveAnimationConfig(parsed.animationConfig);
           }
+          if (Array.isArray(parsed.sceneGroups)) {
+            setLiveSceneGroups(parsed.sceneGroups);
+          }
         } catch {}
       }
     };
@@ -180,6 +188,7 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
   const arAnimManagerRef = useRef(null);
   const [arAnimSnapshot, setArAnimSnapshot] = useState(null);
   const [liveAnimationConfig, setLiveAnimationConfig] = useState(null);
+  const [liveSceneGroups, setLiveSceneGroups] = useState(null);
 
   useEffect(() => {
     let unsub = null;
@@ -240,6 +249,17 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
         arData?.config?.animationConfig ||
         arData?.animationConfig ||
         null;
+      const activeGroups =
+        (Array.isArray(liveSceneGroups) && liveSceneGroups.length > 0 ? liveSceneGroups : null) ||
+        (Array.isArray(arData?.config?.sceneGroups) && arData.config.sceneGroups.length > 0 ? arData.config.sceneGroups : null) ||
+        (Array.isArray(arData?.sceneGroups) && arData.sceneGroups.length > 0 ? arData.sceneGroups : null) ||
+        [];
+      if (typeof window !== 'undefined') {
+        window.__starwearSceneGroups = activeGroups;
+      }
+      if (typeof animComp.setGroups === 'function') {
+        animComp.setGroups(activeGroups);
+      }
       if (candidateCfg && typeof animComp.applyConfigObject === 'function') {
         animComp.applyConfigObject(candidateCfg);
       }
@@ -258,7 +278,7 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
       clearTimeout(t1);
       clearTimeout(t2);
     };
-  }, [cameraEnabled, forceShowModel, trackingStatus, liveAnimationConfig, arData, arAnimManager]);
+  }, [cameraEnabled, forceShowModel, trackingStatus, liveAnimationConfig, liveSceneGroups, arData, arAnimManager]);
 
   // Diagnostics State
   const [diagnosticLogs, setDiagnosticLogs] = useState([]);
@@ -888,6 +908,17 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
           animCandidates.find((c) => c && typeof c === 'object') ||
           null;
 
+        const resolvedSceneGroups = getNonEmptyArray(
+          batchDocData?.sceneGroups,
+          batchDocData?.ar_config?.sceneGroups,
+          localPreviewConfig?.sceneGroups,
+          localPreviewConfig?.ar_config?.sceneGroups,
+          assetDocData?.sceneGroups,
+          assetDocData?.ar_config?.sceneGroups,
+          data?.sceneGroups,
+          data?.ar_config?.sceneGroups
+        );
+
         const mergedConfig = {
           ...(data.arExperience?.config || {}),
           ...(data.ar_config || {}),
@@ -911,6 +942,7 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
           custom3DTexts: resolved3DTexts,
           customLights: resolvedLights,
           scatterLayers: resolvedScatterLayers,
+          sceneGroups: resolvedSceneGroups,
           ...(urlPortalOverride ? { portalConfig: { ...(liveConfig?.portalConfig || {}), ...(localPreviewConfig?.portalConfig || {}), ...urlPortalOverride } } : {}),
           ...(urlParticlesOverride ? { particleConfig: { ...(liveConfig?.particleConfig || {}), ...(localPreviewConfig?.particleConfig || {}), ...urlParticlesOverride } } : {}),
           videoFlipX: isFlipX,
@@ -922,6 +954,10 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
         }
         if (resolvedAnimationConfig && typeof resolvedAnimationConfig === 'object') {
           setLiveAnimationConfig(resolvedAnimationConfig);
+        }
+        if (Array.isArray(resolvedSceneGroups) && resolvedSceneGroups.length > 0) {
+          setLiveSceneGroups(resolvedSceneGroups);
+          if (typeof window !== 'undefined') window.__starwearSceneGroups = resolvedSceneGroups;
         }
         const mindUrl = data.trackingConfig?.mindUrl || '';
         const gltfUrl = data.arExperience?.modelUrl || '';

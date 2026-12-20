@@ -118,7 +118,7 @@ function ProductDetails() {
             'modelRotX', 'modelRotY', 'modelRotZ',
             'modelPosX', 'modelPosY', 'modelPosZ', 'modelRotSpeed',
             'matMetalness', 'matRoughness', 'matEmissive', 'matEmissiveIntensity',
-            'matWireframe', 'matOpacity', 'meshOverrides', 'scatterLayers', 'customModels', 'animationConfig'
+            'matWireframe', 'matOpacity', 'meshOverrides', 'scatterLayers', 'customModels', 'sceneGroups', 'animationConfig'
           ];
           keys.forEach((k) => {
             if (data[k] !== undefined && data[k] !== null) res[k] = data[k];
@@ -152,6 +152,11 @@ function ProductDetails() {
               scatterLayers: (Array.isArray(bLighting.scatterLayers) && bLighting.scatterLayers.length > 0)
                 ? bLighting.scatterLayers
                 : (Array.isArray(mergedConfig.scatterLayers) ? mergedConfig.scatterLayers : []),
+              sceneGroups: (Array.isArray(bLighting.sceneGroups) && bLighting.sceneGroups.length > 0)
+                ? bLighting.sceneGroups
+                : (Array.isArray(bData?.sceneGroups) && bData.sceneGroups.length > 0)
+                  ? bData.sceneGroups
+                  : (Array.isArray(mergedConfig.sceneGroups) ? mergedConfig.sceneGroups : []),
               animationConfig:
                 bLighting.animationConfig ||
                 bData?.animationConfig ||

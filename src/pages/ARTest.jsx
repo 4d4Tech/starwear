@@ -3118,11 +3118,15 @@ const ARTest = () => {
     return null;
   }, [selectedScatterLayerId]);
 
-  // Re-sync scene targets in AnimationManager whenever any studio object, shape, text, light, or effect changes
+  // Re-sync scene targets in AnimationManager whenever any studio object, shape, text, light, group, or effect changes
   useEffect(() => {
     const timer = setTimeout(() => {
       const animEl = document.getElementById('ar-animation-system-anchor');
-      animEl?.components?.['ar-animation-system']?.syncSceneTargets?.();
+      const comp = animEl?.components?.['ar-animation-system'];
+      if (comp) {
+        if (typeof comp.setGroups === 'function') comp.setGroups(sceneGroups);
+        else comp.syncSceneTargets?.();
+      }
     }, 180);
     return () => clearTimeout(timer);
   }, [
@@ -3136,33 +3140,38 @@ const ARTest = () => {
     particleSystemEnabled,
     websiteEnabled,
     meshList,
+    sceneGroups,
     localGlbUrl
   ]);
 
-  // Clear manual fallback target & immediately sync animation targets whenever the user selects an object in the 3D scene/hierarchy
+  // Clear manual fallback target & immediately sync animation targets whenever the user selects an object or group in the 3D scene/hierarchy
   useEffect(() => {
     setManualAnimTargetKey(null);
     const animEl = document.getElementById('ar-animation-system-anchor');
     const comp = animEl?.components?.['ar-animation-system'];
     if (comp?.syncSceneTargets) {
-      comp.syncSceneTargets();
+      if (typeof comp.setGroups === 'function') comp.setGroups(sceneGroups);
+      else comp.syncSceneTargets();
       if (comp.manager) {
         setAnimSnapshot(comp.manager.getSnapshot());
       }
     }
   }, [
     selectedTargetType,
+    selectedGroupId,
     selectedGeometryId,
     selectedCustomModelId,
     selectedText3DId,
     selectedLightId,
     selectedScatterLayerId,
     selectedMeshUuid,
+    sceneGroups,
     isTimelineOpen
   ]);
 
   const selectedAnimTargetKey = useMemo(() => {
     if (manualAnimTargetKey) return manualAnimTargetKey;
+    if (selectedTargetType === 'group' && selectedGroupId) return `group:${selectedGroupId}`;
     if (selectedTargetType === 'geometry' && selectedGeometryId) return `geometry:${selectedGeometryId}`;
     if (selectedTargetType === 'customModel' && selectedCustomModelId) return `customModel:${selectedCustomModelId}`;
     if (selectedTargetType === 'text3d' && selectedText3DId) return `text3d:${selectedText3DId}`;
@@ -3177,6 +3186,7 @@ const ARTest = () => {
   }, [
     manualAnimTargetKey,
     selectedTargetType,
+    selectedGroupId,
     selectedGeometryId,
     selectedCustomModelId,
     selectedText3DId,
@@ -3195,6 +3205,8 @@ const ARTest = () => {
     setManualAnimTargetKey(null);
     if (targetKey === 'model') {
       selectSceneObject('model');
+    } else if (targetKey.startsWith('group:')) {
+      selectSceneObject('group', targetKey.slice('group:'.length));
     } else if (targetKey.startsWith('geometry:')) {
       selectSceneObject('geometry', targetKey.slice('geometry:'.length));
     } else if (targetKey.startsWith('customModel:')) {
@@ -3215,11 +3227,12 @@ const ARTest = () => {
     }
   }, [selectSceneObject, animSnapshot]);
 
-  // Add currently selected scene object(s) (including multi-select or group members) directly to the animation timeline
+  // Add currently selected scene object(s) or Group directly to the animation timeline
   const handleAddSelectedToTimeline = useCallback(() => {
     const animEl = document.getElementById('ar-animation-system-anchor');
     const comp = animEl?.components?.['ar-animation-system'];
-    comp?.syncSceneTargets?.();
+    if (typeof comp?.setGroups === 'function') comp.setGroups(sceneGroups);
+    else comp?.syncSceneTargets?.();
     const mgr = animationManagerRef.current || comp?.manager || window.__starwearAnimationManagers?.artest;
     if (!mgr) {
       setIsTimelineOpen(true);
@@ -3230,6 +3243,7 @@ const ARTest = () => {
     const keysToAdd = [];
     const resolveItemToKey = (type, id) => {
       if (type === 'model') return 'model';
+      if (type === 'group' && id) return `group:${id}`;
       if (type === 'geometry' && id) return `geometry:${id}`;
       if (type === 'customModel' && id) return `customModel:${id}`;
       if (type === 'text3d' && id) return `text3d:${id}`;
@@ -3243,12 +3257,8 @@ const ARTest = () => {
     };
 
     if (selectedTargetType === 'group' && selectedGroupId) {
-      const grp = sceneGroups.find((g) => g.id === selectedGroupId);
-      const groupMembers = Array.isArray(grp?.itemIds) ? grp.itemIds : (Array.isArray(grp?.members) ? grp.members : []);
-      groupMembers.forEach((m) => {
-        const k = resolveItemToKey(m.type, m.id);
-        if (k) keysToAdd.push(k);
-      });
+      // Add the entire Group as a unified group track on the timeline!
+      keysToAdd.push(`group:${selectedGroupId}`);
     } else if (Array.isArray(selectedObjects) && selectedObjects.length > 0) {
       selectedObjects.forEach((item) => {
         const k = resolveItemToKey(item.type, item.id);
@@ -5769,26 +5779,39 @@ const ARTest = () => {
               const { pivot, members, groupId } = activeGroupDragRef.current;
               commitMemberTransformsToState(members);
               if (groupId) {
-                setSceneGroups((prev) =>
-                  prev.map((g) => {
-                    if (g.id === groupId) {
-                      return {
-                        ...g,
-                        posX: Number(pivot.position.x.toFixed(3)),
-                        posY: Number(pivot.position.y.toFixed(3)),
-                        posZ: Number(pivot.position.z.toFixed(3)),
-                        rotX: Number(THREE.MathUtils.radToDeg(pivot.rotation.x).toFixed(1)),
-                        rotY: Number(THREE.MathUtils.radToDeg(pivot.rotation.y).toFixed(1)),
-                        rotZ: Number(THREE.MathUtils.radToDeg(pivot.rotation.z).toFixed(1)),
-                        scale: Number(pivot.scale.x.toFixed(3)),
-                        scaleX: Number(pivot.scale.x.toFixed(3)),
-                        scaleY: Number(pivot.scale.y.toFixed(3)),
-                        scaleZ: Number(pivot.scale.z.toFixed(3))
-                      };
-                    }
-                    return g;
-                  })
-                );
+                const mgr = animationManagerRef.current;
+                const grpKey = `group:${groupId}`;
+                const grpEntry = mgr?.targets?.get(grpKey);
+                const grpHasClips = Boolean(grpEntry && grpEntry.clips.length > 0);
+                if (mgr && grpEntry) {
+                  mgr.syncGroupPivotTransform(grpKey, pivot, { updateRestPose: !grpHasClips });
+                  if (mgr.autoKeyEnabled) {
+                    mgr.addToTimeline(grpKey);
+                    mgr.insertTransformKeyframes(grpKey);
+                  }
+                }
+                if (!grpHasClips) {
+                  setSceneGroups((prev) =>
+                    prev.map((g) => {
+                      if (g.id === groupId) {
+                        return {
+                          ...g,
+                          posX: Number(pivot.position.x.toFixed(3)),
+                          posY: Number(pivot.position.y.toFixed(3)),
+                          posZ: Number(pivot.position.z.toFixed(3)),
+                          rotX: Number(THREE.MathUtils.radToDeg(pivot.rotation.x).toFixed(1)),
+                          rotY: Number(THREE.MathUtils.radToDeg(pivot.rotation.y).toFixed(1)),
+                          rotZ: Number(THREE.MathUtils.radToDeg(pivot.rotation.z).toFixed(1)),
+                          scale: Number(pivot.scale.x.toFixed(3)),
+                          scaleX: Number(pivot.scale.x.toFixed(3)),
+                          scaleY: Number(pivot.scale.y.toFixed(3)),
+                          scaleZ: Number(pivot.scale.z.toFixed(3))
+                        };
+                      }
+                      return g;
+                    })
+                  );
+                }
               }
               activeGroupDragRef.current = null;
             } else if (tc.object && animationManagerRef.current) {
@@ -12044,6 +12067,7 @@ const ARTest = () => {
       custom3DTexts: custom3DTexts || [],
       customLights: customLights || [],
       scatterLayers: scatterLayers || [],
+      sceneGroups: sceneGroups || [],
       animationConfig: getCurrentAnimationConfig()
     };
   }, [
@@ -12184,6 +12208,7 @@ const ARTest = () => {
     custom3DTexts,
     customLights,
     scatterLayers,
+    sceneGroups,
     getCurrentAnimationConfig,
     animSnapshot?.revision
   ]);
@@ -13278,6 +13303,26 @@ const ARTest = () => {
 
                             {/* Group Actions */}
                             <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const animEl = document.getElementById('ar-animation-system-anchor');
+                                  const comp = animEl?.components?.['ar-animation-system'];
+                                  if (typeof comp?.setGroups === 'function') comp.setGroups(sceneGroups);
+                                  else comp?.syncSceneTargets?.();
+                                  const mgr = animationManagerRef.current || comp?.manager || window.__starwearAnimationManagers?.artest;
+                                  if (mgr) {
+                                    mgr.addToTimeline(`group:${group.id}`);
+                                    setAnimSnapshot(mgr.getSnapshot());
+                                  }
+                                  selectGroup(group.id);
+                                  setIsTimelineOpen(true);
+                                }}
+                                className="w-6 h-6 rounded flex items-center justify-center text-emerald-400 hover:text-emerald-200 hover:bg-emerald-950/60 transition-colors cursor-pointer"
+                                title={`Add entire group "${group.name}" to the Animation Timeline`}
+                              >
+                                <span className="material-symbols-outlined text-xs">movie_edit</span>
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => {

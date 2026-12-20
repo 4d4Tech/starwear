@@ -10,6 +10,7 @@ import {
 } from '../utils/AnimationManager';
 
 const INSPECTOR_CATEGORY_ORDER = [
+  'Scene Groups',
   'Shapes & Geometries',
   '3D Typography',
   '3D Models & Parts',
@@ -92,7 +93,7 @@ export default function AnimationInspectorPanel({
                 )}
               </div>
               <span className="text-[10px] text-neutral-400 block">
-                Animate existing shapes, 3D text, lights, effects & models
+                Animate groups, shapes, 3D text, lights, effects & models
               </span>
             </div>
           </div>
@@ -182,7 +183,7 @@ export default function AnimationInspectorPanel({
                     <optgroup key={category} label={category}>
                       {items.map((t) => (
                         <option key={t.targetKey} value={t.targetKey}>
-                          {t.inTimeline ? '★ ' : ''}{t.name} ({t.meta.label}){t.clips.length > 0 ? ` • ${t.clips.length} clip(s)` : ''}
+                          {t.inTimeline ? '★ ' : ''}{t.name} ({t.type === 'group' ? `Group • ${t.memberCount || 0} items` : t.meta.label}){t.clips.length > 0 ? ` • ${t.clips.length} clip(s)` : ''}
                         </option>
                       ))}
                     </optgroup>
@@ -228,7 +229,7 @@ export default function AnimationInspectorPanel({
                         {category}
                       </div>
                       {items.map((item) => {
-                        const onTimeline = Boolean(item.inTimeline || item.clips.length > 0);
+                        const onTimeline = Boolean(item.inTimeline);
                         const isSel = item.targetKey === activeTarget?.targetKey;
                         return (
                           <div
@@ -253,7 +254,7 @@ export default function AnimationInspectorPanel({
                                 e.stopPropagation();
                                 if (onTimeline) {
                                   if (typeof onBeforeMutate === 'function') onBeforeMutate();
-                                  manager?.removeFromTimeline(item.targetKey, { clearClips: false });
+                                  manager?.removeFromTimeline(item.targetKey, { clearClips: true });
                                 } else {
                                   manager?.addToTimeline(item.targetKey);
                                   onSelectTargetKey?.(item.targetKey);

@@ -7513,6 +7513,15 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-custom-models']) {
         }
       },
 
+      setGroups: function (groupsArray) {
+        if (!Array.isArray(groupsArray)) {
+          this._groups = [];
+        } else {
+          this._groups = groupsArray;
+        }
+        this.syncSceneTargets();
+      },
+
       applyConfigString: function (rawConfig) {
         if (!rawConfig || rawConfig === this._lastConfigStr) return;
         this._lastConfigStr = rawConfig;
@@ -7728,6 +7737,41 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-custom-models']) {
             });
           }
         }
+
+        // 10. Scene Groups (first-class animated group pivots propagating to all member objects)
+        const groupsList = Array.isArray(this._groups)
+          ? this._groups
+          : (typeof window !== 'undefined' && Array.isArray(window.__starwearSceneGroups)
+            ? window.__starwearSceneGroups
+            : []);
+
+        groupsList.forEach((grp) => {
+          if (!grp || !grp.id) return;
+          const rawMembers = Array.isArray(grp.itemIds)
+            ? grp.itemIds
+            : (Array.isArray(grp.members) ? grp.members : []);
+          const memberKeys = [];
+          rawMembers.forEach((item) => {
+            if (!item) return;
+            if (item.type === 'model') memberKeys.push('model');
+            else if (item.type === 'geometry' && item.id) memberKeys.push(`geometry:${item.id}`);
+            else if (item.type === 'customModel' && item.id) memberKeys.push(`customModel:${item.id}`);
+            else if (item.type === 'text3d' && item.id) memberKeys.push(`text3d:${item.id}`);
+            else if (item.type === 'light' && item.id) memberKeys.push(`light:${item.id}`);
+            else if (item.type === 'scatterLayer' && item.id) memberKeys.push(`scatterLayer:${item.id}`);
+            else if (item.type === 'mesh' && item.id) {
+              // Match registered sub-mesh by uuid or name
+              this.manager.targets.forEach((entry, k) => {
+                if (entry.type === 'mesh' && (entry.meshUuid === item.id || entry.name === item.id)) {
+                  memberKeys.push(k);
+                }
+              });
+            }
+          });
+          const key = `group:${grp.id}`;
+          validKeys.add(key);
+          this.manager.registerGroup(grp, memberKeys, { THREE_LIB });
+        });
 
         // Clean up deleted objects (preserving clips to pendingConfigs during scope switches/rebuilds)
         this.manager.pruneTargets(validKeys, { preserveToPending: Boolean(this.data.scopeId) });

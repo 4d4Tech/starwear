@@ -727,6 +727,14 @@ function SceneContent({
             ? subCfg.custom3DTexts
             : (raw.custom3DTexts || subAr.custom3DTexts || subCfg.custom3DTexts || []),
       meshOverrides: raw.meshOverrides || subAr.meshOverrides || subCfg.meshOverrides || {},
+      sceneGroups:
+        (Array.isArray(raw.sceneGroups) && raw.sceneGroups.length > 0)
+          ? raw.sceneGroups
+          : (Array.isArray(subAr.sceneGroups) && subAr.sceneGroups.length > 0)
+            ? subAr.sceneGroups
+            : (Array.isArray(subCfg.sceneGroups) && subCfg.sceneGroups.length > 0)
+              ? subCfg.sceneGroups
+              : (raw.sceneGroups || subAr.sceneGroups || subCfg.sceneGroups || []),
       animationConfig: raw.animationConfig || subAr.animationConfig || subCfg.animationConfig || subExp.animationConfig || null
     };
   }, [config]);
@@ -1422,6 +1430,35 @@ function SceneContent({
       });
     }
 
+    // 9. Scene Groups (propagates group transforms, visibility, and material animations to all members)
+    const groupsList = Array.isArray(normCfg?.sceneGroups) ? normCfg.sceneGroups : [];
+    groupsList.forEach((grp) => {
+      if (!grp || !grp.id) return;
+      const rawMembers = Array.isArray(grp.itemIds)
+        ? grp.itemIds
+        : (Array.isArray(grp.members) ? grp.members : []);
+      const memberKeys = [];
+      rawMembers.forEach((item) => {
+        if (!item) return;
+        if (item.type === 'model') memberKeys.push('model');
+        else if (item.type === 'geometry' && item.id) memberKeys.push(`geometry:${item.id}`);
+        else if (item.type === 'customModel' && item.id) memberKeys.push(`customModel:${item.id}`);
+        else if (item.type === 'text3d' && item.id) memberKeys.push(`text3d:${item.id}`);
+        else if (item.type === 'light' && item.id) memberKeys.push(`light:${item.id}`);
+        else if (item.type === 'scatterLayer' && item.id) memberKeys.push(`scatterLayer:${item.id}`);
+        else if (item.type === 'mesh' && item.id) {
+          mgr.targets.forEach((entry, k) => {
+            if (entry.type === 'mesh' && (entry.meshUuid === item.id || entry.name === item.id)) {
+              memberKeys.push(k);
+            }
+          });
+        }
+      });
+      const key = `group:${grp.id}`;
+      validKeys.add(key);
+      mgr.registerGroup(grp, memberKeys, { THREE_LIB: THREE });
+    });
+
     mgr.pruneTargets(validKeys);
 
     // Auto-play batch animations in Product Preview unless user explicitly paused
@@ -1431,6 +1468,7 @@ function SceneContent({
     }
   }, [
     animConfigStr,
+    normCfg?.sceneGroups,
     modelGroup,
     geometriesGroup,
     customModelsGroup,
