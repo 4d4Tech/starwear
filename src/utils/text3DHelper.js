@@ -829,6 +829,15 @@ export function create3DTextMesh(config = {}, THREE_LIB = THREE, font) {
   if (!font) return null;
 
   const geom = create3DTextGeometry(config.text, config, font, THREE_LIB);
+  const rawOrigin = Array.isArray(config.originOffset) ? config.originOffset : [0, 0, 0];
+  const ox = Number(rawOrigin[0]) || 0;
+  const oy = Number(rawOrigin[1]) || 0;
+  const oz = Number(rawOrigin[2]) || 0;
+  if (geom && (Math.abs(ox) > 1e-6 || Math.abs(oy) > 1e-6 || Math.abs(oz) > 1e-6)) {
+    geom.translate(-ox, -oy, -oz);
+    geom.computeBoundingBox();
+    geom.computeBoundingSphere();
+  }
 
   const color = config.color || '#38bdf8';
   const roughness = config.roughness !== undefined ? Number(config.roughness) : 0.25;
@@ -873,6 +882,9 @@ export function create3DTextMesh(config = {}, THREE_LIB = THREE, font) {
 
   mesh.userData = {
     ...(config || {}),
+    originOffset: [ox, oy, oz],
+    __appliedOriginOffset: [ox, oy, oz],
+    animateFromOrigin: config.animateFromOrigin !== false,
     is3DText: true,
     textId: config.id,
     initialY: Number(config.posY ?? 0.6)

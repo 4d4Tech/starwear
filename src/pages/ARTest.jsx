@@ -3101,6 +3101,14 @@ const ARTest = () => {
   const [isGizmoDragging, setIsGizmoDragging] = useState(false);
   const [gizmoReady, setGizmoReady] = useState(false);
 
+  // Point of Origin (Pivot) Editor State & Refs
+  const [isEditingOrigin, setIsEditingOrigin] = useState(false);
+  const [isOriginPopoverOpen, setIsOriginPopoverOpen] = useState(false);
+  const originHandleRef = useRef(null);
+  const originGuidesRef = useRef(null);
+  const activeOriginDragRef = useRef(null);
+  const commitOriginHandleDragRef = useRef(null);
+
   // =========================================================================
   // AR-TEST SCENE CONSTRUCTOR API HANDLERS (GOOGLE GEMINI & LLM VISION INPUT)
   // =========================================================================
@@ -5128,6 +5136,538 @@ const ARTest = () => {
     }
   }, [selectSceneObject, findThreeObject, transitionCamera]);
 
+  // =========================================================================
+  // POINT OF ORIGIN (PIVOT) ENGINE: MOVE, SNAP, RESET TO CENTER & ANIMATE
+  // =========================================================================
+  const selectedOriginContext = useMemo(() => {
+    if (selectedTargetType === 'geometry' && selectedGeometryId) {
+      const geom = additionalGeometries.find((g) => g.id === selectedGeometryId);
+      if (!geom) return null;
+      const raw = Array.isArray(geom.originOffset) ? geom.originOffset : [0, 0, 0];
+      const originOffset = [Number(raw[0]) || 0, Number(raw[1]) || 0, Number(raw[2]) || 0];
+      const isCustomOrigin = Math.abs(originOffset[0]) > 1e-4 || Math.abs(originOffset[1]) > 1e-4 || Math.abs(originOffset[2]) > 1e-4;
+      return {
+        type: 'geometry',
+        id: geom.id,
+        name: geom.name || 'Shape',
+        targetKey: `geometry:${geom.id}`,
+        originOffset,
+        animateFromOrigin: geom.animateFromOrigin !== false,
+        isCustomOrigin,
+        isGroup: false
+      };
+    }
+    if (selectedTargetType === 'text3d' && selectedText3DId) {
+      const txt = custom3DTexts.find((t) => t.id === selectedText3DId);
+      if (!txt) return null;
+      const raw = Array.isArray(txt.originOffset) ? txt.originOffset : [0, 0, 0];
+      const originOffset = [Number(raw[0]) || 0, Number(raw[1]) || 0, Number(raw[2]) || 0];
+      const isCustomOrigin = Math.abs(originOffset[0]) > 1e-4 || Math.abs(originOffset[1]) > 1e-4 || Math.abs(originOffset[2]) > 1e-4;
+      return {
+        type: 'text3d',
+        id: txt.id,
+        name: txt.name || txt.text || '3D Text',
+        targetKey: `text3d:${txt.id}`,
+        originOffset,
+        animateFromOrigin: txt.animateFromOrigin !== false,
+        isCustomOrigin,
+        isGroup: false
+      };
+    }
+    if (selectedTargetType === 'customModel' && selectedCustomModelId) {
+      const mod = customModels.find((m) => m.id === selectedCustomModelId);
+      if (!mod) return null;
+      const raw = Array.isArray(mod.originOffset) ? mod.originOffset : [0, 0, 0];
+      const originOffset = [Number(raw[0]) || 0, Number(raw[1]) || 0, Number(raw[2]) || 0];
+      const isCustomOrigin = Math.abs(originOffset[0]) > 1e-4 || Math.abs(originOffset[1]) > 1e-4 || Math.abs(originOffset[2]) > 1e-4;
+      return {
+        type: 'customModel',
+        id: mod.id,
+        name: mod.name || '3D Model',
+        targetKey: `customModel:${mod.id}`,
+        originOffset,
+        animateFromOrigin: mod.animateFromOrigin !== false,
+        isCustomOrigin,
+        isGroup: false
+      };
+    }
+    if (selectedTargetType === 'group' && selectedGroupId) {
+      const grp = sceneGroups.find((g) => g.id === selectedGroupId);
+      if (!grp) return null;
+      const center = computeObjectsCentroid(grp.itemIds || []);
+      const originOffset = [
+        Number(((grp.posX || 0) - center.x).toFixed(4)),
+        Number(((grp.posY || 0) - center.y).toFixed(4)),
+        Number(((grp.posZ || 0) - center.z).toFixed(4))
+      ];
+      const isCustomOrigin = Math.abs(originOffset[0]) > 1e-3 || Math.abs(originOffset[1]) > 1e-3 || Math.abs(originOffset[2]) > 1e-3;
+      return {
+        type: 'group',
+        id: grp.id,
+        name: grp.name || 'Group',
+        targetKey: `group:${grp.id}`,
+        originOffset,
+        animateFromOrigin: true,
+        isCustomOrigin,
+        isGroup: true
+      };
+    }
+    if (selectedTargetType === 'mesh' && selectedMeshUuid) {
+      const mesh = meshList.find((m) => m.uuid === selectedMeshUuid);
+      if (!mesh) return null;
+      const ovr = arData?.config?.meshOverrides?.[mesh.name] || arData?.config?.meshOverrides?.[mesh.uuid] || {};
+      const raw = Array.isArray(ovr.originOffset) ? ovr.originOffset : [0, 0, 0];
+      const originOffset = [Number(raw[0]) || 0, Number(raw[1]) || 0, Number(raw[2]) || 0];
+      const isCustomOrigin = Math.abs(originOffset[0]) > 1e-4 || Math.abs(originOffset[1]) > 1e-4 || Math.abs(originOffset[2]) > 1e-4;
+      return {
+        type: 'mesh',
+        id: mesh.uuid,
+        meshName: mesh.name,
+        name: mesh.name || 'Sub-Mesh',
+        targetKey: `mesh:${mesh.name || mesh.uuid}`,
+        originOffset,
+        animateFromOrigin: ovr.animateFromOrigin !== false,
+        isCustomOrigin,
+        isGroup: false
+      };
+    }
+    return null;
+  }, [
+    selectedTargetType,
+    selectedGeometryId,
+    selectedText3DId,
+    selectedCustomModelId,
+    selectedGroupId,
+    selectedMeshUuid,
+    additionalGeometries,
+    custom3DTexts,
+    customModels,
+    sceneGroups,
+    meshList,
+    arData,
+    computeObjectsCentroid
+  ]);
+
+  // Auto-exit origin editor if no origin-capable object is selected
+  useEffect(() => {
+    if (!selectedOriginContext) {
+      setIsEditingOrigin(false);
+      setIsOriginPopoverOpen(false);
+    }
+  }, [selectedOriginContext]);
+
+  // Computes unscaled local bounding box relative to geometric center (0,0,0) for single objects,
+  // or world bounding box for Scene Groups.
+  const computeOriginSnapBounds = useCallback((type, id) => {
+    if (type === 'group') {
+      const grp = sceneGroupsRef.current.find((g) => g.id === id);
+      const box = new THREE.Box3();
+      (grp?.itemIds || []).forEach((it) => {
+        const obj = findThreeObject(it.type, it.id);
+        if (obj) {
+          obj.updateMatrixWorld(true);
+          box.expandByObject(obj);
+        }
+      });
+      if (box.isEmpty()) return null;
+      const center = new THREE.Vector3();
+      box.getCenter(center);
+      return {
+        isWorld: true,
+        min: [box.min.x, box.min.y, box.min.z],
+        center: [center.x, center.y, center.z],
+        max: [box.max.x, box.max.y, box.max.z]
+      };
+    }
+
+    const obj = findThreeObject(type, id);
+    if (!obj) return null;
+    const applied = Array.isArray(obj.userData?.__appliedOriginOffset)
+      ? obj.userData.__appliedOriginOffset
+      : [0, 0, 0];
+    const ox = Number(applied[0]) || 0;
+    const oy = Number(applied[1]) || 0;
+    const oz = Number(applied[2]) || 0;
+
+    if ((type === 'geometry' || type === 'text3d' || type === 'mesh') && obj.geometry) {
+      obj.geometry.computeBoundingBox();
+      const bb = obj.geometry.boundingBox;
+      if (!bb || bb.isEmpty()) return null;
+      return {
+        isWorld: false,
+        min: [bb.min.x + ox, bb.min.y + oy, bb.min.z + oz],
+        center: [(bb.min.x + bb.max.x) * 0.5 + ox, (bb.min.y + bb.max.y) * 0.5 + oy, (bb.min.z + bb.max.z) * 0.5 + oz],
+        max: [bb.max.x + ox, bb.max.y + oy, bb.max.z + oz]
+      };
+    }
+
+    if (type === 'customModel') {
+      obj.updateMatrixWorld(true);
+      const invWrapper = new THREE.Matrix4().copy(obj.matrixWorld).invert();
+      const localBox = new THREE.Box3();
+      obj.traverse((node) => {
+        if (node.isMesh && node.geometry) {
+          node.geometry.computeBoundingBox();
+          if (node.geometry.boundingBox && !node.geometry.boundingBox.isEmpty()) {
+            const relMat = new THREE.Matrix4().multiplyMatrices(invWrapper, node.matrixWorld);
+            const tmpBox = node.geometry.boundingBox.clone().applyMatrix4(relMat);
+            localBox.union(tmpBox);
+          }
+        }
+      });
+      if (localBox.isEmpty()) return null;
+      return {
+        isWorld: false,
+        min: [localBox.min.x + ox, localBox.min.y + oy, localBox.min.z + oz],
+        center: [
+          (localBox.min.x + localBox.max.x) * 0.5 + ox,
+          (localBox.min.y + localBox.max.y) * 0.5 + oy,
+          (localBox.min.z + localBox.max.z) * 0.5 + oz
+        ],
+        max: [localBox.max.x + ox, localBox.max.y + oy, localBox.max.z + oz]
+      };
+    }
+    return null;
+  }, [findThreeObject]);
+
+  // Moves a Scene Group's pivot to `nextWorldPos` WITHOUT moving any member object
+  const applyNewGroupOrigin = useCallback((groupId, nextWorldPos, options = {}) => {
+    if (!groupId || !nextWorldPos) return;
+    if (!options.skipUndo) triggerUndoSnapshot();
+
+    const nx = Number(nextWorldPos.x.toFixed(4));
+    const ny = Number(nextWorldPos.y.toFixed(4));
+    const nz = Number(nextWorldPos.z.toFixed(4));
+
+    setSceneGroups((prev) =>
+      prev.map((g) => (g.id === groupId ? { ...g, posX: nx, posY: ny, posZ: nz } : g))
+    );
+
+    const sceneEl = document.querySelector('a-scene');
+    const pivot = sceneEl?.object3D?.getObjectByName?.(`starwear-group-pivot-${groupId}`);
+    if (pivot) {
+      pivot.position.set(nx, ny, nz);
+      pivot.updateMatrixWorld(true);
+      const mgr = animationManagerRef.current;
+      const grpKey = `group:${groupId}`;
+      if (mgr?.targets?.get(grpKey)) {
+        mgr.syncGroupPivotTransform(grpKey, pivot, { updateRestPose: true });
+      }
+    }
+
+    if (originHandleRef.current) {
+      originHandleRef.current.position.set(nx, ny, nz);
+      originHandleRef.current.updateMatrixWorld(true);
+    }
+  }, []);
+
+  // Moves/snaps an object's local Point of Origin while keeping the visible 3D object completely stationary!
+  const applyNewObjectOrigin = useCallback((type, id, nextLocalOrigin, options = {}) => {
+    if (!type || !id || !Array.isArray(nextLocalOrigin)) return;
+    const nx = Number(nextLocalOrigin[0]) || 0;
+    const ny = Number(nextLocalOrigin[1]) || 0;
+    const nz = Number(nextLocalOrigin[2]) || 0;
+
+    const obj = findThreeObject(type, id);
+    if (!obj) return;
+
+    const prevOrigin = Array.isArray(obj.userData?.__appliedOriginOffset)
+      ? obj.userData.__appliedOriginOffset
+      : (Array.isArray(obj.userData?.originOffset) ? obj.userData.originOffset : [0, 0, 0]);
+    const ox = Number(prevOrigin[0]) || 0;
+    const oy = Number(prevOrigin[1]) || 0;
+    const oz = Number(prevOrigin[2]) || 0;
+
+    const dLocal = new THREE.Vector3(nx - ox, ny - oy, nz - oz);
+    if (dLocal.lengthSq() < 1e-10 && !options.force) return;
+
+    if (!options.skipUndo) triggerUndoSnapshot();
+
+    // Compensate position in parent space: P_new = P_old + Q * (S * (o_new - o_old))
+    const q = obj.quaternion.clone();
+    const s = obj.scale.clone();
+    const deltaParent = dLocal.clone().multiply(s).applyQuaternion(q);
+    const nextPos = obj.position.clone().add(deltaParent);
+
+    // Apply immediately to live Three.js object (zero visual jump!)
+    if ((type === 'geometry' || type === 'text3d' || type === 'mesh') && obj.geometry) {
+      obj.geometry.translate(ox - nx, oy - ny, oz - nz);
+      obj.geometry.computeBoundingBox();
+      obj.geometry.computeBoundingSphere();
+    } else if (type === 'customModel') {
+      const innerScene = obj.children?.[0];
+      if (innerScene) {
+        const baseC = innerScene.userData?.__baseCenterOffset || [0, 0, 0];
+        innerScene.position.set(
+          -Number(baseC[0] || 0) - nx,
+          -Number(baseC[1] || 0) - ny,
+          -Number(baseC[2] || 0) - nz
+        );
+      }
+    }
+
+    const cleanOrigin = [
+      Number(nx.toFixed(4)),
+      Number(ny.toFixed(4)),
+      Number(nz.toFixed(4))
+    ];
+    obj.position.copy(nextPos);
+    obj.userData = obj.userData || {};
+    obj.userData.__appliedOriginOffset = cleanOrigin;
+    obj.userData.originOffset = cleanOrigin;
+    obj.updateMatrixWorld(true);
+
+    const cleanPos = {
+      posX: Number(nextPos.x.toFixed(4)),
+      posY: Number(nextPos.y.toFixed(4)),
+      posZ: Number(nextPos.z.toFixed(4))
+    };
+
+    let targetKey = null;
+    if (type === 'geometry') {
+      targetKey = `geometry:${id}`;
+      setAdditionalGeometries((prev) =>
+        prev.map((g) => (g.id === id ? { ...g, ...cleanPos, originOffset: cleanOrigin } : g))
+      );
+    } else if (type === 'text3d') {
+      targetKey = `text3d:${id}`;
+      setCustom3DTexts((prev) =>
+        prev.map((t) => (t.id === id ? { ...t, ...cleanPos, originOffset: cleanOrigin } : t))
+      );
+    } else if (type === 'customModel') {
+      targetKey = `customModel:${id}`;
+      setCustomModels((prev) =>
+        prev.map((m) => (m.id === id ? { ...m, ...cleanPos, originOffset: cleanOrigin } : m))
+      );
+    } else if (type === 'mesh') {
+      const meshMeta = meshList.find((m) => m.uuid === id);
+      const meshName = meshMeta?.name || obj.name || id;
+      targetKey = `mesh:${meshName}`;
+      setMeshList((prev) =>
+        prev.map((m) =>
+          m.uuid === id
+            ? { ...m, position: { x: cleanPos.posX, y: cleanPos.posY, z: cleanPos.posZ }, originOffset: cleanOrigin }
+            : m
+        )
+      );
+      setArData((prev) => {
+        if (!prev) return prev;
+        const currentOverrides = prev.config?.meshOverrides || {};
+        const existingOvr = currentOverrides[meshName] || currentOverrides[id] || {};
+        return {
+          ...prev,
+          config: {
+            ...(prev.config || {}),
+            meshOverrides: {
+              ...currentOverrides,
+              [meshName]: {
+                ...existingOvr,
+                position: { x: cleanPos.posX, y: cleanPos.posY, z: cleanPos.posZ },
+                originOffset: cleanOrigin
+              }
+            }
+          }
+        };
+      });
+    }
+
+    if (targetKey && animationManagerRef.current) {
+      animationManagerRef.current.shiftTargetOrigin(targetKey, [deltaParent.x, deltaParent.y, deltaParent.z]);
+    }
+
+    if (originHandleRef.current) {
+      const worldP = obj.getWorldPosition(new THREE.Vector3());
+      originHandleRef.current.position.copy(worldP);
+      originHandleRef.current.updateMatrixWorld(true);
+    }
+  }, [findThreeObject, meshList]);
+
+  const snapOriginToAxis = useCallback((axisIndex, align) => {
+    if (!selectedOriginContext) return;
+    const { type, id, originOffset, isGroup } = selectedOriginContext;
+    const bounds = computeOriginSnapBounds(type, id);
+    if (!bounds) return;
+
+    if (isGroup && bounds.isWorld) {
+      const grp = sceneGroupsRef.current.find((g) => g.id === id);
+      if (!grp) return;
+      const coords = [grp.posX || 0, grp.posY || 0, grp.posZ || 0];
+      coords[axisIndex] = align === 'min' ? bounds.min[axisIndex] : align === 'max' ? bounds.max[axisIndex] : bounds.center[axisIndex];
+      applyNewGroupOrigin(id, new THREE.Vector3(coords[0], coords[1], coords[2]));
+      return;
+    }
+
+    const next = [...originOffset];
+    next[axisIndex] = align === 'min' ? bounds.min[axisIndex] : align === 'max' ? bounds.max[axisIndex] : 0;
+    applyNewObjectOrigin(type, id, next);
+  }, [selectedOriginContext, computeOriginSnapBounds, applyNewGroupOrigin, applyNewObjectOrigin]);
+
+  const snapOriginToPreset = useCallback((preset) => {
+    if (!selectedOriginContext) return;
+    const { type, id, isGroup } = selectedOriginContext;
+
+    if (preset === 'worldOrigin') {
+      if (isGroup) {
+        applyNewGroupOrigin(id, new THREE.Vector3(0, 0, 0));
+        return;
+      }
+      const obj = findThreeObject(type, id);
+      if (!obj) return;
+      obj.updateMatrixWorld(true);
+      const invWorld = new THREE.Matrix4().copy(obj.matrixWorld).invert();
+      const localDelta = new THREE.Vector3(0, 0, 0).applyMatrix4(invWorld);
+      const cur = selectedOriginContext.originOffset;
+      applyNewObjectOrigin(type, id, [cur[0] + localDelta.x, cur[1] + localDelta.y, cur[2] + localDelta.z]);
+      return;
+    }
+
+    const bounds = computeOriginSnapBounds(type, id);
+    if (isGroup) {
+      if (!bounds) return;
+      if (preset === 'center') {
+        applyNewGroupOrigin(id, new THREE.Vector3(bounds.center[0], bounds.center[1], bounds.center[2]));
+      } else if (preset === 'bottomCenter') {
+        applyNewGroupOrigin(id, new THREE.Vector3(bounds.center[0], bounds.min[1], bounds.center[2]));
+      } else if (preset === 'topCenter') {
+        applyNewGroupOrigin(id, new THREE.Vector3(bounds.center[0], bounds.max[1], bounds.center[2]));
+      }
+      return;
+    }
+
+    if (preset === 'center') {
+      applyNewObjectOrigin(type, id, [0, 0, 0]);
+    } else if (preset === 'bottomCenter' && bounds) {
+      applyNewObjectOrigin(type, id, [0, bounds.min[1], 0]);
+    } else if (preset === 'topCenter' && bounds) {
+      applyNewObjectOrigin(type, id, [0, bounds.max[1], 0]);
+    }
+  }, [selectedOriginContext, computeOriginSnapBounds, findThreeObject, applyNewGroupOrigin, applyNewObjectOrigin]);
+
+  const snapOriginToOtherObject = useCallback((otherType, otherId) => {
+    if (!selectedOriginContext || !otherType || !otherId) return;
+    const otherObj = findThreeObject(otherType, otherId);
+    if (!otherObj) return;
+    otherObj.updateMatrixWorld(true);
+    const otherBox = new THREE.Box3().setFromObject(otherObj);
+    const otherCenter = otherBox.isEmpty()
+      ? otherObj.getWorldPosition(new THREE.Vector3())
+      : otherBox.getCenter(new THREE.Vector3());
+
+    if (selectedOriginContext.isGroup) {
+      applyNewGroupOrigin(selectedOriginContext.id, otherCenter);
+      return;
+    }
+
+    const selfObj = findThreeObject(selectedOriginContext.type, selectedOriginContext.id);
+    if (!selfObj) return;
+    selfObj.updateMatrixWorld(true);
+    const invWorld = new THREE.Matrix4().copy(selfObj.matrixWorld).invert();
+    const localDelta = otherCenter.clone().applyMatrix4(invWorld);
+    const cur = selectedOriginContext.originOffset;
+    applyNewObjectOrigin(selectedOriginContext.type, selectedOriginContext.id, [
+      cur[0] + localDelta.x,
+      cur[1] + localDelta.y,
+      cur[2] + localDelta.z
+    ]);
+  }, [selectedOriginContext, findThreeObject, applyNewGroupOrigin, applyNewObjectOrigin]);
+
+  const handleToggleAnimateFromOrigin = useCallback((targetKeyOrNull, enabled) => {
+    const val = Boolean(enabled);
+    const resolvedKey = targetKeyOrNull || selectedOriginContext?.targetKey;
+    if (!resolvedKey) return;
+
+    if (resolvedKey.startsWith('geometry:')) {
+      const id = resolvedKey.slice('geometry:'.length);
+      setAdditionalGeometries((prev) =>
+        prev.map((g) => (g.id === id ? { ...g, animateFromOrigin: val } : g))
+      );
+    } else if (resolvedKey.startsWith('text3d:')) {
+      const id = resolvedKey.slice('text3d:'.length);
+      setCustom3DTexts((prev) =>
+        prev.map((t) => (t.id === id ? { ...t, animateFromOrigin: val } : t))
+      );
+    } else if (resolvedKey.startsWith('customModel:')) {
+      const id = resolvedKey.slice('customModel:'.length);
+      setCustomModels((prev) =>
+        prev.map((m) => (m.id === id ? { ...m, animateFromOrigin: val } : m))
+      );
+    } else if (resolvedKey.startsWith('mesh:')) {
+      const meshName = resolvedKey.slice('mesh:'.length);
+      setArData((prev) => {
+        if (!prev) return prev;
+        const currentOverrides = prev.config?.meshOverrides || {};
+        const existingOvr = currentOverrides[meshName] || {};
+        return {
+          ...prev,
+          config: {
+            ...(prev.config || {}),
+            meshOverrides: {
+              ...currentOverrides,
+              [meshName]: {
+                ...existingOvr,
+                animateFromOrigin: val
+              }
+            }
+          }
+        };
+      });
+    }
+
+    if (animationManagerRef.current) {
+      animationManagerRef.current.setAnimateFromOrigin(resolvedKey, val);
+    }
+  }, [selectedOriginContext]);
+
+  const handleQuickAnimateFromOrigin = useCallback((presetId) => {
+    if (!selectedOriginContext || !animationManagerRef.current) return;
+    const mgr = animationManagerRef.current;
+    const tk = selectedOriginContext.targetKey;
+    triggerUndoSnapshot();
+    handleToggleAnimateFromOrigin(tk, true);
+    mgr.addToTimeline(tk);
+    mgr.applyQuickPreset(tk, presetId, { mode: 'merge' });
+    setSelectedAnimTargetKey(tk);
+    setIsEditingOrigin(false);
+    setIsOriginPopoverOpen(false);
+    setIsTimelineOpen(true);
+    mgr.play();
+    setSaveSuccessMsg(`Animating "${selectedOriginContext.name}" from its Point of Origin`);
+    setTimeout(() => setSaveSuccessMsg(''), 3500);
+  }, [selectedOriginContext, handleToggleAnimateFromOrigin]);
+
+  const commitOriginHandleDrag = useCallback(() => {
+    const dragInfo = activeOriginDragRef.current;
+    const handle = originHandleRef.current;
+    if (!dragInfo || !handle) return;
+
+    const { type, id, targetObj, isGroup } = dragInfo;
+    const handleWorld = handle.position.clone();
+
+    if (isGroup) {
+      applyNewGroupOrigin(id, handleWorld, { skipUndo: true });
+      activeOriginDragRef.current = null;
+      return;
+    }
+
+    if (targetObj) {
+      targetObj.updateMatrixWorld(true);
+      const invWorld = new THREE.Matrix4().copy(targetObj.matrixWorld).invert();
+      const localDelta = handleWorld.clone().applyMatrix4(invWorld);
+      const prevOrigin = Array.isArray(targetObj.userData?.__appliedOriginOffset)
+        ? targetObj.userData.__appliedOriginOffset
+        : [0, 0, 0];
+      const nextLocal = [
+        (Number(prevOrigin[0]) || 0) + localDelta.x,
+        (Number(prevOrigin[1]) || 0) + localDelta.y,
+        (Number(prevOrigin[2]) || 0) + localDelta.z
+      ];
+      applyNewObjectOrigin(type, id, nextLocal, { skipUndo: true });
+    }
+    activeOriginDragRef.current = null;
+  }, [applyNewGroupOrigin, applyNewObjectOrigin]);
+
+  commitOriginHandleDragRef.current = commitOriginHandleDrag;
+
   const currentSelectedObjectInfo = useMemo(() => {
     if (selectedTargetType === 'group' && selectedGroupId) {
       const groupItem = sceneGroups.find((g) => g.id === selectedGroupId);
@@ -5631,6 +6171,27 @@ const ARTest = () => {
                 return;
               }
               if (ovr.position) node.position.set(ovr.position.x, ovr.position.y, ovr.position.z);
+              if (Array.isArray(ovr.originOffset) && node.isMesh && node.geometry) {
+                const prevOx = Array.isArray(node.userData?.__appliedOriginOffset) ? node.userData.__appliedOriginOffset : [0, 0, 0];
+                const nx = Number(ovr.originOffset[0]) || 0;
+                const ny = Number(ovr.originOffset[1]) || 0;
+                const nz = Number(ovr.originOffset[2]) || 0;
+                if (
+                  Math.abs(prevOx[0] - nx) > 1e-6 ||
+                  Math.abs(prevOx[1] - ny) > 1e-6 ||
+                  Math.abs(prevOx[2] - nz) > 1e-6
+                ) {
+                  node.geometry.translate(prevOx[0] - nx, prevOx[1] - ny, prevOx[2] - nz);
+                  node.geometry.computeBoundingBox();
+                  node.geometry.computeBoundingSphere();
+                }
+                node.userData.__appliedOriginOffset = [nx, ny, nz];
+                node.userData.originOffset = [nx, ny, nz];
+                node.userData.__isCentered = true;
+              }
+              if (ovr.animateFromOrigin !== undefined) {
+                node.userData.animateFromOrigin = ovr.animateFromOrigin !== false;
+              }
               if (ovr.rotation) {
                 node.rotation.set(
                   ((ovr.rotation.x || 0) * Math.PI) / 180,
@@ -6133,7 +6694,18 @@ const ARTest = () => {
           if (isDragging) {
             triggerUndoSnapshot();
             const targetObj = tc.object;
-            if (targetObj && (targetObj.userData?.isGroupPivot || targetObj.userData?.isMultiPivot)) {
+            if (targetObj && targetObj.userData?.isOriginHandle) {
+              const { originTargetType, originTargetId } = targetObj.userData;
+              const realTarget = originTargetType === 'group'
+                ? null
+                : findThreeObject(originTargetType, originTargetId);
+              activeOriginDragRef.current = {
+                type: originTargetType,
+                id: originTargetId,
+                targetObj: realTarget,
+                isGroup: originTargetType === 'group'
+              };
+            } else if (targetObj && (targetObj.userData?.isGroupPivot || targetObj.userData?.isMultiPivot)) {
               threeScene.updateMatrixWorld(true);
               targetObj.updateMatrixWorld(true);
               const startPivotMatrix = targetObj.matrixWorld.clone();
@@ -6175,7 +6747,9 @@ const ARTest = () => {
               };
             }
           } else {
-            if (activeGroupDragRef.current) {
+            if (activeOriginDragRef.current) {
+              commitOriginHandleDragRef.current?.();
+            } else if (activeGroupDragRef.current) {
               const { pivot, members, groupId } = activeGroupDragRef.current;
               commitMemberTransformsToState(members);
               if (groupId) {
@@ -6243,7 +6817,18 @@ const ARTest = () => {
 
         tc.addEventListener('objectChange', () => {
           if (tc.object) {
-            if (activeGroupDragRef.current && (tc.object.userData?.isGroupPivot || tc.object.userData?.isMultiPivot)) {
+            if (tc.object.userData?.isOriginHandle) {
+              // Update live guide line between geometric center and dragged origin handle
+              const guides = originGuidesRef.current;
+              const line = guides?.getObjectByName?.('starwear-origin-guide-line');
+              const centerPos = guides?.userData?.geomCenterWorld;
+              if (line && centerPos && line.geometry?.attributes?.position) {
+                const posAttr = line.geometry.attributes.position;
+                posAttr.setXYZ(0, centerPos.x, centerPos.y, centerPos.z);
+                posAttr.setXYZ(1, tc.object.position.x, tc.object.position.y, tc.object.position.z);
+                posAttr.needsUpdate = true;
+              }
+            } else if (activeGroupDragRef.current && (tc.object.userData?.isGroupPivot || tc.object.userData?.isMultiPivot)) {
               const { pivot, members } = activeGroupDragRef.current;
               pivot.updateMatrixWorld(true);
               const currentPivotWorld = pivot.matrixWorld;
@@ -6338,17 +6923,18 @@ const ARTest = () => {
     const tc = transformControlsRef.current;
     if (!tc) return;
     try {
-      tc.setMode(gizmoMode);
-      tc.setSpace(gizmoSpace);
-      if (gizmoMode === 'translate') {
+      const effectiveMode = isEditingOrigin ? 'translate' : gizmoMode;
+      tc.setMode(effectiveMode);
+      tc.setSpace(isEditingOrigin ? 'local' : gizmoSpace);
+      if (effectiveMode === 'translate') {
         tc.setTranslationSnap(gizmoSnap);
-      } else if (gizmoMode === 'rotate') {
+      } else if (effectiveMode === 'rotate') {
         tc.setRotationSnap(gizmoSnap ? (15 * Math.PI) / 180 : null);
-      } else if (gizmoMode === 'scale') {
+      } else if (effectiveMode === 'scale') {
         tc.setScaleSnap(gizmoSnap ? 0.1 : null);
       }
     } catch { }
-  }, [gizmoMode, gizmoSpace, gizmoSnap]);
+  }, [gizmoMode, gizmoSpace, gizmoSnap, isEditingOrigin]);
 
   // Dynamically Attach/Detach TransformControls to Active Target Object with Async Resilience
   useEffect(() => {
@@ -6493,6 +7079,139 @@ const ARTest = () => {
       return false;
     };
 
+    const cleanupOriginVisuals = () => {
+      const sEl = document.querySelector('a-scene');
+      const tScene = sEl?.object3D;
+      if (originHandleRef.current) {
+        if (tScene) tScene.remove(originHandleRef.current);
+        originHandleRef.current.traverse?.((n) => {
+          if (n.geometry) n.geometry.dispose();
+          if (n.material) n.material.dispose();
+        });
+        originHandleRef.current = null;
+      }
+      if (originGuidesRef.current) {
+        if (tScene) tScene.remove(originGuidesRef.current);
+        originGuidesRef.current.traverse?.((n) => {
+          if (n.geometry) n.geometry.dispose();
+          if (n.material) n.material.dispose();
+        });
+        originGuidesRef.current = null;
+      }
+    };
+
+    const buildOriginHandleAndGuides = (targetObj, ctx, threeScene) => {
+      cleanupOriginVisuals();
+      if (!targetObj || !ctx || !threeScene) return null;
+
+      targetObj.updateMatrixWorld(true);
+      const originWorld = targetObj.getWorldPosition(new THREE.Vector3());
+
+      // Visual 3D Origin Pivot Handle (amber core + 3-axis crosshair, always visible through solid meshes)
+      const handle = new THREE.Group();
+      handle.name = 'starwear-origin-edit-handle';
+      handle.userData = {
+        isOriginHandle: true,
+        originTargetType: ctx.type,
+        originTargetId: ctx.id
+      };
+
+      const coreMesh = new THREE.Mesh(
+        new THREE.SphereGeometry(0.032, 16, 16),
+        new THREE.MeshBasicMaterial({ color: 0xf59e0b, depthTest: false, transparent: true, opacity: 0.95 })
+      );
+      coreMesh.renderOrder = 999;
+      handle.add(coreMesh);
+
+      const ringGeo = new THREE.RingGeometry(0.045, 0.056, 28);
+      const ringMat = new THREE.MeshBasicMaterial({ color: 0xfef3c7, side: THREE.DoubleSide, depthTest: false, transparent: true, opacity: 0.9 });
+      const ringXY = new THREE.Mesh(ringGeo, ringMat);
+      ringXY.renderOrder = 999;
+      const ringXZ = new THREE.Mesh(ringGeo.clone(), ringMat.clone());
+      ringXZ.rotation.x = Math.PI / 2;
+      ringXZ.renderOrder = 999;
+      handle.add(ringXY, ringXZ);
+
+      handle.position.copy(originWorld);
+      handle.quaternion.copy(targetObj.getWorldQuaternion(new THREE.Quaternion()));
+      threeScene.add(handle);
+      handle.updateMatrixWorld(true);
+      originHandleRef.current = handle;
+
+      // Visual Bounding Box & Center Guide Line
+      const guides = new THREE.Group();
+      guides.name = 'starwear-origin-snap-guides';
+
+      const worldBox = new THREE.Box3();
+      if (ctx.isGroup) {
+        const grp = sceneGroupsRef.current.find((g) => g.id === ctx.id);
+        (grp?.itemIds || []).forEach((it) => {
+          const mObj = findThreeObject(it.type, it.id);
+          if (mObj) {
+            mObj.updateMatrixWorld(true);
+            worldBox.expandByObject(mObj);
+          }
+        });
+      } else {
+        worldBox.setFromObject(targetObj);
+      }
+
+      const geomCenterWorld = worldBox.isEmpty()
+        ? originWorld.clone()
+        : worldBox.getCenter(new THREE.Vector3());
+      guides.userData = { geomCenterWorld };
+
+      if (!worldBox.isEmpty()) {
+        const boxHelper = new THREE.Box3Helper(worldBox, 0xf59e0b);
+        if (boxHelper.material) {
+          boxHelper.material.transparent = true;
+          boxHelper.material.opacity = 0.45;
+          boxHelper.material.depthTest = false;
+        }
+        boxHelper.renderOrder = 997;
+        guides.add(boxHelper);
+
+        // Cyan geometric center marker dot
+        const centerDot = new THREE.Mesh(
+          new THREE.SphereGeometry(0.02, 12, 12),
+          new THREE.MeshBasicMaterial({ color: 0x22d3ee, depthTest: false, transparent: true, opacity: 0.9 })
+        );
+        centerDot.position.copy(geomCenterWorld);
+        centerDot.renderOrder = 998;
+        guides.add(centerDot);
+
+        // Subtle snap dots at the 6 bounding box face centers
+        const facePoints = [
+          new THREE.Vector3(worldBox.min.x, geomCenterWorld.y, geomCenterWorld.z),
+          new THREE.Vector3(worldBox.max.x, geomCenterWorld.y, geomCenterWorld.z),
+          new THREE.Vector3(geomCenterWorld.x, worldBox.min.y, geomCenterWorld.z),
+          new THREE.Vector3(geomCenterWorld.x, worldBox.max.y, geomCenterWorld.z),
+          new THREE.Vector3(geomCenterWorld.x, geomCenterWorld.y, worldBox.min.z),
+          new THREE.Vector3(geomCenterWorld.x, geomCenterWorld.y, worldBox.max.z)
+        ];
+        const snapDotGeo = new THREE.SphereGeometry(0.013, 10, 10);
+        const snapDotMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24, depthTest: false, transparent: true, opacity: 0.7 });
+        facePoints.forEach((pt) => {
+          const dot = new THREE.Mesh(snapDotGeo, snapDotMat);
+          dot.position.copy(pt);
+          dot.renderOrder = 998;
+          guides.add(dot);
+        });
+      }
+
+      const lineGeo = new THREE.BufferGeometry().setFromPoints([geomCenterWorld, originWorld]);
+      const lineMat = new THREE.LineBasicMaterial({ color: 0xf59e0b, depthTest: false, transparent: true, opacity: 0.85 });
+      const guideLine = new THREE.Line(lineGeo, lineMat);
+      guideLine.name = 'starwear-origin-guide-line';
+      guideLine.renderOrder = 998;
+      guides.add(guideLine);
+
+      threeScene.add(guides);
+      guides.updateMatrixWorld(true);
+      originGuidesRef.current = guides;
+      return handle;
+    };
+
     const applyAttachment = (targetObj) => {
       if (cancelled || !targetObj) return false;
 
@@ -6500,6 +7219,7 @@ const ARTest = () => {
       const sceneEl = document.querySelector('a-scene');
       const threeScene = sceneEl?.object3D;
       if (!targetObj.parent || !isInSceneGraph(targetObj, threeScene)) {
+        cleanupOriginVisuals();
         tc.detach();
         window.__activeGizmoTarget = null;
         const h = tc.getHelper ? tc.getHelper() : tc;
@@ -6536,8 +7256,16 @@ const ARTest = () => {
         }
       }
 
-      tc.attach(targetObj);
-      window.__activeGizmoTarget = targetObj;
+      let attachTarget = targetObj;
+      if (isEditingOrigin && selectedOriginContext && !isRenderPreviewActive && !faceSketchStudioOpen) {
+        const handle = buildOriginHandleAndGuides(targetObj, selectedOriginContext, threeScene);
+        if (handle) attachTarget = handle;
+      } else {
+        cleanupOriginVisuals();
+      }
+
+      tc.attach(attachTarget);
+      window.__activeGizmoTarget = attachTarget;
       const helper = tc.getHelper ? tc.getHelper() : tc;
       if (helper) {
         helper.visible = !faceSketchStudioOpen && !isRenderPreviewActive;
@@ -6601,6 +7329,7 @@ const ARTest = () => {
     return () => {
       cancelled = true;
       if (retryInterval) clearInterval(retryInterval);
+      cleanupOriginVisuals();
       if (sceneEl) {
         sceneEl.removeEventListener('model-loaded', onModelLoadedEvent);
         sceneEl.removeEventListener('custom-model-loaded', onModelLoadedEvent);
@@ -6608,7 +7337,7 @@ const ARTest = () => {
       window.removeEventListener('starwear-custom-model-loaded', onModelLoadedEvent);
       window.removeEventListener('starwear-scene-objects-updated', onModelLoadedEvent);
     };
-  }, [gizmoReady, selectedTargetType, selectedGroupId, selectedObjects, sceneGroups, selectedCustomModelId, selectedText3DId, selectedLightId, selectedGeometryId, selectedMeshUuid, selectedScatterLayerId, scatterLayers, customModels, custom3DTexts, customLights, additionalGeometries, computeObjectsCentroid]);
+  }, [gizmoReady, isEditingOrigin, selectedOriginContext, isRenderPreviewActive, faceSketchStudioOpen, selectedTargetType, selectedGroupId, selectedObjects, sceneGroups, selectedCustomModelId, selectedText3DId, selectedLightId, selectedGeometryId, selectedMeshUuid, selectedScatterLayerId, scatterLayers, customModels, custom3DTexts, customLights, additionalGeometries, computeObjectsCentroid, findThreeObject]);
 
   // Temporarily hide TransformControls while Face Sketch & Extrude Studio or Render Preview is open
   useEffect(() => {
@@ -7897,15 +8626,28 @@ const ARTest = () => {
       }
 
       if (k === 'w') {
+        setIsEditingOrigin(false);
         setGizmoMode('translate');
       } else if (k === 'e') {
+        setIsEditingOrigin(false);
         setGizmoMode('rotate');
       } else if (k === 'r') {
+        setIsEditingOrigin(false);
         setGizmoMode('scale');
+      } else if (k === 'o' && selectedOriginContext) {
+        setIsEditingOrigin((prev) => {
+          const next = !prev;
+          setIsOriginPopoverOpen(next);
+          return next;
+        });
       } else if (k === 'q') {
+        setIsEditingOrigin(false);
         setGizmoMode((prev) => (prev === 'translate' ? 'rotate' : prev === 'rotate' ? 'scale' : 'translate'));
       } else if (e.key === 'Escape') {
-        if (faceSketchStudioOpen) {
+        if (isEditingOrigin || isOriginPopoverOpen) {
+          setIsEditingOrigin(false);
+          setIsOriginPopoverOpen(false);
+        } else if (faceSketchStudioOpen) {
           setFaceSketchStudioOpen(false);
         } else {
           clearSelectionAndDetachGizmo();
@@ -7924,7 +8666,7 @@ const ARTest = () => {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [faceSketchStudioOpen, selectedMeshUuid, focusCameraOnMesh, focusCameraOnSelectedObject, clearSelectionAndDetachGizmo, selectedGroupId, selectedObjects, handleUngroup, handleCreateGroupFromSelection, selectedTargetType, selectedGeometryId, selectedCustomModelId, selectedText3DId, selectedLightId, selectedScatterLayerId, handleDuplicateScatterLayer, handleDuplicateGroup, handleUndo, handleRedo]);
+  }, [faceSketchStudioOpen, isEditingOrigin, isOriginPopoverOpen, selectedOriginContext, selectedMeshUuid, focusCameraOnMesh, focusCameraOnSelectedObject, clearSelectionAndDetachGizmo, selectedGroupId, selectedObjects, handleUngroup, handleCreateGroupFromSelection, selectedTargetType, selectedGeometryId, selectedCustomModelId, selectedText3DId, selectedLightId, selectedScatterLayerId, handleDuplicateScatterLayer, handleDuplicateGroup, handleUndo, handleRedo]);
 
   // Target Marker Alignment & Calibration Actions
   const MARKER_PRESETS = [
@@ -21670,6 +22412,12 @@ const ARTest = () => {
               onSelectTargetKey={handleSelectAnimTargetKey}
               onBeforeMutate={triggerUndoSnapshot}
               onOpenTimeline={() => setIsTimelineOpen(true)}
+              onToggleAnimateFromOrigin={(tk, enabled) => handleToggleAnimateFromOrigin(tk, enabled)}
+              onOpenOriginControls={(tk) => {
+                if (tk) handleSelectAnimTargetKey(tk);
+                setIsEditingOrigin(true);
+                setIsOriginPopoverOpen(true);
+              }}
             />
           )}
 
@@ -25748,9 +26496,9 @@ const ARTest = () => {
               <div className="flex items-center gap-0.5 bg-black/60 p-0.5 rounded-lg border border-neutral-800 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setGizmoMode('translate')}
+                  onClick={() => { setIsEditingOrigin(false); setGizmoMode('translate'); }}
                   title="Translate / Move (W)"
-                  className={`px-2.5 py-1 rounded text-xs font-semibold flex items-center gap-1 transition-all ${gizmoMode === 'translate'
+                  className={`px-2.5 py-1 rounded text-xs font-semibold flex items-center gap-1 transition-all ${!isEditingOrigin && gizmoMode === 'translate'
                     ? 'bg-indigo-600 text-white shadow-sm'
                     : 'text-neutral-400 hover:text-white hover:bg-neutral-800'
                     }`}
@@ -25761,9 +26509,9 @@ const ARTest = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setGizmoMode('rotate')}
+                  onClick={() => { setIsEditingOrigin(false); setGizmoMode('rotate'); }}
                   title="Rotate / Turn (E)"
-                  className={`px-2.5 py-1 rounded text-xs font-semibold flex items-center gap-1 transition-all ${gizmoMode === 'rotate'
+                  className={`px-2.5 py-1 rounded text-xs font-semibold flex items-center gap-1 transition-all ${!isEditingOrigin && gizmoMode === 'rotate'
                     ? 'bg-indigo-600 text-white shadow-sm'
                     : 'text-neutral-400 hover:text-white hover:bg-neutral-800'
                     }`}
@@ -25774,9 +26522,9 @@ const ARTest = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setGizmoMode('scale')}
+                  onClick={() => { setIsEditingOrigin(false); setGizmoMode('scale'); }}
                   title="Scale / Resize (R)"
-                  className={`px-2.5 py-1 rounded text-xs font-semibold flex items-center gap-1 transition-all ${gizmoMode === 'scale'
+                  className={`px-2.5 py-1 rounded text-xs font-semibold flex items-center gap-1 transition-all ${!isEditingOrigin && gizmoMode === 'scale'
                     ? 'bg-indigo-600 text-white shadow-sm'
                     : 'text-neutral-400 hover:text-white hover:bg-neutral-800'
                     }`}
@@ -25786,6 +26534,36 @@ const ARTest = () => {
                   <span className="text-[10px] font-mono opacity-60">R</span>
                 </button>
               </div>
+
+              {/* Point of Origin (Pivot) Controls Toggle */}
+              {selectedOriginContext && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!isOriginPopoverOpen) {
+                      setIsOriginPopoverOpen(true);
+                      setIsEditingOrigin(true);
+                    } else {
+                      setIsOriginPopoverOpen(false);
+                      setIsEditingOrigin(false);
+                    }
+                  }}
+                  title="Move, snap, or reset the selected object's Point of Origin / Pivot (O)"
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 border transition-all cursor-pointer shrink-0 ${isEditingOrigin || isOriginPopoverOpen
+                    ? 'bg-amber-500 text-black border-amber-300 shadow-md ring-2 ring-amber-400/50'
+                    : selectedOriginContext.isCustomOrigin
+                      ? 'bg-amber-950/70 hover:bg-amber-900/70 border-amber-500/60 text-amber-200'
+                      : 'bg-black/60 hover:bg-neutral-800 border-neutral-700 text-neutral-300 hover:text-white'
+                    }`}
+                >
+                  <span className="material-symbols-outlined text-sm">my_location</span>
+                  <span className="hidden sm:inline">Origin</span>
+                  {selectedOriginContext.isCustomOrigin && !isEditingOrigin && (
+                    <span className="w-1.5 h-1.5 rounded-full bg-amber-400" title="Custom Point of Origin active" />
+                  )}
+                  <span className="text-[10px] font-mono opacity-60">O</span>
+                </button>
+              )}
 
               {/* Coordinate Space Toggle */}
               <button
@@ -25920,6 +26698,250 @@ const ARTest = () => {
                   </button>
                 </div>
               )}
+            </div>
+          )}
+
+          {/* Floating Point of Origin (Pivot) Popover Panel (outside overflow-x-auto toolbar so never clipped) */}
+          {!isRenderPreviewActive && isOriginPopoverOpen && selectedOriginContext && (
+            <div
+              className="pointer-events-auto w-80 max-w-[92vw] rounded-xl bg-neutral-950/95 backdrop-blur-md border border-amber-500/45 shadow-2xl p-3.5 space-y-3 text-xs text-neutral-200"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Header */}
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-neutral-800">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="material-symbols-outlined text-sm text-amber-400">my_location</span>
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-white truncate">Point of Origin</div>
+                    <div className="text-[10px] text-neutral-400 truncate">
+                      {selectedOriginContext.name} • {selectedOriginContext.isCustomOrigin ? 'Custom Pivot' : 'Centered'}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => snapOriginToPreset('center')}
+                    disabled={!selectedOriginContext.isCustomOrigin}
+                    className="px-2 py-1 rounded-md bg-teal-500/20 hover:bg-teal-500/35 disabled:opacity-35 disabled:cursor-not-allowed border border-teal-400/40 text-teal-200 text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                    title="Put Point of Origin back in the exact geometric center"
+                  >
+                    <span className="material-symbols-outlined text-xs">filter_center_focus</span>
+                    <span>Center</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsEditingOrigin(false);
+                      setIsOriginPopoverOpen(false);
+                    }}
+                    className="w-6 h-6 rounded-md hover:bg-neutral-800 text-neutral-400 hover:text-white flex items-center justify-center cursor-pointer"
+                    title="Done editing origin (Esc)"
+                  >
+                    <span className="material-symbols-outlined text-sm">close</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Interactive 3D Drag Toggle */}
+              <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-amber-950/25 border border-amber-500/30">
+                <div className="min-w-0">
+                  <div className="text-[11px] font-bold text-amber-200">
+                    {isEditingOrigin ? 'Dragging Origin Active' : 'Move Origin in 3D'}
+                  </div>
+                  <div className="text-[10px] text-neutral-400 leading-tight">
+                    {isEditingOrigin
+                      ? 'Drag the 3D arrows to reposition origin without moving the object'
+                      : 'Enable to freely drag the pivot handle in the viewport'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsEditingOrigin((prev) => !prev)}
+                  className={`px-2.5 py-1 rounded-md text-[10px] font-bold shrink-0 cursor-pointer transition-colors ${isEditingOrigin
+                    ? 'bg-amber-500 text-black hover:bg-amber-400'
+                    : 'bg-neutral-800 text-neutral-200 hover:bg-neutral-700 border border-neutral-700'
+                    }`}
+                >
+                  {isEditingOrigin ? 'Done' : 'Move'}
+                </button>
+              </div>
+
+              {/* 3-Axis Bounding Box Snapper (27 Anchor Points) */}
+              <div className="space-y-1.5">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-400">
+                  Snap Origin to Bounds
+                </span>
+                <div className="space-y-1">
+                  {[
+                    { axis: 'X', idx: 0, labels: ['Left', 'Center', 'Right'] },
+                    { axis: 'Y', idx: 1, labels: ['Bottom', 'Center', 'Top'] },
+                    { axis: 'Z', idx: 2, labels: ['Back', 'Center', 'Front'] }
+                  ].map(({ axis, idx, labels }) => (
+                    <div key={axis} className="grid grid-cols-[20px_1fr_1fr_1fr] items-center gap-1">
+                      <span className="text-[10px] font-mono font-bold text-neutral-400">{axis}</span>
+                      {(['min', 'center', 'max']).map((align, aIdx) => (
+                        <button
+                          key={align}
+                          type="button"
+                          onClick={() => snapOriginToAxis(idx, align)}
+                          className="py-1 px-1.5 rounded bg-neutral-900 hover:bg-amber-500/20 border border-neutral-800 hover:border-amber-500/50 text-[10px] font-semibold text-neutral-300 hover:text-amber-200 transition-colors cursor-pointer"
+                        >
+                          {labels[aIdx]}
+                        </button>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* One-Click Presets */}
+              <div className="grid grid-cols-3 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => snapOriginToPreset('bottomCenter')}
+                  className="py-1.5 px-2 rounded-lg bg-neutral-900 hover:bg-amber-950/50 border border-neutral-800 hover:border-amber-500/40 text-[10px] font-semibold text-neutral-200 cursor-pointer transition-colors"
+                  title="Snap origin to Bottom Center (great for scaling upward or tilting from base)"
+                >
+                  Bottom Base
+                </button>
+                <button
+                  type="button"
+                  onClick={() => snapOriginToPreset('topCenter')}
+                  className="py-1.5 px-2 rounded-lg bg-neutral-900 hover:bg-amber-950/50 border border-neutral-800 hover:border-amber-500/40 text-[10px] font-semibold text-neutral-200 cursor-pointer transition-colors"
+                  title="Snap origin to Top Center (great for hanging / pendulum swing)"
+                >
+                  Top Hinge
+                </button>
+                <button
+                  type="button"
+                  onClick={() => snapOriginToPreset('worldOrigin')}
+                  className="py-1.5 px-2 rounded-lg bg-neutral-900 hover:bg-amber-950/50 border border-neutral-800 hover:border-amber-500/40 text-[10px] font-semibold text-neutral-200 cursor-pointer transition-colors"
+                  title="Snap origin to World Center (0, 0, 0) for orbiting around the marker"
+                >
+                  World (0,0,0)
+                </button>
+              </div>
+
+              {/* Snap Origin to Another Scene Object */}
+              {(() => {
+                const otherTargets = [
+                  ...additionalGeometries
+                    .filter((g) => !(selectedOriginContext.type === 'geometry' && selectedOriginContext.id === g.id))
+                    .map((g) => ({ type: 'geometry', id: g.id, label: `Shape: ${g.name}` })),
+                  ...custom3DTexts
+                    .filter((t) => !(selectedOriginContext.type === 'text3d' && selectedOriginContext.id === t.id))
+                    .map((t) => ({ type: 'text3d', id: t.id, label: `Text: ${t.name || t.text}` })),
+                  ...customModels
+                    .filter((m) => !(selectedOriginContext.type === 'customModel' && selectedOriginContext.id === m.id))
+                    .map((m) => ({ type: 'customModel', id: m.id, label: `Model: ${m.name}` }))
+                ];
+                if (otherTargets.length === 0) return null;
+                return (
+                  <div className="space-y-1">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-400">
+                      Snap Origin to Scene Object
+                    </span>
+                    <select
+                      defaultValue=""
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (!val) return;
+                        const sep = val.indexOf(':');
+                        if (sep > 0) {
+                          snapOriginToOtherObject(val.slice(0, sep), val.slice(sep + 1));
+                        }
+                        e.target.value = '';
+                      }}
+                      className="w-full px-2 py-1.5 rounded-lg bg-neutral-900 border border-neutral-800 text-[11px] text-neutral-200 focus:outline-none focus:border-amber-400 cursor-pointer"
+                    >
+                      <option value="">Choose object center to snap to...</option>
+                      {otherTargets.map((ot) => (
+                        <option key={`${ot.type}:${ot.id}`} value={`${ot.type}:${ot.id}`}>
+                          {ot.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                );
+              })()}
+
+              {/* Exact Local Origin Offset Numeric Inputs (for non-group objects) */}
+              {!selectedOriginContext.isGroup && (
+                <div className="space-y-1">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-400">
+                    Local Origin Offset (m)
+                  </span>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {['X', 'Y', 'Z'].map((axis, idx) => (
+                      <label key={axis} className="flex items-center gap-1 px-2 py-1 rounded-lg bg-neutral-900 border border-neutral-800 focus-within:border-amber-400">
+                        <span className="text-[10px] font-mono font-bold text-neutral-500">{axis}</span>
+                        <input
+                          type="number"
+                          step={0.05}
+                          value={Number(selectedOriginContext.originOffset[idx].toFixed(3))}
+                          onChange={(e) => {
+                            const num = parseFloat(e.target.value);
+                            if (Number.isNaN(num)) return;
+                            const next = [...selectedOriginContext.originOffset];
+                            next[idx] = num;
+                            applyNewObjectOrigin(selectedOriginContext.type, selectedOriginContext.id, next);
+                          }}
+                          className="w-full bg-transparent text-[11px] font-mono text-white focus:outline-none"
+                        />
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Animate Based On / From Point of Origin */}
+              <div className="pt-2 border-t border-neutral-800 space-y-2">
+                {!selectedOriginContext.isGroup && (
+                  <label className="flex items-center justify-between gap-2 cursor-pointer">
+                    <span className="leading-tight">
+                      <span className="text-[11px] font-bold text-neutral-200 block">
+                        Animate From Point of Origin
+                      </span>
+                      <span className="text-[9px] text-neutral-400 block">
+                        {selectedOriginContext.animateFromOrigin
+                          ? 'Keyframes & presets rotate/scale around this origin'
+                          : 'Animations pivot from geometric center instead'}
+                      </span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={selectedOriginContext.animateFromOrigin}
+                      onChange={(e) => handleToggleAnimateFromOrigin(selectedOriginContext.targetKey, e.target.checked)}
+                      className="rounded accent-amber-500 w-4 h-4 cursor-pointer shrink-0"
+                    />
+                  </label>
+                )}
+                <div className="space-y-1">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-teal-300">
+                    Quick Animate From Origin
+                  </span>
+                  <div className="grid grid-cols-4 gap-1">
+                    {[
+                      { id: 'spin', label: 'Spin', icon: '360' },
+                      { id: 'swing', label: 'Swing', icon: 'vibration' },
+                      { id: 'popIn', label: 'Pop In', icon: 'zoom_out_map' },
+                      { id: 'pulse', label: 'Pulse', icon: 'favorite' }
+                    ].map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => handleQuickAnimateFromOrigin(p.id)}
+                        className="py-1.5 px-1 rounded-lg bg-teal-950/50 hover:bg-teal-900/70 border border-teal-500/35 text-teal-200 flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors"
+                        title={`Animate "${selectedOriginContext.name}" with ${p.label} from its Point of Origin`}
+                      >
+                        <span className="material-symbols-outlined text-xs">{p.icon}</span>
+                        <span className="text-[9px] font-semibold">{p.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
             </div>
           )}
         </div>

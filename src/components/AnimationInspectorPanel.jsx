@@ -26,7 +26,9 @@ export default function AnimationInspectorPanel({
   selectedTargetKey = null,
   onSelectTargetKey,
   onBeforeMutate,
-  onOpenTimeline
+  onOpenTimeline,
+  onToggleAnimateFromOrigin,
+  onOpenOriginControls
 }) {
   const [renamingClipId, setRenamingClipId] = useState(null);
   const [renameText, setRenameText] = useState('');
@@ -284,6 +286,67 @@ export default function AnimationInspectorPanel({
       {/* Selected Target Controls */}
       {activeTarget && (
         <>
+          {/* Point of Origin Pivot Animation Option */}
+          {['geometry', 'text3d', 'customModel', 'mesh'].includes(activeTarget.type) && (
+            <div className="p-2.5 bg-neutral-900/90 border border-amber-500/30 rounded-xl space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="material-symbols-outlined text-sm text-amber-400">my_location</span>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-amber-200 truncate">
+                    Origin Pivot
+                  </span>
+                  <span
+                    className={`text-[9px] px-1.5 py-0.5 rounded font-mono font-bold ${
+                      activeTarget.hasCustomOrigin
+                        ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                        : 'bg-neutral-800 text-neutral-400'
+                    }`}
+                  >
+                    {activeTarget.hasCustomOrigin
+                      ? `(${activeTarget.originOffset.map((n) => Number(n).toFixed(2)).join(', ')})`
+                      : 'Center'}
+                  </span>
+                </div>
+                {onOpenOriginControls && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenOriginControls(activeTarget.targetKey)}
+                    className="px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-[10px] font-semibold flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
+                    title="Move, snap, or reset this object's Point of Origin"
+                  >
+                    <span className="material-symbols-outlined text-xs">open_with</span>
+                    <span>Edit Origin</span>
+                  </button>
+                )}
+              </div>
+              <label className="flex items-center justify-between gap-2 text-[11px] text-neutral-300 cursor-pointer">
+                <span className="leading-tight">
+                  Animate from Point of Origin
+                  <span className="block text-[9px] text-neutral-500">
+                    {activeTarget.animateFromOrigin !== false
+                      ? 'Rotations, scales & presets pivot around the custom origin'
+                      : 'Animations pivot around the object’s geometric center'}
+                  </span>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={activeTarget.animateFromOrigin !== false}
+                  onChange={(e) => {
+                    const nextVal = e.target.checked;
+                    runMutate(() => {
+                      if (onToggleAnimateFromOrigin) {
+                        onToggleAnimateFromOrigin(activeTarget.targetKey, nextVal);
+                      } else {
+                        manager?.setAnimateFromOrigin(activeTarget.targetKey, nextVal);
+                      }
+                    });
+                  }}
+                  className="rounded accent-amber-500 w-4 h-4 cursor-pointer shrink-0"
+                />
+              </label>
+            </div>
+          )}
+
           {/* Quick Keyframe Authoring Bar */}
           <div className="p-3 bg-neutral-900/90 border border-neutral-800 rounded-xl space-y-2.5">
             <div className="flex items-center justify-between">

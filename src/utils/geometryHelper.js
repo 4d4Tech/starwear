@@ -1654,6 +1654,15 @@ export function createPrimitiveMesh(geomConfig, THREE_LIB = THREE) {
     ...(geomConfig.depth !== undefined ? { depth: geomConfig.depth } : {})
   };
   const geom = createPrimitiveThreeGeometry(geomConfig.type, mergedParams, THREE_LIB);
+  const rawOrigin = Array.isArray(geomConfig.originOffset) ? geomConfig.originOffset : [0, 0, 0];
+  const ox = Number(rawOrigin[0]) || 0;
+  const oy = Number(rawOrigin[1]) || 0;
+  const oz = Number(rawOrigin[2]) || 0;
+  if (geom && (Math.abs(ox) > 1e-6 || Math.abs(oy) > 1e-6 || Math.abs(oz) > 1e-6)) {
+    geom.translate(-ox, -oy, -oz);
+    geom.computeBoundingBox();
+    geom.computeBoundingSphere();
+  }
   const mat = createPrimitiveMaterial(geomConfig, THREE_LIB);
   const mesh = new THREE_LIB.Mesh(geom, mat);
   mesh.name = geomConfig.name || `${geomConfig.type || 'geometry'}`;
@@ -1681,6 +1690,9 @@ export function createPrimitiveMesh(geomConfig, THREE_LIB = THREE) {
 
   mesh.userData = {
     ...(geomConfig || {}),
+    originOffset: [ox, oy, oz],
+    __appliedOriginOffset: [ox, oy, oz],
+    animateFromOrigin: geomConfig.animateFromOrigin !== false,
     isAdditionalGeometry: true,
     geometryId: geomConfig.id
   };
@@ -1739,12 +1751,30 @@ export async function createCustomModelsGroup(modelsList = [], THREE_LIB = THREE
       };
 
       // Auto-center geometry inside wrapper so pivot matches ar-custom-models in aframe
+      const rawOrigin = Array.isArray(item.originOffset) ? item.originOffset : [0, 0, 0];
+      const ox = Number(rawOrigin[0]) || 0;
+      const oy = Number(rawOrigin[1]) || 0;
+      const oz = Number(rawOrigin[2]) || 0;
       const box = new THREE_LIB.Box3().setFromObject(modelScene);
+      const center = new THREE_LIB.Vector3();
       if (!box.isEmpty()) {
-        const center = new THREE_LIB.Vector3();
         box.getCenter(center);
-        modelScene.position.sub(center);
+        modelScene.position.set(
+          modelScene.position.x - center.x - ox,
+          modelScene.position.y - center.y - oy,
+          modelScene.position.z - center.z - oz
+        );
+      } else if (Math.abs(ox) > 1e-6 || Math.abs(oy) > 1e-6 || Math.abs(oz) > 1e-6) {
+        modelScene.position.set(
+          modelScene.position.x - ox,
+          modelScene.position.y - oy,
+          modelScene.position.z - oz
+        );
       }
+      modelScene.userData.__baseCenterOffset = [center.x, center.y, center.z];
+      wrapper.userData.originOffset = [ox, oy, oz];
+      wrapper.userData.__appliedOriginOffset = [ox, oy, oz];
+      wrapper.userData.animateFromOrigin = item.animateFromOrigin !== false;
 
       modelScene.traverse((node) => {
         if (node.isMesh) {

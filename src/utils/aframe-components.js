@@ -5382,10 +5382,19 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-additional-geometrie
         );
 
         if (existingMesh) {
-          // Check if geometry type or dimensions changed
+          // Check if geometry type, dimensions, or local origin pivot changed
           const oldParamsJson = existingMesh.userData?._paramsCache;
           const newParamsJson = JSON.stringify(item.params || {});
           const typeChanged = existingMesh.userData?.type !== item.type;
+          const prevOrigin = Array.isArray(existingMesh.userData?.__appliedOriginOffset)
+            ? existingMesh.userData.__appliedOriginOffset
+            : [0, 0, 0];
+          const nextOriginRaw = Array.isArray(item.originOffset) ? item.originOffset : [0, 0, 0];
+          const nextOrigin = [
+            Number(nextOriginRaw[0]) || 0,
+            Number(nextOriginRaw[1]) || 0,
+            Number(nextOriginRaw[2]) || 0
+          ];
 
           if (typeChanged || oldParamsJson !== newParamsJson) {
             if (existingMesh.geometry) existingMesh.geometry.dispose();
@@ -5399,7 +5408,26 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-additional-geometrie
               ...(item.depth !== undefined ? { depth: item.depth } : {}),
               preserveOrigin: item.preserveOrigin || item.params?.preserveOrigin || item.keepOrigin || item.params?.keepOrigin
             };
-            existingMesh.geometry = createPrimitiveThreeGeometry(item.type, mergedParams, THREE_LIB);
+            const rebuiltGeom = createPrimitiveThreeGeometry(item.type, mergedParams, THREE_LIB);
+            if (rebuiltGeom && (Math.abs(nextOrigin[0]) > 1e-6 || Math.abs(nextOrigin[1]) > 1e-6 || Math.abs(nextOrigin[2]) > 1e-6)) {
+              rebuiltGeom.translate(-nextOrigin[0], -nextOrigin[1], -nextOrigin[2]);
+              rebuiltGeom.computeBoundingBox();
+              rebuiltGeom.computeBoundingSphere();
+            }
+            existingMesh.geometry = rebuiltGeom;
+          } else if (
+            existingMesh.geometry &&
+            (Math.abs(prevOrigin[0] - nextOrigin[0]) > 1e-6 ||
+              Math.abs(prevOrigin[1] - nextOrigin[1]) > 1e-6 ||
+              Math.abs(prevOrigin[2] - nextOrigin[2]) > 1e-6)
+          ) {
+            existingMesh.geometry.translate(
+              prevOrigin[0] - nextOrigin[0],
+              prevOrigin[1] - nextOrigin[1],
+              prevOrigin[2] - nextOrigin[2]
+            );
+            existingMesh.geometry.computeBoundingBox();
+            existingMesh.geometry.computeBoundingSphere();
           }
 
           // Check if material appearance or texture changed
@@ -5581,6 +5609,9 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-additional-geometrie
           existingMesh.visible = item.visible !== false;
           existingMesh.userData = {
             ...(item || {}),
+            originOffset: nextOrigin,
+            __appliedOriginOffset: nextOrigin,
+            animateFromOrigin: item.animateFromOrigin !== false,
             _paramsCache: newParamsJson,
             isAdditionalGeometry: true,
             geometryId: item.id
@@ -5589,9 +5620,18 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-additional-geometrie
           // Newly added mesh
           const mesh = createPrimitiveMesh(item, THREE_LIB);
           if (mesh) {
+            const initOriginRaw = Array.isArray(item.originOffset) ? item.originOffset : [0, 0, 0];
+            const initOrigin = [
+              Number(initOriginRaw[0]) || 0,
+              Number(initOriginRaw[1]) || 0,
+              Number(initOriginRaw[2]) || 0
+            ];
             mesh.visible = item.visible !== false;
             mesh.userData = {
               ...(item || {}),
+              originOffset: initOrigin,
+              __appliedOriginOffset: initOrigin,
+              animateFromOrigin: item.animateFromOrigin !== false,
               _paramsCache: JSON.stringify(item.params || {}),
               isAdditionalGeometry: true,
               geometryId: item.id
@@ -5753,6 +5793,30 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-custom-models']) {
 
         if (existingWrapper) {
           const isBeingManipulated = Boolean(window.__isGizmoDragging && window.__activeGizmoTarget === existingWrapper);
+          const nextOriginRaw = Array.isArray(item.originOffset) ? item.originOffset : [0, 0, 0];
+          const nextOrigin = [
+            Number(nextOriginRaw[0]) || 0,
+            Number(nextOriginRaw[1]) || 0,
+            Number(nextOriginRaw[2]) || 0
+          ];
+          const prevOrigin = Array.isArray(existingWrapper.userData?.__appliedOriginOffset)
+            ? existingWrapper.userData.__appliedOriginOffset
+            : [0, 0, 0];
+          if (
+            Math.abs(prevOrigin[0] - nextOrigin[0]) > 1e-6 ||
+            Math.abs(prevOrigin[1] - nextOrigin[1]) > 1e-6 ||
+            Math.abs(prevOrigin[2] - nextOrigin[2]) > 1e-6
+          ) {
+            const innerScene = existingWrapper.children?.[0];
+            if (innerScene) {
+              const baseC = innerScene.userData?.__baseCenterOffset || [0, 0, 0];
+              innerScene.position.set(
+                -Number(baseC[0] || 0) - nextOrigin[0],
+                -Number(baseC[1] || 0) - nextOrigin[1],
+                -Number(baseC[2] || 0) - nextOrigin[2]
+              );
+            }
+          }
           if (!isBeingManipulated) {
             existingWrapper.position.set(
               Number(item.posX ?? 0),
@@ -5774,6 +5838,9 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-custom-models']) {
           existingWrapper.visible = item.visible !== false;
           existingWrapper.userData = {
             ...(item || {}),
+            originOffset: nextOrigin,
+            __appliedOriginOffset: nextOrigin,
+            animateFromOrigin: item.animateFromOrigin !== false,
             isCustomModel: true,
             modelId: item.id
           };
@@ -5798,13 +5865,33 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-custom-models']) {
                 animations: embeddedAnimations
               };
 
-              // Auto-center geometry inside wrapper so gizmo activates at the exact center
+              // Auto-center geometry inside wrapper and apply custom Point of Origin offset
+              const initOriginRaw = Array.isArray(item.originOffset) ? item.originOffset : [0, 0, 0];
+              const initOrigin = [
+                Number(initOriginRaw[0]) || 0,
+                Number(initOriginRaw[1]) || 0,
+                Number(initOriginRaw[2]) || 0
+              ];
               const box = new THREE_LIB.Box3().setFromObject(modelScene);
+              const center = new THREE_LIB.Vector3();
               if (!box.isEmpty()) {
-                const center = new THREE_LIB.Vector3();
                 box.getCenter(center);
-                modelScene.position.sub(center);
+                modelScene.position.set(
+                  modelScene.position.x - center.x - initOrigin[0],
+                  modelScene.position.y - center.y - initOrigin[1],
+                  modelScene.position.z - center.z - initOrigin[2]
+                );
+              } else if (Math.abs(initOrigin[0]) > 1e-6 || Math.abs(initOrigin[1]) > 1e-6 || Math.abs(initOrigin[2]) > 1e-6) {
+                modelScene.position.set(
+                  modelScene.position.x - initOrigin[0],
+                  modelScene.position.y - initOrigin[1],
+                  modelScene.position.z - initOrigin[2]
+                );
               }
+              modelScene.userData.__baseCenterOffset = [center.x, center.y, center.z];
+              wrapper.userData.originOffset = initOrigin;
+              wrapper.userData.__appliedOriginOffset = initOrigin;
+              wrapper.userData.animateFromOrigin = item.animateFromOrigin !== false;
 
               modelScene.traverse((node) => {
                 if (node.isMesh) {

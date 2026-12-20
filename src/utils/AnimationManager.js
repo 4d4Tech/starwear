@@ -741,8 +741,74 @@ export class AnimationManager {
       position: [o.position.x, o.position.y, o.position.z],
       quaternion: [o.quaternion.x, o.quaternion.y, o.quaternion.z, o.quaternion.w],
       scale: [o.scale.x, o.scale.y, o.scale.z],
-      visible: o.visible !== false
+      visible: o.visible !== false,
+      ...(o.isLight ? { intensity: Number(o.intensity ?? 1) } : {})
     };
+  }
+
+  /**
+   * Adjusts an animated target's restPose and existing custom position tracks when its
+   * local Point of Origin is shifted by `deltaPos = [dx, dy, dz]` in parent space.
+   * Keeps the object's animated world path stationary while pivoting rotations/scales around the new origin.
+   */
+  shiftTargetOrigin(targetKey, deltaPos = [0, 0, 0]) {
+    const entry = this.targets.get(targetKey);
+    if (!entry || !entry.object) return;
+    const dx = Number(deltaPos[0]) || 0;
+    const dy = Number(deltaPos[1]) || 0;
+    const dz = Number(deltaPos[2]) || 0;
+    const hasDelta = Math.abs(dx) > 1e-6 || Math.abs(dy) > 1e-6 || Math.abs(dz) > 1e-6;
+
+    if (entry.restPose && hasDelta) {
+      entry.restPose.position = [
+        entry.restPose.position[0] + dx,
+        entry.restPose.position[1] + dy,
+        entry.restPose.position[2] + dz
+      ];
+    } else if (!entry.restPose) {
+      this.captureRestPose(targetKey);
+    }
+
+    let modifiedClips = false;
+    if (hasDelta && Array.isArray(entry.clips)) {
+      entry.clips.forEach((rec) => {
+        if (rec.isEmbedded || !rec.clip?.tracks) return;
+        rec.clip.tracks.forEach((tr) => {
+          const clean = normalizePropertyPath(tr.name);
+          if (clean === 'position' && tr.values && tr.values.length >= 3) {
+            for (let i = 0; i < tr.values.length; i += 3) {
+              tr.values[i] += dx;
+              tr.values[i + 1] += dy;
+              tr.values[i + 2] += dz;
+            }
+            modifiedClips = true;
+          }
+        });
+      });
+    }
+
+    if (modifiedClips) {
+      this._syncTargetActions(entry);
+    }
+    if (entry.clips.some((c) => c.enabled)) {
+      this._evaluateTargetAtTime(entry, this.currentTime);
+    }
+    this._notify(true);
+  }
+
+  /**
+   * Sets whether animations for a target pivot around its custom Point of Origin (`true`)
+   * or around its geometric center (`false`).
+   */
+  setAnimateFromOrigin(targetKey, enabled) {
+    const entry = this.targets.get(targetKey);
+    if (!entry || !entry.object) return;
+    entry.object.userData = entry.object.userData || {};
+    entry.object.userData.animateFromOrigin = Boolean(enabled);
+    if (entry.clips.some((c) => c.enabled)) {
+      this._evaluateTargetAtTime(entry, this.currentTime);
+    }
+    this._notify(true);
   }
 
   /**
@@ -1822,6 +1888,35 @@ export class AnimationManager {
     }
 
     try {
+      const rawOrigin = entry.object?.userData?.__appliedOriginOffset || entry.object?.userData?.originOffset;
+      const ox = Array.isArray(rawOrigin) ? (Number(rawOrigin[0]) || 0) : 0;
+      const oy = Array.isArray(rawOrigin) ? (Number(rawOrigin[1]) || 0) : 0;
+      const oz = Array.isArray(rawOrigin) ? (Number(rawOrigin[2]) || 0) : 0;
+      const hasCustomOrigin = !entry.isGroupTarget && (Math.abs(ox) > 1e-5 || Math.abs(oy) > 1e-5 || Math.abs(oz) > 1e-5);
+      const animateFromOrigin = entry.object?.userData?.animateFromOrigin !== false;
+
+      let hasPosTrack = false;
+      for (let i = 0; i < activeClips.length; i++) {
+        const tracks = activeClips[i]._runtimeClip?.tracks || [];
+        for (let j = 0; j < tracks.length; j++) {
+          if (normalizePropertyPath(tracks[j].name) === 'position') {
+            hasPosTrack = true;
+            break;
+          }
+        }
+        if (hasPosTrack) break;
+      }
+
+      // Reset position to restPose before evaluation if no position track exists and center-pivot correction
+      // was or will be applied (prevents frame-to-frame drift and allows live toggling).
+      if (!hasPosTrack && entry.restPose && (entry._centerPivotApplied || (hasCustomOrigin && !animateFromOrigin))) {
+        entry.object.position.set(
+          entry.restPose.position[0],
+          entry.restPose.position[1],
+          entry.restPose.position[2]
+        );
+      }
+
       // Ensure finished LoopOnce actions can cleanly re-evaluate at any scrubbed or looped timestamp
       for (let i = 0; i < activeClips.length; i++) {
         const act = activeClips[i].action;
@@ -1830,6 +1925,35 @@ export class AnimationManager {
         act._loopCount = -1;
       }
       entry.mixer.setTime(Math.max(0, Number(timeSec) || 0));
+
+      // When animateFromOrigin is disabled on an object with a custom Point of Origin,
+      // compensate position so rotations and scales pivot around its geometric center instead.
+      if (hasCustomOrigin && !animateFromOrigin && entry.restPose) {
+        const rp = entry.restPose;
+        const cLocal = new THREE.Vector3(-ox, -oy, -oz);
+        const q0 = new THREE.Quaternion(rp.quaternion[0], rp.quaternion[1], rp.quaternion[2], rp.quaternion[3]);
+        const s0 = new THREE.Vector3(rp.scale[0], rp.scale[1], rp.scale[2]);
+        const restCenterOffset = cLocal.clone().multiply(s0).applyQuaternion(q0);
+
+        const qCur = new THREE.Quaternion(
+          entry.object.quaternion.x,
+          entry.object.quaternion.y,
+          entry.object.quaternion.z,
+          entry.object.quaternion.w
+        );
+        const sCur = new THREE.Vector3(entry.object.scale.x, entry.object.scale.y, entry.object.scale.z);
+        const animCenterOffset = cLocal.clone().multiply(sCur).applyQuaternion(qCur);
+
+        entry.object.position.set(
+          entry.object.position.x + restCenterOffset.x - animCenterOffset.x,
+          entry.object.position.y + restCenterOffset.y - animCenterOffset.y,
+          entry.object.position.z + restCenterOffset.z - animCenterOffset.z
+        );
+        entry._centerPivotApplied = true;
+      } else {
+        entry._centerPivotApplied = false;
+      }
+
       entry.object.updateMatrixWorld(true);
       if (entry.isGroupTarget) {
         this._propagateGroupToMembers(entry, activeClips);
@@ -2289,6 +2413,16 @@ export class AnimationManager {
       const hasPlayableClips = clipsInfo.some((c) => !c.isEmbedded || c.enabled);
       const inTimeline = this.timelineTargetKeys.has(entry.targetKey) || hasPlayableClips;
       const hasMaterial = Boolean(entry.object?.isMesh || entry.firstMaterialMesh || entry.isGroupTarget);
+      const rawOrigin = entry.object?.userData?.__appliedOriginOffset || entry.object?.userData?.originOffset;
+      const originOffset = Array.isArray(rawOrigin)
+        ? [Number(rawOrigin[0]) || 0, Number(rawOrigin[1]) || 0, Number(rawOrigin[2]) || 0]
+        : [0, 0, 0];
+      const hasCustomOrigin = !entry.isGroupTarget && (
+        Math.abs(originOffset[0]) > 1e-5 ||
+        Math.abs(originOffset[1]) > 1e-5 ||
+        Math.abs(originOffset[2]) > 1e-5
+      );
+      const animateFromOrigin = entry.object?.userData?.animateFromOrigin !== false;
 
       targetsList.push({
         targetKey: entry.targetKey,
@@ -2301,6 +2435,9 @@ export class AnimationManager {
         type: entry.type,
         inTimeline,
         hasMaterial,
+        originOffset,
+        hasCustomOrigin,
+        animateFromOrigin,
         activeClipId: entry.activeClipId,
         hasSkeleton: entry.hasSkeleton,
         morphTargets: entry.morphTargets.map((m) => ({ ...m })),
