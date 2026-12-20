@@ -1239,7 +1239,7 @@ const ARTest = () => {
 
   // Custom Multi-Source Lighting State
   const [customLights, setCustomLights] = useState([]);
-  const [showLightHelpers, setShowLightHelpers] = useState(true);
+  const [showLightHelpers, setShowLightHelpers] = useState(false);
 
   // Material Properties (-1 means preserve GLTF asset PBR settings)
   const [useNativePBR, setUseNativePBR] = useState(true);
@@ -9578,6 +9578,8 @@ const ARTest = () => {
       } else {
         setCustomLights([]);
       }
+      // Always default "Show Bulbs" to unchecked (hidden) when loading a batch
+      setShowLightHelpers(false);
 
       // Populate Custom External 3D Models if configured on batch
       const loadedModels = cfg.customModels || data.customModels || data.arExperience?.customModels || null;
