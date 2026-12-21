@@ -1729,8 +1729,13 @@ export async function createCustomModelsGroup(modelsList = [], THREE_LIB = THREE
   const loader = new GLTFLoader();
   loader.setDRACOLoader(dracoLoader);
 
+  const seenModelIds = new Set();
   for (const item of modelsList) {
     if (!item || item.visible === false || !item.url) continue;
+    if (item.id) {
+      if (seenModelIds.has(item.id)) continue;
+      seenModelIds.add(item.id);
+    }
     try {
       const gltf = await new Promise((resolve, reject) => {
         loader.load(item.url, resolve, undefined, reject);
@@ -1792,12 +1797,13 @@ export async function createCustomModelsGroup(modelsList = [], THREE_LIB = THREE
         Number(item.posY ?? 0),
         Number(item.posZ ?? 0)
       );
-      wrapper.rotation.order = 'YXZ';
+      // Match ar-custom-models Euler rotation order ('XYZ') so ProductViewer and ARTest/ARExperience face identically
+      wrapper.rotation.order = 'XYZ';
       wrapper.rotation.set(
         ((Number(item.rotX ?? 0)) * Math.PI) / 180,
         ((Number(item.rotY ?? 0)) * Math.PI) / 180,
         ((Number(item.rotZ ?? 0)) * Math.PI) / 180,
-        'YXZ'
+        'XYZ'
       );
       const scale = Number(item.scale ?? 1);
       wrapper.scale.set(

@@ -19,10 +19,194 @@ export const ANIMATION_LOOP_MODES = [
 ];
 
 export const INTERPOLATION_MODES = [
-  { id: 'linear', label: 'Linear' },
-  { id: 'smooth', label: 'Smooth (Cubic)' },
+  { id: 'linear', label: 'Linear (SLERP)' },
+  { id: 'smooth', label: 'Smooth (Ease)' },
   { id: 'step', label: 'Step (Discrete)' }
 ];
+
+export const RIG_BONE_MASK_PRESETS = [
+  { id: 'all', label: 'Full Body', shortLabel: 'Full', icon: 'accessibility_new', description: 'Animate every bone in the rig' },
+  { id: 'upper', label: 'Upper Body', shortLabel: 'Upper', icon: 'person', description: 'Spine, chest, arms & head (great layered over Walk/Run)' },
+  { id: 'lower', label: 'Lower Body', shortLabel: 'Lower', icon: 'directions_walk', description: 'Root, hips/pelvis, legs & feet' },
+  { id: 'arms', label: 'Arms Only', shortLabel: 'Arms', icon: 'waving_hand', description: 'Shoulders, arms, forearms & hands' },
+  { id: 'head', label: 'Head & Neck', shortLabel: 'Head', icon: 'face', description: 'Neck, head, jaw, ears & beak' },
+  { id: 'wings_tail', label: 'Wings / Tail', shortLabel: 'Wings/Tail', icon: 'flutter_dash', description: 'Wings & tail bone chains' }
+];
+
+export function doesBoneMatchMask(trackName = '', maskId = 'all') {
+  if (!maskId || maskId === 'all') return true;
+  const bonePart = String(trackName || '').split('.')[0].replace(/_(L|R)$/i, '');
+  if (maskId === 'upper') {
+    return /^(Spine|Spine1|Chest|Neck|Neck1|Head|Jaw|Ear|Beak|Shoulder|UpperArm|Forearm|Hand|Fingers|Thumb|Index|Middle|Ring|Pinky|Wing|Scapula)/i.test(bonePart);
+  }
+  if (maskId === 'lower') {
+    return /^(Root|Hips|Pelvis|Thigh|Shin|Foot|Toe|Talons|FrontUpperLeg|FrontLowerLeg|FrontAnkle|FrontPaw|HindThigh|HindShin|HindHock|HindPaw|Tail)/i.test(bonePart);
+  }
+  if (maskId === 'arms') {
+    return /^(Shoulder|UpperArm|Forearm|Hand|Fingers|Thumb|Index|Middle|Ring|Pinky)/i.test(bonePart);
+  }
+  if (maskId === 'head') {
+    return /^(Neck|Neck1|Head|Jaw|Ear|Beak)/i.test(bonePart);
+  }
+  if (maskId === 'wings_tail') {
+    return /^(Wing|Tail)/i.test(bonePart);
+  }
+  return true;
+}
+
+/**
+ * Generates Hermite smoothstep-eased SLERP sub-samples on a QuaternionKeyframeTrack
+ * so rig bone rotations support genuine Smooth (Ease In/Out) interpolation without
+ * modifying the user's underlying keyframes.
+ */
+function buildSmoothQuaternionTrack(track, T) {
+  if (!track || !track.times || track.times.length < 2) return track;
+  const n = track.times.length;
+  const SUB = 4;
+  const outTimes = [];
+  const outVals = [];
+  const qA = new T.Quaternion();
+  const qB = new T.Quaternion();
+  const qTmp = new T.Quaternion();
+
+  for (let i = 0; i < n - 1; i++) {
+    const t0 = track.times[i];
+    const t1 = track.times[i + 1];
+    qA.set(track.values[i * 4], track.values[i * 4 + 1], track.values[i * 4 + 2], track.values[i * 4 + 3]);
+    qB.set(track.values[(i + 1) * 4], track.values[(i + 1) * 4 + 1], track.values[(i + 1) * 4 + 2], track.values[(i + 1) * 4 + 3]);
+    const steps = i === n - 2 ? SUB : SUB - 1;
+    for (let s = 0; s <= steps; s++) {
+      const f = s / SUB;
+      const eased = f * f * (3 - 2 * f); // smoothstep cubic ease-in-out
+      qTmp.copy(qA).slerp(qB, eased).normalize();
+      outTimes.push(t0 + (t1 - t0) * f);
+      outVals.push(qTmp.x, qTmp.y, qTmp.z, qTmp.w);
+    }
+  }
+  return new T.QuaternionKeyframeTrack(track.name, new Float32Array(outTimes), new Float32Array(outVals), T.InterpolateLinear);
+}
+
+/**
+ * Converts a track into rest-pose-relative additive deltas so Three.js AdditiveAnimationBlendMode
+ * layers cleanly on top of base clips (e.g., Wave/Nod/Breathe layered over Walk/Run).
+ */
+function buildAdditiveRuntimeTrack(track, entry, T) {
+  if (!track || !track.times || track.times.length === 0) return track;
+  const n = track.times.length;
+  const valType = String(track.ValueTypeName || '').toLowerCase();
+  const dotIdx = track.name.lastIndexOf('.');
+  const nodeName = dotIdx > 0 ? track.name.slice(0, dotIdx) : '';
+  const prop = dotIdx >= 0 ? track.name.slice(dotIdx + 1) : track.name;
+
+  if (valType.includes('quaternion')) {
+    let restQ = new T.Quaternion(0, 0, 0, 1);
+    if (entry.type === 'armature' && nodeName && entry.object?.getObjectByName) {
+      const bone = entry.object.getObjectByName(nodeName);
+      const rq = bone?.userData?.restQuaternion;
+      if (Array.isArray(rq)) restQ.set(rq[0], rq[1], rq[2], rq[3]);
+    } else if (entry.restPose?.quaternion) {
+      const rq = entry.restPose.quaternion;
+      restQ.set(rq[0], rq[1], rq[2], rq[3]);
+    } else {
+      restQ.set(track.values[0], track.values[1], track.values[2], track.values[3]);
+    }
+    const invRest = restQ.clone().invert();
+    const kq = new T.Quaternion();
+    const dq = new T.Quaternion();
+    const newVals = new Float32Array(n * 4);
+    for (let i = 0; i < n; i++) {
+      kq.set(track.values[i * 4], track.values[i * 4 + 1], track.values[i * 4 + 2], track.values[i * 4 + 3]);
+      dq.copy(invRest).multiply(kq).normalize();
+      // Keep hemisphere continuity across samples
+      if (i > 0) {
+        const dot =
+          newVals[(i - 1) * 4] * dq.x +
+          newVals[(i - 1) * 4 + 1] * dq.y +
+          newVals[(i - 1) * 4 + 2] * dq.z +
+          newVals[(i - 1) * 4 + 3] * dq.w;
+        if (dot < 0) dq.set(-dq.x, -dq.y, -dq.z, -dq.w);
+      }
+      newVals[i * 4] = dq.x;
+      newVals[i * 4 + 1] = dq.y;
+      newVals[i * 4 + 2] = dq.z;
+      newVals[i * 4 + 3] = dq.w;
+    }
+    return new T.QuaternionKeyframeTrack(track.name, Float32Array.from(track.times), newVals, track.getInterpolation());
+  }
+
+  if (valType.includes('vector')) {
+    let rx = track.values[0];
+    let ry = track.values[1];
+    let rz = track.values[2];
+    if (entry.type === 'armature' && nodeName && entry.object?.getObjectByName && prop === 'position') {
+      const bone = entry.object.getObjectByName(nodeName);
+      const rp = bone?.userData?.restPosition;
+      if (Array.isArray(rp)) { rx = rp[0]; ry = rp[1]; rz = rp[2]; }
+    } else if (prop === 'position' && entry.restPose?.position) {
+      [rx, ry, rz] = entry.restPose.position;
+    } else if (prop === 'scale' && entry.restPose?.scale) {
+      [rx, ry, rz] = entry.restPose.scale;
+    }
+    const newVals = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) {
+      newVals[i * 3] = track.values[i * 3] - rx;
+      newVals[i * 3 + 1] = track.values[i * 3 + 1] - ry;
+      newVals[i * 3 + 2] = track.values[i * 3 + 2] - rz;
+    }
+    return new T.VectorKeyframeTrack(track.name, Float32Array.from(track.times), newVals, track.getInterpolation());
+  }
+
+  return track;
+}
+
+function smoothstep01(x) {
+  const t = Math.max(0, Math.min(1, x));
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Computes a clip's effective envelope weight at `globalTime` accounting for
+ * optional sequence scheduling (`startOffset`, `endTime`, `fadeIn`, `fadeOut`).
+ */
+function computeClipEnvelopeWeight(rec, globalTime) {
+  const baseW = Number(rec.weight ?? 1.0);
+  if (baseW <= 0) return 0;
+  const start = Math.max(0, Number(rec.startOffset) || 0);
+  const hasEnd = rec.endTime !== null && rec.endTime !== undefined && Number.isFinite(Number(rec.endTime));
+  const end = hasEnd ? Number(rec.endTime) : Infinity;
+  const fadeIn = Math.max(0, Number(rec.fadeIn) || 0);
+  const fadeOut = Math.max(0, Number(rec.fadeOut) || 0);
+
+  if (start <= 0 && !hasEnd && fadeIn <= 0 && fadeOut <= 0) {
+    return baseW;
+  }
+  if (globalTime < start - 1e-4 || globalTime > end + 1e-4) {
+    return 0;
+  }
+  let env = 1.0;
+  if (fadeIn > 1e-4 && globalTime < start + fadeIn) {
+    env *= smoothstep01((globalTime - start) / fadeIn);
+  }
+  if (fadeOut > 1e-4 && hasEnd && globalTime > end - fadeOut) {
+    env *= smoothstep01((end - globalTime) / fadeOut);
+  }
+  return baseW * Math.max(0, Math.min(1, env));
+}
+
+function computeLocalActionTime(rec, globalTime) {
+  const start = Math.max(0, Number(rec.startOffset) || 0);
+  const rawLocal = Math.max(0, (globalTime - start) * (Number(rec.timeScale ?? 1.0) || 1.0));
+  const dur = Math.max(1e-4, Number(rec._runtimeClip?.duration ?? rec.duration) || 1.0);
+  if (rec.loopMode === 'once') {
+    return Math.min(dur, rawLocal);
+  }
+  if (rec.loopMode === 'pingpong') {
+    const cycle = Math.floor(rawLocal / dur);
+    const rem = rawLocal - cycle * dur;
+    return cycle % 2 === 1 ? (dur - rem) : rem;
+  }
+  return rawLocal % dur;
+}
 
 export const ANIMATABLE_PROPERTIES = [
   { path: 'position', label: 'Position', type: 'vector', icon: 'open_with', color: '#38bdf8' },
@@ -443,6 +627,10 @@ export class AnimationManager {
     if (savedConfig) {
       this._applySerializedTargetConfig(entry, savedConfig, T);
       this.pendingConfigs.delete(targetKey);
+      if (entry.type === 'armature') {
+        // Ensure Three.js PropertyBinding captures exact rest pose as originalState (critical for Additive layers!)
+        this.restoreRestPose(targetKey);
+      }
     }
 
     this._syncTargetActions(entry);
@@ -483,14 +671,15 @@ export class AnimationManager {
       const membersChanged = JSON.stringify(existing.memberKeys || []) !== JSON.stringify(memberKeys);
       if (groupData.name) existing.name = groupData.name;
       existing.memberKeys = [...memberKeys];
+      if (options.scopeObject) existing.scopeObject = options.scopeObject;
 
       // Only overwrite restPose & pivot from static group config when the group has no active clips
       const hasActiveClips = existing.clips.some((c) => c.enabled && c.clip?.tracks?.length > 0);
       if (!hasActiveClips) {
         const pivot = existing.object;
         pivot.position.set(px, py, pz);
-        pivot.rotation.order = 'YXZ';
-        pivot.rotation.set(rx, ry, rz, 'YXZ');
+        pivot.rotation.order = 'XYZ';
+        pivot.rotation.set(rx, ry, rz, 'XYZ');
         pivot.scale.set(sx, sy, sz);
         pivot.visible = vis;
         existing.restPose = {
@@ -509,8 +698,8 @@ export class AnimationManager {
     const pivot = new T.Object3D();
     pivot.name = `anim_group_pivot_${groupData.id}`;
     pivot.position.set(px, py, pz);
-    pivot.rotation.order = 'YXZ';
-    pivot.rotation.set(rx, ry, rz, 'YXZ');
+    pivot.rotation.order = 'XYZ';
+    pivot.rotation.set(rx, ry, rz, 'XYZ');
     pivot.scale.set(sx, sy, sz);
     pivot.visible = vis;
     // Lightweight material proxy so Opacity / Fade In / Base Color / Emissive Glow / Roughness tracks work on groups!
@@ -526,7 +715,7 @@ export class AnimationManager {
       groupId: groupData.id
     };
 
-    return this.registerObject(targetKey, pivot, {
+    const created = this.registerObject(targetKey, pivot, {
       name: groupData.name || 'Scene Group',
       type: 'group',
       isGroupTarget: true,
@@ -534,6 +723,10 @@ export class AnimationManager {
       memberKeys,
       THREE_LIB: T
     });
+    if (created && options.scopeObject) {
+      created.scopeObject = options.scopeObject;
+    }
+    return created;
   }
 
   /**
@@ -546,6 +739,7 @@ export class AnimationManager {
     pivot.position.copy(sourceObj3D.position);
     pivot.quaternion.copy(sourceObj3D.quaternion);
     pivot.scale.copy(sourceObj3D.scale);
+    pivot.updateMatrixWorld(true);
     if (options.updateRestPose || entry.clips.length === 0) {
       entry.restPose = {
         position: [pivot.position.x, pivot.position.y, pivot.position.z],
@@ -555,6 +749,9 @@ export class AnimationManager {
       };
       // Also refresh each member's restPose when permanently moving an un-animated group
       (entry.memberKeys || []).forEach((mKey) => this.captureRestPose(mKey));
+    } else if (options.propagateNow) {
+      // Live preview propagation while editing an animated group at the current playhead
+      this._propagateGroupToMembers(entry, entry.clips.filter((c) => c.enabled), { forceTransform: true });
     }
   }
 
@@ -941,6 +1138,12 @@ export class AnimationManager {
       weight: 1.0,
       blendMode: 'normal',
       enabled: true,
+      boneMask: 'all',
+      trackEasing: {},
+      startOffset: 0,
+      endTime: null,
+      fadeIn: 0,
+      fadeOut: 0,
       mutedTracks: {},
       soloTracks: {},
       action: null
@@ -983,6 +1186,12 @@ export class AnimationManager {
       weight: 1.0,
       blendMode: src.blendMode,
       enabled: true,
+      boneMask: src.boneMask || 'all',
+      trackEasing: { ...(src.trackEasing || {}) },
+      startOffset: Number(src.startOffset || 0),
+      endTime: src.endTime !== undefined ? src.endTime : null,
+      fadeIn: Number(src.fadeIn || 0),
+      fadeOut: Number(src.fadeOut || 0),
       mutedTracks: { ...src.mutedTracks },
       soloTracks: { ...src.soloTracks },
       action: null
@@ -1079,28 +1288,160 @@ export class AnimationManager {
     const rec = entry.clips.find((c) => c.id === clipId);
     if (!rec) return;
 
+    let needsRebind = false;
     if (updates.duration !== undefined) {
       const d = Math.max(0.1, Number(updates.duration) || 1.0);
       rec.duration = d;
-      rec.customDurationLocked = true;
+      rec.customDurationLocked = updates.customDurationLocked !== undefined ? Boolean(updates.customDurationLocked) : true;
       if (rec.clip) rec.clip.duration = d;
       if (rec._runtimeClip) rec._runtimeClip.duration = d;
+      needsRebind = true;
+    } else if (updates.customDurationLocked !== undefined) {
+      rec.customDurationLocked = Boolean(updates.customDurationLocked);
+      if (!rec.customDurationLocked && !rec.isEmbedded) {
+        rec.duration = this.duration;
+        if (rec.clip) rec.clip.duration = this.duration;
+        if (rec._runtimeClip) rec._runtimeClip.duration = this.duration;
+      }
     }
     if (updates.loopMode !== undefined) rec.loopMode = updates.loopMode;
     if (updates.clampWhenFinished !== undefined) rec.clampWhenFinished = Boolean(updates.clampWhenFinished);
     if (updates.timeScale !== undefined) rec.timeScale = Number(updates.timeScale);
     if (updates.weight !== undefined) rec.weight = Math.max(0, Math.min(1, Number(updates.weight)));
-    if (updates.blendMode !== undefined) rec.blendMode = updates.blendMode;
+    if (updates.blendMode !== undefined && updates.blendMode !== rec.blendMode) {
+      rec.blendMode = updates.blendMode;
+      needsRebind = true;
+    }
+    if (updates.startOffset !== undefined) rec.startOffset = Math.max(0, Number(updates.startOffset) || 0);
+    if (updates.endTime !== undefined) {
+      rec.endTime = updates.endTime === null || updates.endTime === '' ? null : Math.max(0, Number(updates.endTime) || 0);
+    }
+    if (updates.fadeIn !== undefined) rec.fadeIn = Math.max(0, Number(updates.fadeIn) || 0);
+    if (updates.fadeOut !== undefined) rec.fadeOut = Math.max(0, Number(updates.fadeOut) || 0);
     if (updates.enabled !== undefined) {
       rec.enabled = Boolean(updates.enabled);
       if (rec.enabled && rec.weight <= 0) rec.weight = 1.0;
     }
 
-    this._syncTargetActions(entry);
-    if (!this.isPlaying) {
+    if (needsRebind) {
+      if (updates.blendMode === 'additive') {
+        this.restoreRestPose(targetKey);
+      }
+      this._rebindClip(entry, rec);
+    } else {
+      this._syncTargetActions(entry);
+    }
+    if (entry.clips.every((c) => !c.enabled || c.weight <= 0)) {
+      this.restoreRestPose(targetKey);
+    } else {
       this._evaluateTargetAtTime(entry, this.currentTime);
     }
     this._notify(true);
+  }
+
+  /**
+   * Applies a body-part Bone Mask ('all' | 'upper' | 'lower' | 'arms' | 'head' | 'wings_tail')
+   * onto a rig animation clip so multiple clips can layer cleanly on different body parts
+   * (e.g. Lower Body Walk + Upper Body Wave) and persist identically in ProductViewer & ARExperience.
+   */
+  setClipBoneMask(targetKey, clipId, maskId = 'all') {
+    const entry = this.targets.get(targetKey);
+    if (!entry) return false;
+    const rec = entry.clips.find((c) => c.id === clipId);
+    if (!rec || !rec.clip) return false;
+
+    const cleanMask = maskId || 'all';
+    rec.boneMask = cleanMask;
+    rec.soloTracks = {};
+    const muted = {};
+    if (cleanMask !== 'all') {
+      (rec.clip.tracks || []).forEach((tr) => {
+        if (!doesBoneMatchMask(tr.name, cleanMask)) {
+          muted[tr.name] = true;
+        }
+      });
+    }
+    rec.mutedTracks = muted;
+    this.restoreRestPose(targetKey);
+    this._rebindClip(entry, rec);
+    this._evaluateTargetAtTime(entry, this.currentTime);
+    this._notify(true);
+    return true;
+  }
+
+  /**
+   * Automatically sequences all clips (or enabled clips if >= 2 enabled) back-to-back across
+   * the timeline with smooth overlapping crossfade envelopes (`fadeIn` / `fadeOut`).
+   * Persisted in exportStateJSON so ProductViewer & ARExperience replay the exact sequence!
+   */
+  autoSequenceClips(targetKey, fadeDurationSec = 0.4) {
+    const entry = this.targets.get(targetKey);
+    if (!entry || entry.clips.length < 2) return false;
+
+    const playable = entry.clips.filter((c) => c.clip?.tracks?.length > 0);
+    if (playable.length < 2) return false;
+
+    const enabledList = playable.filter((c) => c.enabled);
+    const seqClips = enabledList.length >= 2 ? enabledList : playable;
+
+    let cursor = 0;
+    seqClips.forEach((rec, idx) => {
+      const clipDur = Math.max(0.4, Number(rec.duration) || 1.2);
+      const maxFade = Math.min(Number(fadeDurationSec) || 0.4, clipDur * 0.45);
+      const isFirst = idx === 0;
+      const isLast = idx === seqClips.length - 1;
+      const start = Number(cursor.toFixed(3));
+      const end = Number((start + clipDur).toFixed(3));
+
+      rec.enabled = true;
+      rec.weight = 1.0;
+      rec.blendMode = 'normal';
+      rec.startOffset = start;
+      rec.endTime = end;
+      rec.fadeIn = isFirst ? 0 : Number(maxFade.toFixed(3));
+      rec.fadeOut = isLast ? 0 : Number(maxFade.toFixed(3));
+
+      cursor = end - (isLast ? 0 : maxFade);
+    });
+
+    // Disable any non-sequenced clips cleanly
+    const seqIds = new Set(seqClips.map((c) => c.id));
+    entry.clips.forEach((c) => {
+      if (!seqIds.has(c.id)) {
+        c.enabled = false;
+        c.weight = 0;
+      }
+    });
+
+    const totalDur = Math.max(0.5, Number(cursor.toFixed(2)));
+    if (totalDur > this.duration || Math.abs(totalDur - this.duration) > 0.05) {
+      this.duration = totalDur;
+    }
+
+    entry.activeClipId = seqClips[0].id;
+    this._syncTargetActions(entry);
+    this.seek(0);
+    this.play();
+    this._notify(true);
+    return true;
+  }
+
+  /**
+   * Clears timeline sequencing/fades on all clips for a target, returning to simultaneous layering.
+   */
+  clearClipSequence(targetKey) {
+    const entry = this.targets.get(targetKey);
+    if (!entry) return false;
+    entry.clips.forEach((rec) => {
+      rec.startOffset = 0;
+      rec.endTime = null;
+      rec.fadeIn = 0;
+      rec.fadeOut = 0;
+    });
+    this._syncTargetActions(entry);
+    this._evaluateTargetAtTime(entry, this.currentTime);
+    this._notify(true);
+    return true;
   }
 
   /**
@@ -1125,14 +1466,23 @@ export class AnimationManager {
       const fadeSec = Math.max(0.05, Number(durationSec) || 0.4);
       const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
       entry._crossfadeUntilMs = now + fadeSec * 1000 + 80;
+      entry._crossfadeFromId = fromRec.id;
+
+      // Ensure source clip is running and weighted so crossFadeTo smoothly interpolates out of it
+      fromRec.enabled = true;
+      fromRec.action.enabled = true;
+      if (!fromRec.action.isRunning()) fromRec.action.play();
+      if (fromRec.action.getEffectiveWeight() <= 0.01) {
+        fromRec.action.setEffectiveWeight(fromRec.weight > 0 ? fromRec.weight : 1.0);
+      }
+
       toRec.action.reset();
       toRec.action.enabled = true;
       toRec.action.setEffectiveTimeScale(toRec.timeScale);
       toRec.action.setEffectiveWeight(1.0);
       toRec.action.play();
       fromRec.action.crossFadeTo(toRec.action, fadeSec, Boolean(warp));
-      fromRec.enabled = false;
-      fromRec.weight = 0;
+
       if (!this.isPlaying) {
         this.isPlaying = true;
       }
@@ -1491,11 +1841,42 @@ export class AnimationManager {
 
     const tr = rec.clip.tracks.find((t) => t.name === trackName);
     if (!tr) return;
+    rec.trackEasing = rec.trackEasing || {};
+    rec.trackEasing[trackName] = mode;
+
     let interpConst = resolveInterpolationConstant(mode, T);
     if (this._inferTrackType(tr) === 'quaternion' && interpConst === T.InterpolateSmooth) {
+      // Smooth quaternion easing is applied in _buildActionForRecord via Hermite-eased SLERP
       interpConst = T.InterpolateLinear;
     }
     tr.setInterpolation(interpConst);
+    this._rebindClip(entry, rec);
+    if (!this.isPlaying) {
+      this._evaluateTargetAtTime(entry, this.currentTime);
+    }
+    this._notify(true);
+  }
+
+  /**
+   * Bulk-sets interpolation mode ('linear' | 'smooth' | 'step') on EVERY track in a clip.
+   * Essential for rig clips with 15-30+ bone tracks.
+   */
+  setAllTracksInterpolation(targetKey, clipId, mode) {
+    const entry = this.targets.get(targetKey);
+    if (!entry) return;
+    const rec = entry.clips.find((c) => c.id === clipId);
+    if (!rec || !rec.clip || !Array.isArray(rec.clip.tracks)) return;
+    const T = this.THREE_LIB;
+
+    rec.trackEasing = rec.trackEasing || {};
+    rec.clip.tracks.forEach((tr) => {
+      rec.trackEasing[tr.name] = mode;
+      let interpConst = resolveInterpolationConstant(mode, T);
+      if (this._inferTrackType(tr) === 'quaternion' && interpConst === T.InterpolateSmooth) {
+        interpConst = T.InterpolateLinear;
+      }
+      tr.setInterpolation(interpConst);
+    });
     this._rebindClip(entry, rec);
     if (!this.isPlaying) {
       this._evaluateTargetAtTime(entry, this.currentTime);
@@ -1979,17 +2360,32 @@ export class AnimationManager {
       rec.action = null;
     }
 
-    // Apply Mute/Solo filtering into a lightweight runtime clip view
+    // Apply Mute/Solo filtering, Quaternion Smooth-Easing, and Additive Rest-Pose Deltas
+    // into a lightweight runtime clip view (leaving original authored keyframes untouched!)
     const hasSolo = Object.values(rec.soloTracks || {}).some(Boolean);
-    const activeTracks = (rec.clip?.tracks || []).filter((tr) => {
+    const filteredTracks = (rec.clip?.tracks || []).filter((tr) => {
       if (hasSolo) return Boolean(rec.soloTracks[tr.name]);
       return !rec.mutedTracks?.[tr.name];
     });
 
-    const runtimeClip =
-      activeTracks.length === (rec.clip?.tracks?.length || 0)
-        ? rec.clip
-        : new T.AnimationClip(`${rec.clip.name}_filtered`, rec.clip.duration, activeTracks);
+    const isAdditive = rec.blendMode === 'additive';
+    let modifiedAny = filteredTracks.length !== (rec.clip?.tracks?.length || 0);
+    const processedTracks = filteredTracks.map((tr) => {
+      let outTrack = tr;
+      if (this._inferTrackType(outTrack) === 'quaternion' && rec.trackEasing?.[outTrack.name] === 'smooth') {
+        outTrack = buildSmoothQuaternionTrack(outTrack, T);
+        modifiedAny = true;
+      }
+      if (isAdditive) {
+        outTrack = buildAdditiveRuntimeTrack(outTrack, entry, T);
+        modifiedAny = true;
+      }
+      return outTrack;
+    });
+
+    const runtimeClip = modifiedAny
+      ? new T.AnimationClip(`${rec.clip.name}_runtime`, rec.clip.duration, processedTracks)
+      : rec.clip;
 
     rec._runtimeClip = runtimeClip;
     const blendModeConst =
@@ -2062,7 +2458,7 @@ export class AnimationManager {
    * Propagates an animated Group pivot's transform, visibility, and material tracks
    * onto all of its member objects in anchor-local space (composing cleanly with member-level animations).
    */
-  _propagateGroupToMembers(entry, activeClips) {
+  _propagateGroupToMembers(entry, activeClips, options = {}) {
     if (!entry?.isGroupTarget || !entry.object || !entry.restPose) return;
     const memberKeys = Array.isArray(entry.memberKeys) ? entry.memberKeys : [];
     if (memberKeys.length === 0) return;
@@ -2098,14 +2494,28 @@ export class AnimationManager {
     const hasRoughnessTrack = activeTrackNames.has('material.roughness');
     const hasVisibilityTrack = activeTrackNames.has('visible');
     const hasTransformTrack =
+      Boolean(options.forceTransform) ||
       activeTrackNames.has('position') ||
       activeTrackNames.has('quaternion') ||
       activeTrackNames.has('scale');
+
+    // Compute inverse scope world matrix so nested members (e.g., GLB sub-meshes inside scaled models)
+    // AND MindAR-tracked targets in ARExperience transform in exact group scope space!
+    const scopeObj = entry.scopeObject || null;
+    let invScopeWorld = null;
+    if (scopeObj && typeof scopeObj.updateMatrixWorld === 'function') {
+      scopeObj.updateMatrixWorld(true);
+      invScopeWorld = new THREE.Matrix4().copy(scopeObj.matrixWorld).invert();
+    }
 
     const tmpPos = new THREE.Vector3();
     const tmpQuat = new THREE.Quaternion();
     const tmpScale = new THREE.Vector3();
     const memberBaseMat = new THREE.Matrix4();
+    const parentInScopeMat = new THREE.Matrix4();
+    const invParentInScopeMat = new THREE.Matrix4();
+    const memberInScopeMat = new THREE.Matrix4();
+    const targetInScopeMat = new THREE.Matrix4();
     const finalMat = new THREE.Matrix4();
 
     for (let i = 0; i < memberKeys.length; i++) {
@@ -2135,7 +2545,23 @@ export class AnimationManager {
         } else {
           continue;
         }
-        finalMat.multiplyMatrices(deltaMatrix, memberBaseMat);
+
+        const hasNonRootParent = Boolean(mObj.parent && mObj.parent !== scopeObj && !mObj.parent.isScene);
+        if (hasNonRootParent) {
+          mObj.parent.updateMatrixWorld(true);
+          if (invScopeWorld) {
+            parentInScopeMat.multiplyMatrices(invScopeWorld, mObj.parent.matrixWorld);
+          } else {
+            parentInScopeMat.copy(mObj.parent.matrixWorld);
+          }
+          invParentInScopeMat.copy(parentInScopeMat).invert();
+          memberInScopeMat.multiplyMatrices(parentInScopeMat, memberBaseMat);
+          targetInScopeMat.multiplyMatrices(deltaMatrix, memberInScopeMat);
+          finalMat.multiplyMatrices(invParentInScopeMat, targetInScopeMat);
+        } else {
+          finalMat.multiplyMatrices(deltaMatrix, memberBaseMat);
+        }
+
         finalMat.decompose(tmpPos, tmpQuat, tmpScale);
         mObj.position.set(tmpPos.x, tmpPos.y, tmpPos.z);
         mObj.quaternion.set(tmpQuat.x, tmpQuat.y, tmpQuat.z, tmpQuat.w);
@@ -2235,14 +2661,50 @@ export class AnimationManager {
         );
       }
 
-      // Ensure finished LoopOnce actions can cleanly re-evaluate at any scrubbed or looped timestamp
-      for (let i = 0; i < activeClips.length; i++) {
-        const act = activeClips[i].action;
-        act.paused = false;
-        act.enabled = true;
-        act._loopCount = -1;
+      // Check if any active clip uses timeline scheduling or crossfade envelopes
+      const hasScheduled = activeClips.some(
+        (c) =>
+          (Number(c.startOffset) || 0) > 0 ||
+          (c.endTime !== null && c.endTime !== undefined) ||
+          (Number(c.fadeIn) || 0) > 0 ||
+          (Number(c.fadeOut) || 0) > 0
+      );
+
+      if (hasScheduled) {
+        let totalActiveWeight = 0;
+        const safeTime = Math.max(0, Number(timeSec) || 0);
+        // Reset rest pose before blended envelope evaluation so un-driven bones never stick
+        if (entry.type === 'armature') {
+          this.restoreRestPose(entry.targetKey);
+        }
+        for (let i = 0; i < activeClips.length; i++) {
+          const rec = activeClips[i];
+          const act = rec.action;
+          const envW = computeClipEnvelopeWeight(rec, safeTime);
+          act.paused = false;
+          act._loopCount = -1;
+          act.enabled = envW > 1e-4;
+          act.setEffectiveWeight(envW);
+          if (envW > 1e-4) {
+            act.time = computeLocalActionTime(rec, safeTime);
+            totalActiveWeight += envW;
+          }
+        }
+        if (totalActiveWeight > 1e-4) {
+          entry.mixer.update(0);
+        }
+      } else {
+        // Ensure finished LoopOnce actions can cleanly re-evaluate at any scrubbed or looped timestamp
+        for (let i = 0; i < activeClips.length; i++) {
+          const rec = activeClips[i];
+          const act = rec.action;
+          act.paused = false;
+          act.enabled = true;
+          act._loopCount = -1;
+          act.setEffectiveWeight(Number(rec.weight ?? 1.0));
+        }
+        entry.mixer.setTime(Math.max(0, Number(timeSec) || 0));
       }
-      entry.mixer.setTime(Math.max(0, Number(timeSec) || 0));
 
       // When animateFromOrigin is disabled on an object with a custom Point of Origin,
       // compensate position so rotations and scales pivot around its geometric center instead.
@@ -2407,6 +2869,34 @@ export class AnimationManager {
     }
   }
 
+  /**
+   * Ensures playback runs strictly forward (positive playbackSpeed & clip timeScale)
+   * when initializing viewer experiences (ProductViewer, ARExperience) so saved scenes
+   * never accidentally play backwards due to a lingering negative transport speed.
+   */
+  ensureForwardPlayback() {
+    this.playbackSpeed = Math.abs(Number(this.playbackSpeed) || 1.0);
+    this._pingPongDir = 1;
+    let changed = false;
+    this.targets.forEach((entry) => {
+      let entryChanged = false;
+      entry.clips.forEach((rec) => {
+        if (typeof rec.timeScale === 'number' && rec.timeScale < 0) {
+          rec.timeScale = Math.abs(rec.timeScale) || 1.0;
+          entryChanged = true;
+          changed = true;
+        }
+      });
+      if (entryChanged) {
+        this._syncTargetActions(entry);
+      }
+    });
+    if (changed) {
+      this._evaluateAllAtTime(this.currentTime);
+      this._notify(true);
+    }
+  }
+
   setAutoKey(enabled) {
     this.autoKeyEnabled = Boolean(enabled);
     this._notify(true);
@@ -2476,7 +2966,23 @@ export class AnimationManager {
             this._propagateGroupToMembers(entry, activeClips);
           }
         } else {
-          entry._crossfadeUntilMs = 0;
+          if (entry._crossfadeUntilMs) {
+            entry._crossfadeUntilMs = 0;
+            if (entry._crossfadeFromId) {
+              const oldFrom = entry.clips.find((c) => c.id === entry._crossfadeFromId);
+              if (oldFrom && oldFrom.id !== entry.activeClipId) {
+                oldFrom.enabled = false;
+                oldFrom.weight = 0;
+                if (oldFrom.action) {
+                  oldFrom.action.stop();
+                  oldFrom.action.enabled = false;
+                  oldFrom.action.setEffectiveWeight(0);
+                }
+              }
+              entry._crossfadeFromId = null;
+              this._notify(true);
+            }
+          }
           this._evaluateTargetAtTime(entry, this.currentTime);
         }
       } catch (err) {
@@ -2527,6 +3033,12 @@ export class AnimationManager {
         weight: rec.weight,
         blendMode: rec.blendMode,
         enabled: Boolean(rec.enabled),
+        boneMask: rec.boneMask || 'all',
+        trackEasing: { ...(rec.trackEasing || {}) },
+        startOffset: Number(rec.startOffset || 0),
+        endTime: rec.endTime !== undefined ? rec.endTime : null,
+        fadeIn: Number(rec.fadeIn || 0),
+        fadeOut: Number(rec.fadeOut || 0),
         mutedTracks: { ...(rec.mutedTracks || {}) },
         soloTracks: { ...(rec.soloTracks || {}) },
         // Persist full keyframe track JSON for custom clips; embedded clips only store playback settings
@@ -2557,7 +3069,7 @@ export class AnimationManager {
       duration: this.duration,
       fps: this.fps,
       loopMode: this.loopMode,
-      playbackSpeed: this.playbackSpeed,
+      playbackSpeed: Math.abs(Number(this.playbackSpeed) || 1.0),
       autoKeyEnabled: Boolean(this.autoKeyEnabled),
       autoPlayOnMarker: this.autoPlayOnMarker,
       showArControls: this.showArControls,
@@ -2579,6 +3091,12 @@ export class AnimationManager {
           match.weight = Number(savedClip.weight ?? 1.0);
           match.blendMode = savedClip.blendMode || 'normal';
           match.enabled = Boolean(savedClip.enabled);
+          match.boneMask = savedClip.boneMask || 'all';
+          match.trackEasing = { ...(savedClip.trackEasing || {}) };
+          match.startOffset = Number(savedClip.startOffset || 0);
+          match.endTime = savedClip.endTime !== undefined ? savedClip.endTime : null;
+          match.fadeIn = Number(savedClip.fadeIn || 0);
+          match.fadeOut = Number(savedClip.fadeOut || 0);
           match.mutedTracks = { ...(savedClip.mutedTracks || {}) };
           match.soloTracks = { ...(savedClip.soloTracks || {}) };
         }
@@ -2601,6 +3119,12 @@ export class AnimationManager {
           weight: Number(savedClip.weight ?? 1.0),
           blendMode: savedClip.blendMode || 'normal',
           enabled: savedClip.enabled !== false,
+          boneMask: savedClip.boneMask || 'all',
+          trackEasing: { ...(savedClip.trackEasing || {}) },
+          startOffset: Number(savedClip.startOffset || 0),
+          endTime: savedClip.endTime !== undefined ? savedClip.endTime : null,
+          fadeIn: Number(savedClip.fadeIn || 0),
+          fadeOut: Number(savedClip.fadeOut || 0),
           mutedTracks: { ...(savedClip.mutedTracks || {}) },
           soloTracks: { ...(savedClip.soloTracks || {}) },
           action: null
@@ -2766,7 +3290,7 @@ export class AnimationManager {
             label: meta.label,
             color: meta.color,
             type: this._inferTrackType(tr),
-            interpolation: interpolationConstantToId(tr.getInterpolation(), this.THREE_LIB),
+            interpolation: rec.trackEasing?.[tr.name] || interpolationConstantToId(tr.getInterpolation(), this.THREE_LIB),
             muted: Boolean(rec.mutedTracks?.[tr.name]),
             solo: Boolean(rec.soloTracks?.[tr.name]),
             times
@@ -2777,6 +3301,7 @@ export class AnimationManager {
           id: rec.id,
           name: rec.name,
           isEmbedded: Boolean(rec.isEmbedded),
+          customDurationLocked: Boolean(rec.customDurationLocked),
           duration: rec.duration,
           loopMode: rec.loopMode,
           clampWhenFinished: Boolean(rec.clampWhenFinished),
@@ -2784,6 +3309,11 @@ export class AnimationManager {
           weight: rec.weight,
           blendMode: rec.blendMode,
           enabled: Boolean(rec.enabled),
+          boneMask: rec.boneMask || 'all',
+          startOffset: Number(rec.startOffset || 0),
+          endTime: rec.endTime !== undefined ? rec.endTime : null,
+          fadeIn: Number(rec.fadeIn || 0),
+          fadeOut: Number(rec.fadeOut || 0),
           tracks
         };
       });
@@ -2809,6 +3339,14 @@ export class AnimationManager {
         });
       }
 
+      const pivotPosition = entry.isGroupTarget && entry.object?.position
+        ? [
+            Number(entry.object.position.x.toFixed(3)),
+            Number(entry.object.position.y.toFixed(3)),
+            Number(entry.object.position.z.toFixed(3))
+          ]
+        : null;
+
       targetsList.push({
         targetKey: entry.targetKey,
         uuid: entry.uuid,
@@ -2816,6 +3354,7 @@ export class AnimationManager {
         groupId: entry.groupId || null,
         memberCount: entry.isGroupTarget ? (entry.memberKeys?.length || 0) : 0,
         memberKeys: entry.isGroupTarget ? [...(entry.memberKeys || [])] : [],
+        pivotPosition,
         rigPresetType,
         rigBoneCount,
         name: entry.name,

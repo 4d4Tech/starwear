@@ -2223,6 +2223,34 @@ const ARTest = () => {
   const [copiedMaterial, setCopiedMaterial] = useState(null); // { sourceId, sourceName, color, surface, maps }
   const [copyMaterialModal, setCopyMaterialModal] = useState(null); // { sourceGeomId, selectedTargets: [{type, id}], includeMaps: true }
 
+  // Active Groups List UI States (Ellipsis Menu, Inline Rename, Scale Axis Lock, 3D Highlight Box)
+  const [groupActionMenu, setGroupActionMenu] = useState(null); // { groupId, top, left, openUp }
+  const [renamingGroupId, setRenamingGroupId] = useState(null);
+  const [renamingGroupDraft, setRenamingGroupDraft] = useState('');
+  const renamingGroupCancelledRef = useRef(false);
+  const [groupScaleLocked, setGroupScaleLocked] = useState(true);
+  const groupSelectionBoxRef = useRef(null);
+
+  useEffect(() => {
+    if (!groupActionMenu) return undefined;
+    const handleClose = (e) => {
+      if (e.type === 'keydown' && e.key !== 'Escape') return;
+      if (e.type === 'mousedown' && e.target?.closest?.('[data-group-action-menu="true"]')) return;
+      setGroupActionMenu(null);
+    };
+    const handleScrollClose = () => setGroupActionMenu(null);
+    window.addEventListener('mousedown', handleClose);
+    window.addEventListener('keydown', handleClose);
+    window.addEventListener('resize', handleScrollClose);
+    window.addEventListener('scroll', handleScrollClose, true);
+    return () => {
+      window.removeEventListener('mousedown', handleClose);
+      window.removeEventListener('keydown', handleClose);
+      window.removeEventListener('resize', handleScrollClose);
+      window.removeEventListener('scroll', handleScrollClose, true);
+    };
+  }, [groupActionMenu]);
+
   useEffect(() => {
     if (!shapeActionMenu) return undefined;
     const handleClose = (e) => {
@@ -4584,90 +4612,178 @@ const ARTest = () => {
     }
   }, []);
 
-  // Update Group Transform via Delta Matrices (both group & its members move, rotate, and scale synchronously)
+  // Helper: Check if a Scene Group currently has active animation clips
+  const isGroupAnimated = useCallback((groupId) => {
+    const mgr = animationManagerRef.current;
+    if (!mgr || !groupId) return false;
+    const entry = mgr.targets?.get(`group:${groupId}`);
+    return Boolean(entry && entry.clips.some((c) => c.enabled && (c.clip?.tracks?.length || 0) > 0));
+  }, []);
+
+  // Helper: Read the current displayed transform of a group (live animation pivot if animated, else static group config)
+  const getGroupDisplayTransform = useCallback((grp) => {
+    if (!grp) {
+      return { posX: 0, posY: 0, posZ: 0, rotX: 0, rotY: 0, rotZ: 0, scale: 1, scaleX: 1, scaleY: 1, scaleZ: 1, isAnimated: false };
+    }
+    const mgr = animationManagerRef.current;
+    const entry = mgr?.targets?.get(`group:${grp.id}`);
+    const hasClips = Boolean(entry && entry.clips.some((c) => c.enabled && (c.clip?.tracks?.length || 0) > 0));
+    if (hasClips && entry?.object) {
+      const p = entry.object;
+      const e = new THREE.Euler().setFromQuaternion(p.quaternion, 'XYZ');
+      return {
+        posX: Number(p.position.x.toFixed(3)),
+        posY: Number(p.position.y.toFixed(3)),
+        posZ: Number(p.position.z.toFixed(3)),
+        rotX: Number(THREE.MathUtils.radToDeg(e.x).toFixed(1)),
+        rotY: Number(THREE.MathUtils.radToDeg(e.y).toFixed(1)),
+        rotZ: Number(THREE.MathUtils.radToDeg(e.z).toFixed(1)),
+        scale: Number(p.scale.x.toFixed(3)),
+        scaleX: Number(p.scale.x.toFixed(3)),
+        scaleY: Number(p.scale.y.toFixed(3)),
+        scaleZ: Number(p.scale.z.toFixed(3)),
+        isAnimated: true
+      };
+    }
+    const baseS = Number(grp.scale ?? 1);
+    return {
+      posX: Number(grp.posX ?? 0),
+      posY: Number(grp.posY ?? 0),
+      posZ: Number(grp.posZ ?? 0),
+      rotX: Number(grp.rotX ?? 0),
+      rotY: Number(grp.rotY ?? 0),
+      rotZ: Number(grp.rotZ ?? 0),
+      scale: baseS,
+      scaleX: Number(grp.scaleX ?? baseS),
+      scaleY: Number(grp.scaleY ?? baseS),
+      scaleZ: Number(grp.scaleZ ?? baseS),
+      isAnimated: false
+    };
+  }, []);
+
+  // Update Group Transform via Delta Matrices (both group & its members move, rotate, and scale synchronously;
+  // animation-safe: never corrupts member rest poses when editing an animated group at a timeline playhead!)
   const handleUpdateGroupTransform = useCallback((groupId, updates) => {
-    setSceneGroups((prev) => {
-      const grp = prev.find((g) => g.id === groupId);
-      if (!grp) return prev;
+    const grp = sceneGroupsRef.current.find((g) => g.id === groupId);
+    if (!grp) return;
 
-      const oldPos = new THREE.Vector3(grp.posX || 0, grp.posY || 0, grp.posZ || 0);
-      const oldEuler = new THREE.Euler(
-        THREE.MathUtils.degToRad(grp.rotX || 0),
-        THREE.MathUtils.degToRad(grp.rotY || 0),
-        THREE.MathUtils.degToRad(grp.rotZ || 0)
-      );
-      const oldScale = new THREE.Vector3(
-        grp.scaleX ?? grp.scale ?? 1,
-        grp.scaleY ?? grp.scale ?? 1,
-        grp.scaleZ ?? grp.scale ?? 1
-      );
-      const oldMatrix = new THREE.Matrix4().compose(oldPos, new THREE.Quaternion().setFromEuler(oldEuler), oldScale);
-      const invOldMatrix = new THREE.Matrix4().copy(oldMatrix).invert();
+    const mgr = animationManagerRef.current;
+    const grpKey = `group:${groupId}`;
+    const grpEntry = mgr?.targets?.get(grpKey);
+    const grpHasClips = Boolean(grpEntry && grpEntry.clips.some((c) => c.enabled && (c.clip?.tracks?.length || 0) > 0));
 
-      const newPosX = updates.posX !== undefined ? Number(updates.posX) : grp.posX || 0;
-      const newPosY = updates.posY !== undefined ? Number(updates.posY) : grp.posY || 0;
-      const newPosZ = updates.posZ !== undefined ? Number(updates.posZ) : grp.posZ || 0;
-      const newRotX = updates.rotX !== undefined ? Number(updates.rotX) : grp.rotX || 0;
-      const newRotY = updates.rotY !== undefined ? Number(updates.rotY) : grp.rotY || 0;
-      const newRotZ = updates.rotZ !== undefined ? Number(updates.rotZ) : grp.rotZ || 0;
-      const newScaleX = updates.scaleX !== undefined ? Number(updates.scaleX) : (updates.scale !== undefined ? Number(updates.scale) : (grp.scaleX ?? grp.scale ?? 1));
-      const newScaleY = updates.scaleY !== undefined ? Number(updates.scaleY) : (updates.scale !== undefined ? Number(updates.scale) : (grp.scaleY ?? grp.scale ?? 1));
-      const newScaleZ = updates.scaleZ !== undefined ? Number(updates.scaleZ) : (updates.scale !== undefined ? Number(updates.scale) : (grp.scaleZ ?? grp.scale ?? 1));
+    const cur = getGroupDisplayTransform(grp);
+    const newPosX = updates.posX !== undefined ? Number(updates.posX) : cur.posX;
+    const newPosY = updates.posY !== undefined ? Number(updates.posY) : cur.posY;
+    const newPosZ = updates.posZ !== undefined ? Number(updates.posZ) : cur.posZ;
+    const newRotX = updates.rotX !== undefined ? Number(updates.rotX) : cur.rotX;
+    const newRotY = updates.rotY !== undefined ? Number(updates.rotY) : cur.rotY;
+    const newRotZ = updates.rotZ !== undefined ? Number(updates.rotZ) : cur.rotZ;
+    const newScaleX = updates.scaleX !== undefined ? Number(updates.scaleX) : (updates.scale !== undefined ? Number(updates.scale) : cur.scaleX);
+    const newScaleY = updates.scaleY !== undefined ? Number(updates.scaleY) : (updates.scale !== undefined ? Number(updates.scale) : cur.scaleY);
+    const newScaleZ = updates.scaleZ !== undefined ? Number(updates.scaleZ) : (updates.scale !== undefined ? Number(updates.scale) : cur.scaleZ);
 
-      const newPos = new THREE.Vector3(newPosX, newPosY, newPosZ);
-      const newEuler = new THREE.Euler(
-        THREE.MathUtils.degToRad(newRotX),
-        THREE.MathUtils.degToRad(newRotY),
-        THREE.MathUtils.degToRad(newRotZ)
-      );
-      const newScale = new THREE.Vector3(newScaleX, newScaleY, newScaleZ);
-      const newMatrix = new THREE.Matrix4().compose(newPos, new THREE.Quaternion().setFromEuler(newEuler), newScale);
+    const newPos = new THREE.Vector3(newPosX, newPosY, newPosZ);
+    const newEuler = new THREE.Euler(
+      THREE.MathUtils.degToRad(newRotX),
+      THREE.MathUtils.degToRad(newRotY),
+      THREE.MathUtils.degToRad(newRotZ),
+      'XYZ'
+    );
+    const newScale = new THREE.Vector3(
+      Math.max(0.01, newScaleX),
+      Math.max(0.01, newScaleY),
+      Math.max(0.01, newScaleZ)
+    );
 
-      const deltaMatrix = new THREE.Matrix4().multiplyMatrices(newMatrix, invOldMatrix);
+    const sceneEl = document.querySelector('a-scene');
+    let pivot = sceneEl?.object3D?.getObjectByName(`starwear-group-pivot-${groupId}`);
+    if (!pivot && sceneEl?.object3D) {
+      pivot = new THREE.Group();
+      pivot.name = `starwear-group-pivot-${groupId}`;
+      pivot.userData = { isGroupPivot: true, groupId };
+      sceneEl.object3D.add(pivot);
+    }
+    if (pivot) {
+      pivot.position.copy(newPos);
+      pivot.rotation.order = 'XYZ';
+      pivot.rotation.copy(newEuler);
+      pivot.scale.copy(newScale);
+      pivot.updateMatrixWorld(true);
+    }
 
-      grp.itemIds.forEach((item) => {
-        const obj3d = findThreeObject(item.type, item.id);
-        if (obj3d) {
-          obj3d.updateMatrixWorld(true);
-          const curWorld = obj3d.matrixWorld.clone();
-          const targetWorld = new THREE.Matrix4().multiplyMatrices(deltaMatrix, curWorld);
-          if (obj3d.parent) {
-            const invParent = new THREE.Matrix4().copy(obj3d.parent.matrixWorld).invert();
-            const targetLocal = new THREE.Matrix4().multiplyMatrices(invParent, targetWorld);
-            targetLocal.decompose(obj3d.position, obj3d.quaternion, obj3d.scale);
-          } else {
-            targetWorld.decompose(obj3d.position, obj3d.quaternion, obj3d.scale);
-          }
-          obj3d.updateMatrixWorld(true);
-          syncObjectTransformFromThree(item.type, item.id, obj3d);
-        }
-      });
-
-      const sceneEl = document.querySelector('a-scene');
-      const pivot = sceneEl?.object3D?.getObjectByName(`starwear-group-pivot-${groupId}`);
-      if (pivot) {
-        pivot.position.copy(newPos);
-        pivot.rotation.copy(newEuler);
-        pivot.scale.copy(newScale);
-        pivot.updateMatrixWorld(true);
+    if (grpHasClips && mgr && grpEntry && pivot) {
+      // Live animation-safe update: propagate through AnimationManager without corrupting member rest poses
+      mgr.syncGroupPivotTransform(grpKey, pivot, { updateRestPose: false, propagateNow: true });
+      if (mgr.autoKeyEnabled) {
+        mgr.addToTimeline(grpKey);
+        mgr.insertTransformKeyframes(grpKey);
       }
+      setAnimSnapshot(mgr.getSnapshot());
+      return;
+    }
 
-      return prev.map((g) => (g.id === groupId ? {
-        ...g,
-        posX: newPosX,
-        posY: newPosY,
-        posZ: newPosZ,
-        rotX: newRotX,
-        rotY: newRotY,
-        rotZ: newRotZ,
-        scale: newScaleX,
-        scaleX: newScaleX,
-        scaleY: newScaleY,
-        scaleZ: newScaleZ,
-        ...updates
-      } : g));
+    // Static group update: apply delta matrix in world space to all member objects and persist state
+    const oldPos = new THREE.Vector3(cur.posX, cur.posY, cur.posZ);
+    const oldEuler = new THREE.Euler(
+      THREE.MathUtils.degToRad(cur.rotX),
+      THREE.MathUtils.degToRad(cur.rotY),
+      THREE.MathUtils.degToRad(cur.rotZ),
+      'XYZ'
+    );
+    const oldScale = new THREE.Vector3(
+      Math.abs(cur.scaleX) > 1e-5 ? cur.scaleX : 1,
+      Math.abs(cur.scaleY) > 1e-5 ? cur.scaleY : 1,
+      Math.abs(cur.scaleZ) > 1e-5 ? cur.scaleZ : 1
+    );
+    const oldMatrix = new THREE.Matrix4().compose(oldPos, new THREE.Quaternion().setFromEuler(oldEuler), oldScale);
+    const invOldMatrix = new THREE.Matrix4().copy(oldMatrix).invert();
+    const newMatrix = new THREE.Matrix4().compose(newPos, new THREE.Quaternion().setFromEuler(newEuler), newScale);
+    const deltaMatrix = new THREE.Matrix4().multiplyMatrices(newMatrix, invOldMatrix);
+
+    (grp.itemIds || []).forEach((item) => {
+      const obj3d = findThreeObject(item.type, item.id);
+      if (obj3d) {
+        obj3d.updateMatrixWorld(true);
+        const curWorld = obj3d.matrixWorld.clone();
+        const targetWorld = new THREE.Matrix4().multiplyMatrices(deltaMatrix, curWorld);
+        if (obj3d.parent) {
+          const invParent = new THREE.Matrix4().copy(obj3d.parent.matrixWorld).invert();
+          const targetLocal = new THREE.Matrix4().multiplyMatrices(invParent, targetWorld);
+          targetLocal.decompose(obj3d.position, obj3d.quaternion, obj3d.scale);
+        } else {
+          targetWorld.decompose(obj3d.position, obj3d.quaternion, obj3d.scale);
+        }
+        obj3d.updateMatrixWorld(true);
+        syncObjectTransformFromThree(item.type, item.id, obj3d);
+      }
     });
-  }, [findThreeObject, syncObjectTransformFromThree]);
+
+    if (mgr && grpEntry && pivot) {
+      mgr.syncGroupPivotTransform(grpKey, pivot, { updateRestPose: true });
+      if (mgr.autoKeyEnabled) {
+        mgr.addToTimeline(grpKey);
+        mgr.insertTransformKeyframes(grpKey);
+      }
+      setAnimSnapshot(mgr.getSnapshot());
+    }
+
+    setSceneGroups((prev) =>
+      prev.map((g) => (g.id === groupId ? {
+        ...g,
+        posX: Number(newPosX.toFixed(3)),
+        posY: Number(newPosY.toFixed(3)),
+        posZ: Number(newPosZ.toFixed(3)),
+        rotX: Number(newRotX.toFixed(1)),
+        rotY: Number(newRotY.toFixed(1)),
+        rotZ: Number(newRotZ.toFixed(1)),
+        scale: Number(newScale.x.toFixed(3)),
+        scaleX: Number(newScale.x.toFixed(3)),
+        scaleY: Number(newScale.y.toFixed(3)),
+        scaleZ: Number(newScale.z.toFixed(3))
+      } : g))
+    );
+  }, [findThreeObject, syncObjectTransformFromThree, getGroupDisplayTransform]);
 
   // Multi-Selection Toggle
   const toggleObjectSelection = useCallback((type, id) => {
@@ -4712,10 +4828,95 @@ const ARTest = () => {
     });
   }, []);
 
-  const selectGroup = useCallback((groupId) => {
+  const selectGroup = useCallback((groupId, options = {}) => {
     selectSceneObject('group', groupId);
-    setActiveTab('hierarchy');
+    if (options.switchTab) {
+      setActiveTab(options.switchTab);
+    } else if (!options.preserveTab) {
+      setActiveTab((prev) => (prev === 'transform' || prev === 'groups' || prev === 'animate' ? prev : 'groups'));
+    }
   }, [selectSceneObject]);
+
+  // Inline Group Rename Helpers (mirrors Active Shapes in Scene)
+  const startRenamingGroup = useCallback((group) => {
+    if (!group) return;
+    renamingGroupCancelledRef.current = false;
+    setGroupActionMenu(null);
+    setRenamingGroupId(group.id);
+    setRenamingGroupDraft(group.name || '');
+  }, []);
+
+  const commitRenamingGroup = useCallback((groupId) => {
+    if (renamingGroupCancelledRef.current) {
+      renamingGroupCancelledRef.current = false;
+      setRenamingGroupId(null);
+      return;
+    }
+    const trimmed = renamingGroupDraft.trim();
+    if (trimmed) {
+      setSceneGroups((prev) => prev.map((g) => (g.id === groupId ? { ...g, name: trimmed } : g)));
+    }
+    setRenamingGroupId(null);
+  }, [renamingGroupDraft]);
+
+  const cancelRenamingGroup = useCallback(() => {
+    renamingGroupCancelledRef.current = true;
+    setRenamingGroupId(null);
+  }, []);
+
+  // Add a Scene Group to the Animation Timeline cleanly
+  const handleAddGroupToTimeline = useCallback((groupId, options = {}) => {
+    if (!groupId) return;
+    const animEl = document.getElementById('ar-animation-system-anchor');
+    const comp = animEl?.components?.['ar-animation-system'];
+    if (typeof comp?.setGroups === 'function') comp.setGroups(sceneGroupsRef.current);
+    else comp?.syncSceneTargets?.();
+    const mgr = animationManagerRef.current || comp?.manager || window.__starwearAnimationManagers?.artest;
+    if (mgr) {
+      mgr.addToTimeline(`group:${groupId}`);
+      if (options.insertKeyframe) {
+        mgr.insertTransformKeyframes(`group:${groupId}`);
+      }
+      setAnimSnapshot(mgr.getSnapshot());
+    }
+    selectSceneObject('group', groupId);
+    if (options.switchToAnimate) {
+      setActiveTab('animate');
+    }
+    if (options.openTimeline !== false) {
+      setIsTimelineOpen(true);
+    }
+  }, [selectSceneObject]);
+
+  // Recenter a Group's Pivot / Point of Origin onto the geometric center of its members without moving members
+  const handleRecenterGroupPivot = useCallback((groupId) => {
+    const grp = sceneGroupsRef.current.find((g) => g.id === groupId);
+    if (!grp || !Array.isArray(grp.itemIds) || grp.itemIds.length === 0) return;
+    const center = computeObjectsCentroid(grp.itemIds);
+    const nx = Number(center.x.toFixed(4));
+    const ny = Number(center.y.toFixed(4));
+    const nz = Number(center.z.toFixed(4));
+    triggerUndoSnapshot();
+    setSceneGroups((prev) =>
+      prev.map((g) => (g.id === groupId ? { ...g, posX: nx, posY: ny, posZ: nz } : g))
+    );
+    const sceneEl = document.querySelector('a-scene');
+    const pivot = sceneEl?.object3D?.getObjectByName?.(`starwear-group-pivot-${groupId}`);
+    if (pivot) {
+      pivot.position.set(nx, ny, nz);
+      pivot.updateMatrixWorld(true);
+      const mgr = animationManagerRef.current;
+      const grpKey = `group:${groupId}`;
+      if (mgr?.targets?.get(grpKey)) {
+        mgr.syncGroupPivotTransform(grpKey, pivot, { updateRestPose: true });
+        setAnimSnapshot(mgr.getSnapshot());
+      }
+    }
+    if (originHandleRef.current && originHandleRef.current.userData?.originTargetId === groupId) {
+      originHandleRef.current.position.set(nx, ny, nz);
+      originHandleRef.current.updateMatrixWorld(true);
+    }
+  }, [computeObjectsCentroid]);
 
   // Create an Empty Group
   const handleCreateEmptyGroup = useCallback((customName = null) => {
@@ -4781,19 +4982,36 @@ const ARTest = () => {
     selectSceneObject('group', newId);
   }, [selectedObjects, computeObjectsCentroid, sceneGroups.length, selectSceneObject, handleCreateEmptyGroup]);
 
-  // Add Item(s) to existing Group
+  // Add Item(s) to existing Group (auto-centers pivot if adding first item(s) to an empty group)
   const handleAddToGroup = useCallback((groupId, itemOrItems) => {
     const itemsToAdd = Array.isArray(itemOrItems) ? itemOrItems : [itemOrItems];
     if (itemsToAdd.length === 0) return;
+    triggerUndoSnapshot();
 
     setSceneGroups((prev) =>
       prev.map((g) => {
         if (g.id === groupId) {
           const existingKeys = new Set(g.itemIds.map((it) => `${it.type}:${it.id}`));
           const newItems = itemsToAdd.filter((it) => !existingKeys.has(`${it.type}:${it.id}`));
+          const nextItems = [...g.itemIds, ...newItems];
+          const wasEmptyAtOrigin =
+            g.itemIds.length === 0 &&
+            Math.abs(Number(g.posX || 0)) < 1e-4 &&
+            Math.abs(Number(g.posY || 0)) < 1e-4 &&
+            Math.abs(Number(g.posZ || 0)) < 1e-4;
+          if (wasEmptyAtOrigin && nextItems.length > 0) {
+            const center = computeObjectsCentroid(nextItems);
+            return {
+              ...g,
+              itemIds: nextItems,
+              posX: Number(center.x.toFixed(3)),
+              posY: Number(center.y.toFixed(3)),
+              posZ: Number(center.z.toFixed(3))
+            };
+          }
           return {
             ...g,
-            itemIds: [...g.itemIds, ...newItems]
+            itemIds: nextItems
           };
         }
         return {
@@ -4802,7 +5020,7 @@ const ARTest = () => {
         };
       })
     );
-  }, []);
+  }, [computeObjectsCentroid]);
 
   // Remove Item from Group
   const handleRemoveFromGroup = useCallback((groupId, itemToRemove) => {
@@ -7194,7 +7412,7 @@ const ARTest = () => {
 
           if (parentGroup && groupSelectionMode === 'group' && !isCtrlOrCmd) {
             selectSceneObject('group', parentGroup.id);
-            setActiveTab((prev) => (prev === 'animate' ? prev : 'hierarchy'));
+            setActiveTab((prev) => (prev === 'animate' || prev === 'transform' || prev === 'groups' ? prev : 'groups'));
             return;
           }
 
@@ -7369,21 +7587,29 @@ const ARTest = () => {
             } else if (activeOriginDragRef.current) {
               commitOriginHandleDragRef.current?.();
             } else if (activeGroupDragRef.current) {
-              const { pivot, members, groupId } = activeGroupDragRef.current;
-              commitMemberTransformsToState(members);
+              const { pivot, members, groupId, isMulti } = activeGroupDragRef.current;
+              const mgr = animationManagerRef.current;
+              const grpKey = groupId ? `group:${groupId}` : null;
+              const grpEntry = grpKey ? mgr?.targets?.get(grpKey) : null;
+              const grpHasClips = Boolean(grpEntry && grpEntry.clips.some((c) => c.enabled && (c.clip?.tracks?.length || 0) > 0));
+
+              // Only bake member React state when NOT editing an animated group at a timeline playhead
+              // (preserving member rest poses so animated group playback never drifts or double-transforms!)
+              if (isMulti || !grpHasClips) {
+                commitMemberTransformsToState(members);
+              }
+
               if (groupId) {
-                const mgr = animationManagerRef.current;
-                const grpKey = `group:${groupId}`;
-                const grpEntry = mgr?.targets?.get(grpKey);
-                const grpHasClips = Boolean(grpEntry && grpEntry.clips.length > 0);
                 if (mgr && grpEntry) {
                   mgr.syncGroupPivotTransform(grpKey, pivot, { updateRestPose: !grpHasClips });
                   if (mgr.autoKeyEnabled) {
                     mgr.addToTimeline(grpKey);
                     mgr.insertTransformKeyframes(grpKey);
                   }
+                  setAnimSnapshot(mgr.getSnapshot());
                 }
                 if (!grpHasClips) {
+                  const eulerXYZ = new THREE.Euler().setFromQuaternion(pivot.quaternion, 'XYZ');
                   setSceneGroups((prev) =>
                     prev.map((g) => {
                       if (g.id === groupId) {
@@ -7392,9 +7618,9 @@ const ARTest = () => {
                           posX: Number(pivot.position.x.toFixed(3)),
                           posY: Number(pivot.position.y.toFixed(3)),
                           posZ: Number(pivot.position.z.toFixed(3)),
-                          rotX: Number(THREE.MathUtils.radToDeg(pivot.rotation.x).toFixed(1)),
-                          rotY: Number(THREE.MathUtils.radToDeg(pivot.rotation.y).toFixed(1)),
-                          rotZ: Number(THREE.MathUtils.radToDeg(pivot.rotation.z).toFixed(1)),
+                          rotX: Number(THREE.MathUtils.radToDeg(eulerXYZ.x).toFixed(1)),
+                          rotY: Number(THREE.MathUtils.radToDeg(eulerXYZ.y).toFixed(1)),
+                          rotZ: Number(THREE.MathUtils.radToDeg(eulerXYZ.z).toFixed(1)),
                           scale: Number(pivot.scale.x.toFixed(3)),
                           scaleX: Number(pivot.scale.x.toFixed(3)),
                           scaleY: Number(pivot.scale.y.toFixed(3)),
@@ -7462,7 +7688,7 @@ const ARTest = () => {
                 posAttr.needsUpdate = true;
               }
             } else if (activeGroupDragRef.current && (tc.object.userData?.isGroupPivot || tc.object.userData?.isMultiPivot)) {
-              const { pivot, members } = activeGroupDragRef.current;
+              const { pivot, members, groupId } = activeGroupDragRef.current;
               pivot.updateMatrixWorld(true);
               const currentPivotWorld = pivot.matrixWorld;
               members.forEach((m) => {
@@ -7477,6 +7703,19 @@ const ARTest = () => {
                 }
                 m.obj3d.updateMatrixWorld(true);
               });
+              if (groupId && animationManagerRef.current) {
+                animationManagerRef.current.syncGroupPivotTransform(`group:${groupId}`, pivot, { updateRestPose: false });
+              }
+              // Live update 3D group bounding box while dragging
+              if (groupSelectionBoxRef.current) {
+                const liveBox = new THREE.Box3();
+                members.forEach((m) => {
+                  if (m.obj3d) liveBox.expandByObject(m.obj3d);
+                });
+                if (!liveBox.isEmpty()) {
+                  groupSelectionBoxRef.current.box.copy(liveBox);
+                }
+              }
             } else {
               handleGizmoObjectChange(tc.object);
             }
@@ -7661,16 +7900,28 @@ const ARTest = () => {
               pivot.userData = { isGroupPivot: true, groupId: selectedGroupId };
               threeScene.add(pivot);
             }
-            pivot.position.set(currentGroup.posX || 0, currentGroup.posY || 0, currentGroup.posZ || 0);
-            pivot.rotation.set(
-              THREE.MathUtils.degToRad(currentGroup.rotX || 0),
-              THREE.MathUtils.degToRad(currentGroup.rotY || 0),
-              THREE.MathUtils.degToRad(currentGroup.rotZ || 0)
-            );
-            const sx = currentGroup.scaleX ?? currentGroup.scale ?? 1;
-            const sy = currentGroup.scaleY ?? currentGroup.scale ?? 1;
-            const sz = currentGroup.scaleZ ?? currentGroup.scale ?? 1;
-            pivot.scale.set(sx, sy, sz);
+            // Prefer live AnimationManager pivot pose if the group has active animation clips
+            const mgr = animationManagerRef.current;
+            const grpEntry = mgr?.targets?.get(`group:${selectedGroupId}`);
+            const grpHasClips = Boolean(grpEntry && grpEntry.clips.some((c) => c.enabled && (c.clip?.tracks?.length || 0) > 0));
+            if (grpHasClips && grpEntry?.object) {
+              pivot.position.copy(grpEntry.object.position);
+              pivot.quaternion.copy(grpEntry.object.quaternion);
+              pivot.scale.copy(grpEntry.object.scale);
+            } else {
+              pivot.position.set(currentGroup.posX || 0, currentGroup.posY || 0, currentGroup.posZ || 0);
+              pivot.rotation.order = 'XYZ';
+              pivot.rotation.set(
+                THREE.MathUtils.degToRad(currentGroup.rotX || 0),
+                THREE.MathUtils.degToRad(currentGroup.rotY || 0),
+                THREE.MathUtils.degToRad(currentGroup.rotZ || 0),
+                'XYZ'
+              );
+              const sx = currentGroup.scaleX ?? currentGroup.scale ?? 1;
+              const sy = currentGroup.scaleY ?? currentGroup.scale ?? 1;
+              const sz = currentGroup.scaleZ ?? currentGroup.scale ?? 1;
+              pivot.scale.set(sx, sy, sz);
+            }
             pivot.updateMatrixWorld(true);
             return pivot;
           }
@@ -9657,8 +9908,97 @@ const ARTest = () => {
     setMarkerVisible(true);
   };
 
-  // Handlers to update either individual mesh or root model transform/materials
+  // Live 3D Amber Wireframe Bounding Box around Selected Scene Group (instant spatial clarity while moving/rotating/scaling)
+  useEffect(() => {
+    const cleanupBox = () => {
+      if (groupSelectionBoxRef.current) {
+        const sceneEl = document.querySelector('a-scene');
+        sceneEl?.object3D?.remove(groupSelectionBoxRef.current);
+        if (groupSelectionBoxRef.current.geometry) groupSelectionBoxRef.current.geometry.dispose();
+        if (groupSelectionBoxRef.current.material) groupSelectionBoxRef.current.material.dispose();
+        groupSelectionBoxRef.current = null;
+      }
+    };
+
+    if (selectedTargetType !== 'group' || !selectedGroupId || isRenderPreviewActive || faceSketchStudioOpen) {
+      cleanupBox();
+      return undefined;
+    }
+
+    const grp = sceneGroups.find((g) => g.id === selectedGroupId);
+    if (!grp || !Array.isArray(grp.itemIds) || grp.itemIds.length === 0) {
+      cleanupBox();
+      return undefined;
+    }
+
+    const sceneEl = document.querySelector('a-scene');
+    const threeScene = sceneEl?.object3D;
+    if (!threeScene) return undefined;
+
+    const computeGroupWorldBox = () => {
+      const box = new THREE.Box3();
+      grp.itemIds.forEach((it) => {
+        const obj = findThreeObject(it.type, it.id);
+        if (obj) {
+          obj.updateMatrixWorld(true);
+          box.expandByObject(obj);
+        }
+      });
+      return box;
+    };
+
+    const initialBox = computeGroupWorldBox();
+    if (initialBox.isEmpty()) {
+      cleanupBox();
+      return undefined;
+    }
+
+    cleanupBox();
+    const helper = new THREE.Box3Helper(initialBox, 0xf59e0b);
+    helper.name = 'starwear-group-selection-box';
+    if (helper.material) {
+      helper.material.transparent = true;
+      helper.material.opacity = 0.65;
+      helper.material.depthTest = false;
+    }
+    helper.renderOrder = 995;
+    threeScene.add(helper);
+    groupSelectionBoxRef.current = helper;
+
+    // Keep box refreshed during active animation playback / scrubbing
+    let rafId = null;
+    const syncBoxLoop = () => {
+      if (groupSelectionBoxRef.current && !isGizmoDragging) {
+        const nextBox = computeGroupWorldBox();
+        if (!nextBox.isEmpty()) {
+          groupSelectionBoxRef.current.box.copy(nextBox);
+        }
+      }
+      rafId = requestAnimationFrame(syncBoxLoop);
+    };
+    rafId = requestAnimationFrame(syncBoxLoop);
+
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      cleanupBox();
+    };
+  }, [
+    selectedTargetType,
+    selectedGroupId,
+    sceneGroups,
+    isRenderPreviewActive,
+    faceSketchStudioOpen,
+    isGizmoDragging,
+    findThreeObject
+  ]);
+
+  // Handlers to update selected group, individual mesh, or root model transform/materials
   const handleRotationChange = (axis, deg) => {
+    if (selectedTargetType === 'group' && selectedGroupId) {
+      const key = axis === 'x' ? 'rotX' : axis === 'y' ? 'rotY' : 'rotZ';
+      handleUpdateGroupTransform(selectedGroupId, { [key]: deg });
+      return;
+    }
     if (!selectedMeshUuid) {
       if (axis === 'x') setModelRotX(deg);
       if (axis === 'y') setModelRotY(deg);
@@ -9689,6 +10029,11 @@ const ARTest = () => {
   };
 
   const handlePositionChange = (axis, val) => {
+    if (selectedTargetType === 'group' && selectedGroupId) {
+      const key = axis === 'x' ? 'posX' : axis === 'y' ? 'posY' : 'posZ';
+      handleUpdateGroupTransform(selectedGroupId, { [key]: val });
+      return;
+    }
     if (!selectedMeshUuid) {
       if (axis === 'x') setModelPosX(val);
       if (axis === 'y') setModelPosY(val);
@@ -9716,6 +10061,10 @@ const ARTest = () => {
   };
 
   const handleScaleChange = (val) => {
+    if (selectedTargetType === 'group' && selectedGroupId) {
+      handleUpdateGroupTransform(selectedGroupId, { scale: val, scaleX: val, scaleY: val, scaleZ: val });
+      return;
+    }
     if (!selectedMeshUuid) {
       setModelScale(val);
       return;
@@ -10826,6 +11175,19 @@ const ARTest = () => {
   };
 
   const resetCurrentTargetTransform = () => {
+    if (selectedTargetType === 'group' && selectedGroupId) {
+      triggerUndoSnapshot();
+      handleUpdateGroupTransform(selectedGroupId, {
+        rotX: 0,
+        rotY: 0,
+        rotZ: 0,
+        scale: 1,
+        scaleX: 1,
+        scaleY: 1,
+        scaleZ: 1
+      });
+      return;
+    }
     if (!selectedMeshUuid) {
       setModelRotX(90);
       setModelRotY(0);
@@ -11858,7 +12220,8 @@ const ARTest = () => {
           customLights: currentConfig.customLights || [],
           scatterLayers: currentConfig.scatterLayers || [],
           sceneGroups: currentConfig.sceneGroups || [],
-          animationConfig: currentConfig.animationConfig || null
+          animationConfig: currentConfig.animationConfig || null,
+          riggingConfig: currentConfig.riggingConfig || null
         };
         const launchBatch = writeBatch(db);
         launchBatch.set(batchRef, syncPayload, { merge: true });
@@ -12352,6 +12715,7 @@ const ARTest = () => {
         scatterLayers: scatterLayers || [],
         sceneGroups: sceneGroups || [],
         animationConfig: arConfigPayload.animationConfig || null,
+        riggingConfig: arConfigPayload.riggingConfig || null,
         ambientColor,
         ambientIntensity,
         dir1Color,
@@ -12402,6 +12766,8 @@ const ARTest = () => {
         console.warn('[ARTest] localStorage sync in saveConfig failed:', storageErr);
       }
 
+      setAnimationConfig(arConfigPayload.animationConfig || null);
+
       // Update local arData state immediately so current session is in sync
       setArData((prev) => ({
         ...(prev || {}),
@@ -12412,6 +12778,9 @@ const ARTest = () => {
         video_file_path: videoFilePath,
         gltf_file_path: gltfFilePath || prev?.gltf_file_path,
         config: arConfigPayload,
+        ar_config: arConfigPayload,
+        animationConfig: arConfigPayload.animationConfig || null,
+        riggingConfig: arConfigPayload.riggingConfig || null,
         customModels: cleanedCustomModels,
         arExperience: {
           ...(prev?.arExperience || {}),
@@ -13323,6 +13692,7 @@ const ARTest = () => {
         scatterLayers: scatterLayers || [],
         sceneGroups: sceneGroups || [],
         animationConfig: arConfigPayload.animationConfig || null,
+        riggingConfig: arConfigPayload.riggingConfig || null,
         ambientColor,
         ambientIntensity,
         dir1Color,
@@ -13801,16 +14171,22 @@ const ARTest = () => {
     m.materialName.toLowerCase().includes(searchFilter.toLowerCase())
   );
 
-  // Active target transform values
-  const currentRotX = selectedMesh ? selectedMesh.rotation.x : modelRotX;
-  const currentRotY = selectedMesh ? selectedMesh.rotation.y : modelRotY;
-  const currentRotZ = selectedMesh ? selectedMesh.rotation.z : modelRotZ;
+  // Active target transform values (Group-aware -> Mesh-aware -> Root Model fallback)
+  const selectedGroup =
+    selectedTargetType === 'group' && selectedGroupId
+      ? sceneGroups.find((g) => g.id === selectedGroupId) || null
+      : null;
+  const selectedGroupTransform = selectedGroup ? getGroupDisplayTransform(selectedGroup) : null;
 
-  const currentPosX = selectedMesh ? selectedMesh.position.x : modelPosX;
-  const currentPosY = selectedMesh ? selectedMesh.position.y : modelPosY;
-  const currentPosZ = selectedMesh ? selectedMesh.position.z : modelPosZ;
+  const currentRotX = selectedGroupTransform ? selectedGroupTransform.rotX : (selectedMesh ? selectedMesh.rotation.x : modelRotX);
+  const currentRotY = selectedGroupTransform ? selectedGroupTransform.rotY : (selectedMesh ? selectedMesh.rotation.y : modelRotY);
+  const currentRotZ = selectedGroupTransform ? selectedGroupTransform.rotZ : (selectedMesh ? selectedMesh.rotation.z : modelRotZ);
 
-  const currentScale = selectedMesh ? selectedMesh.scale.x : modelScale;
+  const currentPosX = selectedGroupTransform ? selectedGroupTransform.posX : (selectedMesh ? selectedMesh.position.x : modelPosX);
+  const currentPosY = selectedGroupTransform ? selectedGroupTransform.posY : (selectedMesh ? selectedMesh.position.y : modelPosY);
+  const currentPosZ = selectedGroupTransform ? selectedGroupTransform.posZ : (selectedMesh ? selectedMesh.position.z : modelPosZ);
+
+  const currentScale = selectedGroupTransform ? selectedGroupTransform.scale : (selectedMesh ? selectedMesh.scale.x : modelScale);
 
   // Live in-memory AR config payload for the Storefront <ProductViewer /> Engine verification modal
   const livePreviewArConfig = useMemo(() => {
@@ -13992,7 +14368,8 @@ const ARTest = () => {
       customLights: customLights || [],
       scatterLayers: scatterLayers || [],
       sceneGroups: sceneGroups || [],
-      animationConfig: getCurrentAnimationConfig()
+      animationConfig: getCurrentAnimationConfig(),
+      riggingConfig: getCurrentRiggingConfig()
     };
   }, [
     meshList,
@@ -14134,7 +14511,13 @@ const ARTest = () => {
     scatterLayers,
     sceneGroups,
     getCurrentAnimationConfig,
-    animSnapshot?.revision
+    getCurrentRiggingConfig,
+    rigSnapshot.revision,
+    isStorefrontEngineModalOpen,
+    animSnapshot?.totalClips,
+    animSnapshot?.totalKeyframes,
+    animSnapshot?.duration,
+    animSnapshot?.loopMode
   ]);
 
   return (
@@ -14578,6 +14961,22 @@ const ARTest = () => {
           </button>
           <button
             type="button"
+            onClick={() => setActiveTab('groups')}
+            className={`shrink-0 py-1.5 px-3 rounded-lg font-semibold text-xs transition-all flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${activeTab === 'groups'
+              ? 'bg-neutral-800 text-amber-300 shadow border border-amber-500/50'
+              : 'text-neutral-400 hover:text-neutral-200 hover:bg-neutral-900/50'
+              }`}
+          >
+            <span className="material-symbols-outlined text-sm text-amber-400">folder_copy</span>
+            <span>Groups</span>
+            {sceneGroups.length > 0 && (
+              <span className="text-[10px] bg-amber-500/20 text-amber-300 px-1.5 py-0.2 rounded-full font-mono ml-0.5">
+                {sceneGroups.length}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab('shapes')}
             className={`shrink-0 py-1.5 px-3 rounded-lg font-semibold text-xs transition-all flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${activeTab === 'shapes'
               ? 'bg-neutral-800 text-teal-300 shadow border border-teal-500/50'
@@ -14760,17 +15159,114 @@ const ARTest = () => {
           {/* ========================================================================= */}
           {activeTab === 'transform' && (
             <div className="space-y-4">
+              {/* Active Group Context Banner when transforming a Scene Group */}
+              {selectedGroup && (
+                <div className="p-3 rounded-xl bg-amber-950/30 border border-amber-500/45 space-y-2.5 shadow-sm">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="material-symbols-outlined text-base text-amber-400 shrink-0">folder_copy</span>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs font-bold text-white truncate">{selectedGroup.name}</span>
+                          {selectedGroupTransform?.isAnimated && (
+                            <span className="text-[9px] px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-mono font-bold shrink-0">
+                              ANIMATED
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-[10px] text-amber-300/80 font-mono">
+                          Group • {selectedGroup.itemIds.length} {selectedGroup.itemIds.length === 1 ? 'object' : 'objects'}
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('groups')}
+                      className="px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-[10px] font-semibold flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
+                      title="Open Groups panel to manage members"
+                    >
+                      <span className="material-symbols-outlined text-xs">folder_open</span>
+                      <span>Members</span>
+                    </button>
+                  </div>
+
+                  {/* Quick Gizmo Mode & Pivot / Keyframe Actions */}
+                  <div className="grid grid-cols-5 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => { setIsEditingOrigin(false); setGizmoMode('translate'); }}
+                      className={`py-1.5 rounded-lg text-[10px] font-semibold flex flex-col items-center gap-0.5 border cursor-pointer transition-all ${!isEditingOrigin && gizmoMode === 'translate'
+                        ? 'bg-indigo-600 text-white border-indigo-400'
+                        : 'bg-neutral-900/90 text-neutral-300 border-neutral-800 hover:border-neutral-600'
+                        }`}
+                      title="Move Group Gizmo (W)"
+                    >
+                      <span className="material-symbols-outlined text-xs">open_with</span>
+                      <span>Move</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setIsEditingOrigin(false); setGizmoMode('rotate'); }}
+                      className={`py-1.5 rounded-lg text-[10px] font-semibold flex flex-col items-center gap-0.5 border cursor-pointer transition-all ${!isEditingOrigin && gizmoMode === 'rotate'
+                        ? 'bg-rose-600 text-white border-rose-400'
+                        : 'bg-neutral-900/90 text-neutral-300 border-neutral-800 hover:border-neutral-600'
+                        }`}
+                      title="Rotate Group Gizmo (E)"
+                    >
+                      <span className="material-symbols-outlined text-xs">rotate_right</span>
+                      <span>Rotate</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setIsEditingOrigin(false); setGizmoMode('scale'); }}
+                      className={`py-1.5 rounded-lg text-[10px] font-semibold flex flex-col items-center gap-0.5 border cursor-pointer transition-all ${!isEditingOrigin && gizmoMode === 'scale'
+                        ? 'bg-purple-600 text-white border-purple-400'
+                        : 'bg-neutral-900/90 text-neutral-300 border-neutral-800 hover:border-neutral-600'
+                        }`}
+                      title="Scale Group Gizmo (R)"
+                    >
+                      <span className="material-symbols-outlined text-xs">aspect_ratio</span>
+                      <span>Scale</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsOriginPopoverOpen(true);
+                        setIsEditingOrigin(true);
+                      }}
+                      className={`py-1.5 rounded-lg text-[10px] font-semibold flex flex-col items-center gap-0.5 border cursor-pointer transition-all ${isEditingOrigin
+                        ? 'bg-amber-500 text-black border-amber-300'
+                        : 'bg-neutral-900/90 text-amber-200 border-neutral-800 hover:border-amber-500/50'
+                        }`}
+                      title="Move / Snap Group Pivot Point (O)"
+                    >
+                      <span className="material-symbols-outlined text-xs">my_location</span>
+                      <span>Pivot</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleAddGroupToTimeline(selectedGroup.id, { insertKeyframe: true, openTimeline: true })}
+                      className="py-1.5 rounded-lg text-[10px] font-semibold flex flex-col items-center gap-0.5 border bg-emerald-950/60 hover:bg-emerald-900/70 text-emerald-200 border-emerald-500/40 cursor-pointer transition-all"
+                      title="Insert Position/Rotation/Scale keyframe for this group at the current playhead"
+                    >
+                      <span className="material-symbols-outlined text-xs">diamond</span>
+                      <span>Key</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Orientation & Rotation Section */}
               <div className="p-3.5 rounded-xl bg-rose-950/20 border border-rose-500/30 space-y-3 shadow-sm">
                 <div className="flex items-center justify-between border-b border-rose-500/20 pb-2">
                   <h2 className="text-xs font-bold uppercase tracking-wider text-rose-200 flex items-center gap-1.5">
                     <span className="material-symbols-outlined text-sm text-rose-400">3d_rotation</span>
-                    {selectedMesh ? `Rotation: ${selectedMesh.name}` : 'Root Model Orientation'}
+                    {selectedGroup ? `Group Rotation: ${selectedGroup.name}` : (selectedMesh ? `Rotation: ${selectedMesh.name}` : 'Root Model Orientation')}
                   </h2>
                   <button
                     type="button"
                     onClick={resetCurrentTargetTransform}
-                    className="text-[10px] font-mono text-neutral-400 hover:text-amber-300"
+                    className="text-[10px] font-mono text-neutral-400 hover:text-amber-300 cursor-pointer"
                     title="Reset to default orientation"
                   >
                     Reset Dials
@@ -14808,7 +15304,7 @@ const ARTest = () => {
                 <div className="flex items-center justify-between border-b border-emerald-500/20 pb-2">
                   <h2 className="text-xs font-bold uppercase tracking-wider text-emerald-200 flex items-center gap-1.5">
                     <span className="material-symbols-outlined text-sm text-emerald-400">open_with</span>
-                    {selectedMesh ? `Position: ${selectedMesh.name}` : 'Object Positioning (X, Y, Z)'}
+                    {selectedGroup ? `Group Position: ${selectedGroup.name}` : (selectedMesh ? `Position: ${selectedMesh.name}` : 'Object Positioning (X, Y, Z)')}
                   </h2>
                   <button
                     type="button"
@@ -14980,24 +15476,81 @@ const ARTest = () => {
                 <div className="flex items-center justify-between border-b border-purple-500/20 pb-2">
                   <h2 className="text-xs font-bold uppercase tracking-wider text-purple-200 flex items-center gap-1.5">
                     <span className="material-symbols-outlined text-sm text-purple-400">aspect_ratio</span>
-                    Scale & Animation
+                    {selectedGroup ? `Group Scale: ${selectedGroup.name}` : 'Scale & Animation'}
                   </h2>
+                  {selectedGroup && (
+                    <button
+                      type="button"
+                      onClick={() => setGroupScaleLocked((v) => !v)}
+                      className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold border flex items-center gap-1 cursor-pointer transition-colors ${groupScaleLocked
+                        ? 'bg-purple-500/20 text-purple-200 border-purple-400/40'
+                        : 'bg-neutral-900 text-neutral-400 border-neutral-700 hover:text-white'
+                        }`}
+                      title={groupScaleLocked ? 'Uniform scale locked (click to scale X/Y/Z independently)' : 'Independent X/Y/Z scale unlocked (click to lock uniform)'}
+                    >
+                      <span className="material-symbols-outlined text-xs">
+                        {groupScaleLocked ? 'lock' : 'lock_open'}
+                      </span>
+                      <span>{groupScaleLocked ? 'Uniform' : 'X / Y / Z'}</span>
+                    </button>
+                  )}
                 </div>
 
-                <NumberSliderInput
-                  label={selectedMesh ? `Scale: ${selectedMesh.name}` : "Overall Model Scale"}
-                  value={currentScale}
-                  onChange={handleScaleChange}
-                  min={0.05}
-                  max={3.0}
-                  step={0.05}
-                  unit="x"
-                  color="purple"
-                  precision={2}
-                  resetValue={selectedMesh ? 1.0 : 0.4}
-                />
+                {selectedGroup && !groupScaleLocked ? (
+                  <div className="space-y-2">
+                    <NumberSliderInput
+                      label="Scale X (Width)"
+                      value={selectedGroupTransform?.scaleX ?? 1}
+                      onChange={(val) => handleUpdateGroupTransform(selectedGroup.id, { scaleX: val })}
+                      min={0.05}
+                      max={20.0}
+                      step={0.05}
+                      unit="x"
+                      color="rose"
+                      precision={2}
+                      resetValue={1.0}
+                    />
+                    <NumberSliderInput
+                      label="Scale Y (Height)"
+                      value={selectedGroupTransform?.scaleY ?? 1}
+                      onChange={(val) => handleUpdateGroupTransform(selectedGroup.id, { scaleY: val })}
+                      min={0.05}
+                      max={20.0}
+                      step={0.05}
+                      unit="x"
+                      color="emerald"
+                      precision={2}
+                      resetValue={1.0}
+                    />
+                    <NumberSliderInput
+                      label="Scale Z (Depth)"
+                      value={selectedGroupTransform?.scaleZ ?? 1}
+                      onChange={(val) => handleUpdateGroupTransform(selectedGroup.id, { scaleZ: val })}
+                      min={0.05}
+                      max={20.0}
+                      step={0.05}
+                      unit="x"
+                      color="sky"
+                      precision={2}
+                      resetValue={1.0}
+                    />
+                  </div>
+                ) : (
+                  <NumberSliderInput
+                    label={selectedGroup ? `Uniform Scale: ${selectedGroup.name}` : (selectedMesh ? `Scale: ${selectedMesh.name}` : "Overall Model Scale")}
+                    value={currentScale}
+                    onChange={handleScaleChange}
+                    min={0.05}
+                    max={selectedGroup ? 20.0 : 3.0}
+                    step={0.05}
+                    unit="x"
+                    color="purple"
+                    precision={2}
+                    resetValue={selectedGroup || selectedMesh ? 1.0 : 0.4}
+                  />
+                )}
 
-                {!selectedMesh && (
+                {!selectedMesh && !selectedGroup && (
                   <div className="space-y-1.5 pt-1">
                     <NumberSliderInput
                       label="Auto-Spin Speed (ms)"
@@ -15110,10 +15663,9 @@ const ARTest = () => {
                 </div>
               </div>
 
-              {/* Scene Groups & Multi-Select Management Section */}
-              <div className="p-3.5 bg-amber-950/20 border border-amber-500/30 rounded-xl space-y-3 shadow-sm">
-                {/* Header with Mode Toggles and New Group Action */}
-                <div className="flex items-center justify-between gap-2 flex-wrap border-b border-amber-500/20 pb-2">
+              {/* Compact Scene Groups & Multi-Select Quick Bar (Full Group Studio lives in the Groups tab) */}
+              <div className="p-3 bg-amber-950/20 border border-amber-500/30 rounded-xl space-y-2 shadow-sm">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="flex items-center gap-1.5">
                     <span className="material-symbols-outlined text-base text-amber-400">folder_copy</span>
                     <h3 className="text-xs font-bold uppercase tracking-wider text-amber-200">
@@ -15121,7 +15673,6 @@ const ARTest = () => {
                     </h3>
                   </div>
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    {/* Multi-Select Mode Toggle */}
                     <button
                       type="button"
                       onClick={() => setIsMultiSelectMode((prev) => !prev)}
@@ -15134,10 +15685,8 @@ const ARTest = () => {
                       <span className="material-symbols-outlined text-xs">
                         {isMultiSelectMode ? 'checklist_rtl' : 'checklist'}
                       </span>
-                      <span>{isMultiSelectMode ? 'Multi-Select [ON]' : 'Multi-Select'}</span>
+                      <span>{isMultiSelectMode ? 'Multi [ON]' : 'Multi'}</span>
                     </button>
-
-                    {/* Group Selection Mode Toggle */}
                     <button
                       type="button"
                       onClick={() => setGroupSelectionMode((prev) => (prev === 'group' ? 'direct' : 'group'))}
@@ -15147,17 +15696,15 @@ const ARTest = () => {
                         }`}
                       title={
                         groupSelectionMode === 'group'
-                          ? 'Group Selection Mode: Clicking any object in viewport selects its entire parent group.'
-                          : 'Direct Selection Mode: Clicking an object selects only that object directly, even if in a group.'
+                          ? 'Group Selection Mode: Clicking any member in viewport selects its parent group.'
+                          : 'Direct Selection Mode: Clicking any object selects it directly.'
                       }
                     >
                       <span className="material-symbols-outlined text-xs">
                         {groupSelectionMode === 'group' ? 'workspaces' : 'near_me'}
                       </span>
-                      <span>{groupSelectionMode === 'group' ? 'Group Select' : 'Direct Select'}</span>
+                      <span>{groupSelectionMode === 'group' ? 'Group Select' : 'Direct'}</span>
                     </button>
-
-                    {/* Create Group Button */}
                     <button
                       type="button"
                       onClick={() => {
@@ -15166,507 +15713,25 @@ const ARTest = () => {
                         } else {
                           handleCreateEmptyGroup();
                         }
+                        setActiveTab('groups');
                       }}
                       className="px-2 py-1 bg-amber-600 hover:bg-amber-500 text-white rounded text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors shadow-xs"
-                      title={
-                        selectedObjects.length > 0
-                          ? `Group ${selectedObjects.length} currently selected objects`
-                          : 'Create a new empty group container'
-                      }
+                      title={selectedObjects.length > 0 ? `Group ${selectedObjects.length} selected objects` : 'Create a new group'}
                     >
                       <span className="material-symbols-outlined text-xs">create_new_folder</span>
-                      <span>
-                        {selectedObjects.length > 1
-                          ? `Group (${selectedObjects.length})`
-                          : '+ Group'}
-                      </span>
+                      <span>{selectedObjects.length > 1 ? `Group (${selectedObjects.length})` : '+ Group'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('groups')}
+                      className="px-2 py-1 bg-neutral-900 hover:bg-neutral-800 text-amber-300 border border-amber-500/35 rounded text-[10px] font-semibold flex items-center gap-1 cursor-pointer transition-colors"
+                      title="Open dedicated Groups panel to manage, transform, and animate groups"
+                    >
+                      <span>Manage</span>
+                      <span className="material-symbols-outlined text-xs">arrow_forward</span>
                     </button>
                   </div>
                 </div>
-
-                {/* Groups List */}
-                {sceneGroups.length === 0 ? (
-                  <div className="p-2.5 rounded-lg bg-black/40 border border-neutral-800/80 text-center space-y-1">
-                    <p className="text-[11px] text-neutral-400">
-                      No groups created yet.
-                    </p>
-                    <p className="text-[10px] text-neutral-500">
-                      Select multiple objects (hold Shift / Cmd or turn on Multi-Select) and click <strong className="text-amber-400">+ Group</strong> to transform them together with a unified gizmo.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
-                    {sceneGroups.map((group) => {
-                      const isSelected = selectedTargetType === 'group' && selectedGroupId === group.id;
-                      const isCollapsed = Boolean(group.collapsed);
-                      const availableToAdd = getAvailableObjectsForGroup(group.id);
-
-                      return (
-                        <div
-                          key={group.id}
-                          className={`rounded-lg border transition-all ${isSelected
-                            ? 'bg-amber-950/30 border-amber-500 shadow-md ring-1 ring-amber-500/40'
-                            : 'bg-neutral-900/80 border-neutral-800 hover:border-neutral-700'
-                            }`}
-                        >
-                          {/* Group Header Bar */}
-                          <div
-                            onClick={() => selectGroup(group.id)}
-                            className="p-2 flex items-center justify-between cursor-pointer select-none"
-                          >
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleToggleGroupCollapse(group.id);
-                                }}
-                                className="w-5 h-5 flex items-center justify-center text-neutral-400 hover:text-white rounded hover:bg-neutral-800 transition-colors"
-                                title={isCollapsed ? 'Expand group members' : 'Collapse group members'}
-                              >
-                                <span className="material-symbols-outlined text-sm">
-                                  {isCollapsed ? 'chevron_right' : 'expand_more'}
-                                </span>
-                              </button>
-                              <span className="material-symbols-outlined text-sm text-amber-400 shrink-0">
-                                {isCollapsed ? 'folder' : 'folder_open'}
-                              </span>
-                              <span className="text-xs font-bold text-neutral-200 truncate">
-                                {group.name}
-                              </span>
-                              <span className="text-[9px] bg-neutral-800 text-neutral-400 px-1.5 py-0.2 rounded font-mono shrink-0">
-                                {group.itemIds.length} {group.itemIds.length === 1 ? 'object' : 'objects'}
-                              </span>
-                              {isSelected && (
-                                <span className="text-[8px] bg-amber-500/30 text-amber-300 border border-amber-500/50 px-1 py-0.2 rounded font-mono font-bold shrink-0">
-                                  ACTIVE
-                                </span>
-                              )}
-                            </div>
-
-                            {/* Group Actions */}
-                            <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const animEl = document.getElementById('ar-animation-system-anchor');
-                                  const comp = animEl?.components?.['ar-animation-system'];
-                                  if (typeof comp?.setGroups === 'function') comp.setGroups(sceneGroups);
-                                  else comp?.syncSceneTargets?.();
-                                  const mgr = animationManagerRef.current || comp?.manager || window.__starwearAnimationManagers?.artest;
-                                  if (mgr) {
-                                    mgr.addToTimeline(`group:${group.id}`);
-                                    setAnimSnapshot(mgr.getSnapshot());
-                                  }
-                                  selectGroup(group.id);
-                                  setIsTimelineOpen(true);
-                                }}
-                                className="w-6 h-6 rounded flex items-center justify-center text-emerald-400 hover:text-emerald-200 hover:bg-emerald-950/60 transition-colors cursor-pointer"
-                                title={`Add entire group "${group.name}" to the Animation Timeline`}
-                              >
-                                <span className="material-symbols-outlined text-xs">movie_edit</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  selectGroup(group.id);
-                                  focusCameraOnSelectedObject();
-                                }}
-                                className="w-6 h-6 rounded flex items-center justify-center text-cyan-400 hover:text-cyan-200 hover:bg-cyan-950/60 transition-colors cursor-pointer"
-                                title={`Focus camera on ${group.name}`}
-                              >
-                                <span className="material-symbols-outlined text-xs">filter_center_focus</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleToggleGroupVisibility(group.id)}
-                                className={`w-6 h-6 rounded flex items-center justify-center transition-colors cursor-pointer ${group.visible !== false
-                                  ? 'text-neutral-400 hover:text-white'
-                                  : 'text-neutral-600 hover:text-neutral-400'
-                                  }`}
-                                title={group.visible !== false ? 'Hide group objects' : 'Show group objects'}
-                              >
-                                <span className="material-symbols-outlined text-xs">
-                                  {group.visible !== false ? 'visibility' : 'visibility_off'}
-                                </span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleExportShapeAsGLB({ type: 'group', id: group.id })}
-                                className="w-6 h-6 rounded flex items-center justify-center text-teal-400 hover:text-teal-300 hover:bg-teal-950/40 transition-colors cursor-pointer"
-                                title={`Export group "${group.name}" as .GLB`}
-                              >
-                                <span className="material-symbols-outlined text-xs">download</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDuplicateGroup(group.id)}
-                                className="w-6 h-6 rounded flex items-center justify-center text-cyan-400 hover:text-cyan-300 hover:bg-cyan-950/40 transition-colors cursor-pointer"
-                                title={`Duplicate group "${group.name}" (Ctrl+D)`}
-                              >
-                                <span className="material-symbols-outlined text-xs">content_copy</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleUngroup(group.id)}
-                                className="w-6 h-6 rounded flex items-center justify-center text-amber-400 hover:text-amber-200 hover:bg-amber-950/60 transition-colors cursor-pointer"
-                                title={`Ungroup ${group.name} (preserves member positions)`}
-                              >
-                                <span className="material-symbols-outlined text-xs">layers_clear</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteGroup(group.id, false)}
-                                className="w-6 h-6 rounded flex items-center justify-center text-red-400 hover:text-red-200 hover:bg-red-950/60 transition-colors cursor-pointer"
-                                title={`Delete group container ${group.name}`}
-                              >
-                                <span className="material-symbols-outlined text-xs">delete</span>
-                              </button>
-                            </div>
-                          </div>
-
-                          {/* Expanded Group Body */}
-                          {!isCollapsed && (
-                            <div className="px-2.5 pb-2.5 pt-1 border-t border-neutral-800/80 space-y-2">
-                              {/* Member list */}
-                              {group.itemIds.length === 0 ? (
-                                <p className="text-[10px] text-neutral-500 italic py-1">
-                                  No objects in this group yet. Select an object below to add.
-                                </p>
-                              ) : (
-                                <div className="space-y-1">
-                                  {group.itemIds.map((item) => {
-                                    const details = getMemberItemDetails(item);
-                                    const isItemDirectlySelected = selectedTargetType === item.type && (
-                                      (item.type === 'mesh' && selectedMeshUuid === item.id) ||
-                                      (item.type === 'geometry' && selectedGeometryId === item.id) ||
-                                      (item.type === 'customModel' && selectedCustomModelId === item.id) ||
-                                      (item.type === 'text3d' && selectedText3DId === item.id) ||
-                                      (item.type === 'light' && selectedLightId === item.id)
-                                    );
-
-                                    return (
-                                      <div
-                                        key={`${item.type}:${item.id}`}
-                                        className={`flex items-center justify-between p-1.5 rounded text-xs transition-colors ${isItemDirectlySelected
-                                          ? 'bg-indigo-950/40 border border-indigo-500/50'
-                                          : 'bg-black/40 border border-neutral-800/70 hover:border-neutral-700'
-                                          }`}
-                                      >
-                                        <div
-                                          onClick={(e) => {
-                                            if (e.shiftKey || e.metaKey || e.ctrlKey || isMultiSelectMode) {
-                                              toggleObjectSelection(item.type, item.id);
-                                            } else {
-                                              selectSceneObject(item.type, item.id);
-                                            }
-                                          }}
-                                          className="flex items-center gap-1.5 min-w-0 cursor-pointer flex-1"
-                                          title={`Click to directly select ${details.name}`}
-                                        >
-                                          <span className="material-symbols-outlined text-xs text-neutral-400 shrink-0">
-                                            {details.icon}
-                                          </span>
-                                          <span className="text-[11px] font-medium text-neutral-300 truncate">
-                                            {details.name}
-                                          </span>
-                                          <span className="text-[9px] text-neutral-500 font-mono capitalize">
-                                            ({item.type})
-                                          </span>
-                                        </div>
-
-                                        <div className="flex items-center gap-1 shrink-0">
-                                          <button
-                                            type="button"
-                                            onClick={(e) => {
-                                              if (e.shiftKey || e.metaKey || e.ctrlKey || isMultiSelectMode) {
-                                                toggleObjectSelection(item.type, item.id);
-                                              } else {
-                                                selectSceneObject(item.type, item.id);
-                                              }
-                                            }}
-                                            className="px-1.5 py-0.5 text-[9px] bg-neutral-800 hover:bg-neutral-700 text-neutral-300 rounded font-mono transition-colors cursor-pointer"
-                                            title="Directly select this object"
-                                          >
-                                            Select
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() => handleRemoveFromGroup(group.id, item)}
-                                            className="w-5 h-5 flex items-center justify-center text-neutral-500 hover:text-red-400 rounded hover:bg-red-950/40 transition-colors cursor-pointer"
-                                            title="Remove object from this group"
-                                          >
-                                            <span className="material-symbols-outlined text-xs">close</span>
-                                          </button>
-                                        </div>
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-                              )}
-
-                              {/* Add Object to Group Dropdown */}
-                              {availableToAdd.length > 0 && (
-                                <div className="pt-1">
-                                  <select
-                                    defaultValue=""
-                                    onChange={(e) => {
-                                      if (e.target.value) {
-                                        const [type, id] = e.target.value.split('::');
-                                        handleAddToGroup(group.id, { type, id });
-                                        e.target.value = '';
-                                      }
-                                    }}
-                                    className="w-full px-2 py-1 bg-black/60 border border-neutral-800 hover:border-neutral-700 rounded text-[10px] text-neutral-300 font-mono focus:outline-none focus:border-amber-500 cursor-pointer"
-                                  >
-                                    <option value="" disabled>
-                                      + Add Object to Group ({availableToAdd.length} available)...
-                                    </option>
-                                    {availableToAdd.map((obj) => (
-                                      <option key={`${obj.type}::${obj.id}`} value={`${obj.type}::${obj.id}`}>
-                                        [{obj.type.toUpperCase()}] {obj.name}
-                                      </option>
-                                    ))}
-                                  </select>
-                                </div>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {/* Selected Group Inspector (Transform Controls & Details) */}
-                {(() => {
-                  if (selectedTargetType !== 'group' || !selectedGroupId) return null;
-                  const currentGroup = sceneGroups.find((g) => g.id === selectedGroupId);
-                  if (!currentGroup) return null;
-
-                  return (
-                    <div className="p-3 bg-neutral-900/95 rounded-xl border border-amber-500/40 space-y-3 shadow-sm">
-                      <div className="flex items-center justify-between border-b border-neutral-800 pb-2">
-                        <div className="flex items-center gap-1.5">
-                          <span className="material-symbols-outlined text-amber-400 text-sm">tune</span>
-                          <div>
-                            <h4 className="text-xs font-bold text-white truncate max-w-[180px]">
-                              {currentGroup.name}
-                            </h4>
-                            <span className="text-[9px] text-amber-400 font-mono">
-                              Group Transform Inspector ({currentGroup.itemIds.length} objects)
-                            </span>
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={focusCameraOnSelectedObject}
-                            className="px-2 py-1 bg-cyan-600/30 hover:bg-cyan-600/50 text-cyan-300 border border-cyan-500/40 rounded text-[10px] font-semibold flex items-center gap-1 cursor-pointer transition-colors"
-                            title="Focus camera on this group"
-                          >
-                            <span className="material-symbols-outlined text-xs">filter_center_focus</span>
-                            Focus
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleExportShapeAsGLB({ type: 'group', id: currentGroup.id })}
-                            className="px-2 py-1 bg-teal-600/30 hover:bg-teal-600/50 text-teal-300 border border-teal-500/40 rounded text-[10px] font-semibold flex items-center gap-1 cursor-pointer transition-colors"
-                            title={`Export group "${currentGroup.name}" as standalone .GLB`}
-                          >
-                            <span className="material-symbols-outlined text-xs">download</span>
-                            GLB
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDuplicateGroup(currentGroup.id)}
-                            className="px-2 py-1 bg-cyan-600/30 hover:bg-cyan-600/50 text-cyan-300 border border-cyan-500/40 rounded text-[10px] font-semibold flex items-center gap-1 cursor-pointer transition-colors"
-                            title={`Duplicate group "${currentGroup.name}" (Ctrl+D)`}
-                          >
-                            <span className="material-symbols-outlined text-xs">content_copy</span>
-                            Duplicate
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleUngroup(currentGroup.id)}
-                            className="px-2 py-1 bg-amber-600/30 hover:bg-amber-600/50 text-amber-300 border border-amber-500/40 rounded text-[10px] font-semibold flex items-center gap-1 cursor-pointer transition-colors"
-                            title="Ungroup objects"
-                          >
-                            <span className="material-symbols-outlined text-xs">layers_clear</span>
-                            Ungroup
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* Group Name Input */}
-                      <div className="space-y-1">
-                        <label className="text-[10px] font-bold uppercase tracking-wider text-neutral-400">
-                          Group Name
-                        </label>
-                        <input
-                          type="text"
-                          value={currentGroup.name}
-                          onChange={(e) => handleUpdateGroupName(currentGroup.id, e.target.value)}
-                          className="w-full px-2.5 py-1.5 bg-black/60 border border-neutral-800 rounded text-xs text-neutral-200 focus:outline-none focus:border-amber-500"
-                        />
-                      </div>
-
-                      {/* Position X, Y, Z */}
-                      <div className="space-y-1.5">
-                        <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-neutral-400">
-                          <span>Group Position (X, Y, Z)</span>
-                          <button
-                            type="button"
-                            onClick={() => handleUpdateGroupTransform(currentGroup.id, { posX: 0, posY: 0, posZ: 0 })}
-                            className="text-[9px] text-amber-400 hover:underline cursor-pointer"
-                          >
-                            Reset (0,0,0)
-                          </button>
-                        </div>
-                        <div className="grid grid-cols-3 gap-1.5">
-                          <NumberSliderInput
-                            label="X"
-                            value={currentGroup.posX ?? 0}
-                            onChange={(val) => handleUpdateGroupTransform(currentGroup.id, { posX: val })}
-                            min={-10}
-                            max={10}
-                            step={0.05}
-                            color="rose"
-                            showRange={false}
-                            stepButtons={false}
-                          />
-                          <NumberSliderInput
-                            label="Y"
-                            value={currentGroup.posY ?? 0}
-                            onChange={(val) => handleUpdateGroupTransform(currentGroup.id, { posY: val })}
-                            min={-10}
-                            max={10}
-                            step={0.05}
-                            color="emerald"
-                            showRange={false}
-                            stepButtons={false}
-                          />
-                          <NumberSliderInput
-                            label="Z"
-                            value={currentGroup.posZ ?? 0}
-                            onChange={(val) => handleUpdateGroupTransform(currentGroup.id, { posZ: val })}
-                            min={-10}
-                            max={10}
-                            step={0.05}
-                            color="sky"
-                            showRange={false}
-                            stepButtons={false}
-                          />
-                        </div>
-                      </div>
-
-                      {/* Rotation Pitch, Yaw, Roll */}
-                      <div className="space-y-1.5">
-                        <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-neutral-400">
-                          <span>Group Rotation (Degrees)</span>
-                          <button
-                            type="button"
-                            onClick={() => handleUpdateGroupTransform(currentGroup.id, { rotX: 0, rotY: 0, rotZ: 0 })}
-                            className="text-[9px] text-amber-400 hover:underline cursor-pointer"
-                          >
-                            Reset
-                          </button>
-                        </div>
-                        <div className="grid grid-cols-3 gap-1.5">
-                          <NumberSliderInput
-                            label="Rot X"
-                            value={currentGroup.rotX ?? 0}
-                            onChange={(val) => handleUpdateGroupTransform(currentGroup.id, { rotX: val })}
-                            min={-180}
-                            max={180}
-                            step={5}
-                            color="rose"
-                            showRange={false}
-                            stepButtons={false}
-                          />
-                          <NumberSliderInput
-                            label="Rot Y"
-                            value={currentGroup.rotY ?? 0}
-                            onChange={(val) => handleUpdateGroupTransform(currentGroup.id, { rotY: val })}
-                            min={-180}
-                            max={180}
-                            step={5}
-                            color="emerald"
-                            showRange={false}
-                            stepButtons={false}
-                          />
-                          <NumberSliderInput
-                            label="Rot Z"
-                            value={currentGroup.rotZ ?? 0}
-                            onChange={(val) => handleUpdateGroupTransform(currentGroup.id, { rotZ: val })}
-                            min={-180}
-                            max={180}
-                            step={5}
-                            color="sky"
-                            showRange={false}
-                            stepButtons={false}
-                          />
-                        </div>
-                      </div>
-
-                      {/* Group Scale */}
-                      <div className="space-y-1">
-                        <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-neutral-400">
-                          <span>Group Scale</span>
-                          <button
-                            type="button"
-                            onClick={() => handleUpdateGroupTransform(currentGroup.id, { scale: 1, scaleX: 1, scaleY: 1, scaleZ: 1 })}
-                            className="text-[9px] text-amber-400 hover:underline cursor-pointer"
-                          >
-                            Reset 1x
-                          </button>
-                        </div>
-                        <NumberSliderInput
-                          label="Uniform Scale"
-                          value={currentGroup.scale ?? 1}
-                          onChange={(val) => handleUpdateGroupTransform(currentGroup.id, { scale: val, scaleX: val, scaleY: val, scaleZ: val })}
-                          min={0.01}
-                          max={20}
-                          step={0.05}
-                          precision={2}
-                          color="amber"
-                          description="Scales all objects in the group synchronously around the group center"
-                        />
-                      </div>
-
-                      {/* Group Danger Actions */}
-                      <div className="flex items-center justify-between pt-2 border-t border-neutral-800 text-xs">
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => handleDuplicateGroup(currentGroup.id)}
-                            className="px-2.5 py-1.5 bg-cyan-950/40 hover:bg-cyan-900/60 text-cyan-300 border border-cyan-500/30 rounded text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
-                            title={`Duplicate group "${currentGroup.name}" (Ctrl+D)`}
-                          >
-                            <span className="material-symbols-outlined text-xs">content_copy</span>
-                            Duplicate
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleUngroup(currentGroup.id)}
-                            className="px-2.5 py-1.5 bg-neutral-800 hover:bg-neutral-700 text-neutral-200 rounded text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
-                          >
-                            <span className="material-symbols-outlined text-xs">layers_clear</span>
-                            Ungroup
-                          </button>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteGroup(currentGroup.id, false)}
-                          className="px-2.5 py-1.5 bg-red-950/40 hover:bg-red-900/60 text-red-300 border border-red-500/30 rounded text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
-                        >
-                          <span className="material-symbols-outlined text-xs">delete</span>
-                          Delete Group
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })()}
               </div>
 
               {/* Active Multi-Selection Card */}
@@ -16786,6 +16851,728 @@ const ARTest = () => {
                   );
                 })()}
               </div>
+            </div>
+          )}
+
+          {/* ========================================================================= */}
+          {/* TAB: DEDICATED SCENE GROUPS STUDIO (Clean Active-Shapes-Style Manager)    */}
+          {/* ========================================================================= */}
+          {activeTab === 'groups' && (
+            <div className="space-y-4">
+              {/* Top Header & Quick Creation Bar */}
+              <div className="p-3.5 bg-amber-950/25 border border-amber-500/35 rounded-xl space-y-3 shadow-md">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="material-symbols-outlined text-lg text-amber-400 shrink-0">folder_copy</span>
+                    <div className="min-w-0">
+                      <h2 className="text-xs font-bold uppercase tracking-wider text-amber-200">
+                        Scene Groups Studio
+                      </h2>
+                      <p className="text-[10px] text-neutral-400">
+                        Organize, transform, pivot &amp; animate objects together
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (selectedObjects.length > 0) {
+                        handleCreateGroupFromSelection();
+                      } else {
+                        handleCreateEmptyGroup();
+                      }
+                    }}
+                    className="px-2.5 py-1.5 bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-500 hover:to-orange-500 text-white rounded-lg text-xs font-bold flex items-center gap-1 cursor-pointer transition-all shadow-sm shrink-0"
+                    title={
+                      selectedObjects.length > 0
+                        ? `Create a group from ${selectedObjects.length} selected object(s)`
+                        : 'Create a new empty group'
+                    }
+                  >
+                    <span className="material-symbols-outlined text-sm">create_new_folder</span>
+                    <span>{selectedObjects.length > 1 ? `Group (${selectedObjects.length})` : '+ New Group'}</span>
+                  </button>
+                </div>
+
+                {/* Selection Mode Toggles */}
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setIsMultiSelectMode((prev) => !prev)}
+                    className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1.5 border transition-all cursor-pointer ${isMultiSelectMode
+                      ? 'bg-amber-500 text-black border-amber-300 shadow-xs'
+                      : 'bg-neutral-900/90 hover:bg-neutral-800 text-neutral-300 border-neutral-800'
+                      }`}
+                    title="Click multiple objects in the viewport to group them together (or hold Shift/Cmd)"
+                  >
+                    <span className="material-symbols-outlined text-sm">
+                      {isMultiSelectMode ? 'checklist_rtl' : 'checklist'}
+                    </span>
+                    <span>{isMultiSelectMode ? 'Multi-Select ON' : 'Multi-Select'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setGroupSelectionMode((prev) => (prev === 'group' ? 'direct' : 'group'))}
+                    className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1.5 border transition-all cursor-pointer ${groupSelectionMode === 'group'
+                      ? 'bg-indigo-600/30 text-indigo-200 border-indigo-500/50'
+                      : 'bg-neutral-900/90 hover:bg-neutral-800 text-neutral-400 border-neutral-800'
+                      }`}
+                    title={
+                      groupSelectionMode === 'group'
+                        ? 'Clicking any member in the 3D scene selects the entire parent group'
+                        : 'Clicking an object in the 3D scene selects only that individual object'
+                    }
+                  >
+                    <span className="material-symbols-outlined text-sm">
+                      {groupSelectionMode === 'group' ? 'workspaces' : 'near_me'}
+                    </span>
+                    <span>{groupSelectionMode === 'group' ? 'Group Select' : 'Direct Select'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Active Groups in Scene List (Clean Active-Shapes-style rows + Ellipsis Action Menu) */}
+              {sceneGroups.length === 0 ? (
+                <div className="p-5 bg-neutral-900/60 border border-dashed border-amber-500/30 rounded-xl text-center space-y-2.5">
+                  <span className="material-symbols-outlined text-3xl text-amber-400/70">folder_copy</span>
+                  <div className="space-y-1">
+                    <p className="text-xs font-semibold text-neutral-200">No Groups in Scene Yet</p>
+                    <p className="text-[11px] text-neutral-400 leading-relaxed">
+                      Click <strong className="text-amber-300">+ New Group</strong> to create a group and add any shapes, models, 3D texts, or lights — or turn on <strong className="text-amber-300">Multi-Select</strong> and group objects directly from the viewport.
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="p-3.5 bg-amber-950/20 border border-amber-500/30 rounded-xl space-y-2.5 shadow-sm">
+                    <div className="flex items-center justify-between gap-2 border-b border-amber-500/20 pb-2">
+                      <span className="text-[10px] uppercase font-bold text-amber-200 tracking-wider">
+                        Active Groups in Scene ({sceneGroups.length})
+                      </span>
+                      <span className="text-[9px] text-neutral-400 font-mono">
+                        Double-click name to rename
+                      </span>
+                    </div>
+
+                    <div className="flex flex-col gap-1.5 max-h-56 overflow-y-auto pr-1">
+                      {sceneGroups.map((group) => {
+                        const isSelected = selectedTargetType === 'group' && selectedGroupId === group.id;
+                        const isRenaming = renamingGroupId === group.id;
+                        const isHidden = group.visible === false;
+                        const isMenuOpen = groupActionMenu?.groupId === group.id;
+                        const hasAnim = isGroupAnimated(group.id);
+
+                        return (
+                          <div
+                            key={group.id}
+                            onClick={() => {
+                              if (isRenaming) return;
+                              selectGroup(group.id, { preserveTab: true });
+                            }}
+                            className={`px-2.5 py-2 rounded-lg border text-left cursor-pointer transition-all flex items-center justify-between gap-2 ${isSelected
+                              ? 'bg-amber-950/55 border-amber-400 ring-1 ring-amber-500/40 shadow-sm'
+                              : 'bg-neutral-900/70 border-neutral-800 hover:bg-neutral-900 hover:border-neutral-700'
+                              }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0 flex-1">
+                              {isRenaming ? (
+                                <div
+                                  className="flex items-center gap-1 flex-1 min-w-0"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <input
+                                    type="text"
+                                    autoFocus
+                                    value={renamingGroupDraft}
+                                    onChange={(e) => setRenamingGroupDraft(e.target.value)}
+                                    onFocus={(e) => e.target.select()}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        commitRenamingGroup(group.id);
+                                      } else if (e.key === 'Escape') {
+                                        e.preventDefault();
+                                        cancelRenamingGroup();
+                                      }
+                                    }}
+                                    onBlur={() => commitRenamingGroup(group.id)}
+                                    className="w-full min-w-0 px-2 py-0.5 text-xs font-semibold text-white bg-neutral-950 border border-amber-400 rounded focus:outline-none"
+                                    placeholder="Group name"
+                                  />
+                                  <button
+                                    type="button"
+                                    onMouseDown={(e) => e.preventDefault()}
+                                    onClick={() => commitRenamingGroup(group.id)}
+                                    className="w-6 h-6 rounded flex items-center justify-center text-amber-300 hover:bg-amber-950/70 shrink-0 cursor-pointer"
+                                    title="Save name (Enter)"
+                                  >
+                                    <span className="material-symbols-outlined text-[15px]">check</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onMouseDown={(e) => e.preventDefault()}
+                                    onClick={cancelRenamingGroup}
+                                    className="w-6 h-6 rounded flex items-center justify-center text-neutral-400 hover:text-white hover:bg-neutral-800 shrink-0 cursor-pointer"
+                                    title="Cancel (Esc)"
+                                  >
+                                    <span className="material-symbols-outlined text-[15px]">close</span>
+                                  </button>
+                                </div>
+                              ) : (
+                                <>
+                                  <span
+                                    onDoubleClick={(e) => {
+                                      e.stopPropagation();
+                                      startRenamingGroup(group);
+                                    }}
+                                    className={`text-xs font-semibold truncate flex-1 ${isHidden ? 'text-neutral-500 line-through' : isSelected ? 'text-white' : 'text-neutral-200'}`}
+                                    title={`${group.name} (${group.itemIds.length} items) — Double-click to rename`}
+                                  >
+                                    {group.name}
+                                  </span>
+                                  <span
+                                    className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-neutral-800/90 text-neutral-400 shrink-0"
+                                    title={`${group.itemIds.length} member objects`}
+                                  >
+                                    {group.itemIds.length}
+                                  </span>
+                                  {hasAnim && (
+                                    <span
+                                      className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"
+                                      title="Group has active animation"
+                                    />
+                                  )}
+                                </>
+                              )}
+                            </div>
+
+                            {!isRenaming && (
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    selectGroup(group.id, { preserveTab: true });
+                                    setTimeout(() => focusCameraOnSelectedObject(), 20);
+                                  }}
+                                  className="w-6 h-6 rounded-md flex items-center justify-center text-neutral-400 hover:text-amber-300 hover:bg-amber-950/60 transition-colors cursor-pointer"
+                                  title="Focus camera on group"
+                                >
+                                  <span className="material-symbols-outlined text-[15px]">center_focus_strong</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleToggleGroupVisibility(group.id);
+                                  }}
+                                  className={`w-6 h-6 rounded-md flex items-center justify-center transition-colors cursor-pointer ${!isHidden ? 'text-neutral-400 hover:text-white hover:bg-neutral-800' : 'text-amber-400/80 hover:text-amber-300 bg-neutral-800/80'}`}
+                                  title={isHidden ? 'Show group' : 'Hide group'}
+                                >
+                                  <span className="material-symbols-outlined text-[15px]">
+                                    {!isHidden ? 'visibility' : 'visibility_off'}
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
+                                  data-group-action-menu="true"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (isMenuOpen) {
+                                      setGroupActionMenu(null);
+                                      return;
+                                    }
+                                    const rect = e.currentTarget.getBoundingClientRect();
+                                    const menuWidth = 224;
+                                    const menuEstHeight = 360;
+                                    const openUp = rect.bottom + menuEstHeight > window.innerHeight - 12;
+                                    const left = Math.max(8, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8));
+                                    const top = openUp ? Math.max(8, rect.top - 6) : rect.bottom + 6;
+                                    setGroupActionMenu({ groupId: group.id, top, left, openUp });
+                                  }}
+                                  className={`w-6 h-6 rounded-md flex items-center justify-center transition-colors cursor-pointer ${isMenuOpen ? 'bg-amber-500/25 text-amber-200' : 'text-neutral-400 hover:text-white hover:bg-neutral-800'}`}
+                                  title="More group actions"
+                                >
+                                  <span className="material-symbols-outlined text-[16px]">more_horiz</span>
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Selected Group Workspace: Members, Transform/Pivot & Animation */}
+                  {(() => {
+                    const activeGroup = sceneGroups.find((g) => g.id === selectedGroupId) || sceneGroups[0];
+                    if (!activeGroup) return null;
+                    const availableToAdd = getAvailableObjectsForGroup(activeGroup.id);
+                    const grpTx = getGroupDisplayTransform(activeGroup);
+                    const selectedNotInGroup = selectedObjects.filter(
+                      (sel) => !activeGroup.itemIds.some((it) => it.type === sel.type && it.id === sel.id)
+                    );
+
+                    return (
+                      <div className="space-y-3.5">
+                        {/* Card 1: Group Members & Easy Adding Workflow */}
+                        <div className="p-3.5 bg-neutral-900/90 border border-amber-500/35 rounded-xl space-y-2.5 shadow-sm">
+                          <div className="flex items-center justify-between gap-2 border-b border-neutral-800 pb-2">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="material-symbols-outlined text-sm text-amber-400 shrink-0">folder_open</span>
+                              <span className="text-xs font-bold text-white truncate">{activeGroup.name}</span>
+                              <span className="text-[10px] font-mono text-amber-300/80 shrink-0">
+                                ({activeGroup.itemIds.length} {activeGroup.itemIds.length === 1 ? 'member' : 'members'})
+                              </span>
+                            </div>
+                            {selectedNotInGroup.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => handleAddToGroup(activeGroup.id, selectedNotInGroup)}
+                                className="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-500 text-white text-[10px] font-bold flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
+                                title="Add currently selected scene objects into this group"
+                              >
+                                <span className="material-symbols-outlined text-xs">add</span>
+                                <span>Add Selected ({selectedNotInGroup.length})</span>
+                              </button>
+                            )}
+                          </div>
+
+                          {activeGroup.itemIds.length === 0 ? (
+                            <p className="text-[11px] text-neutral-500 italic py-1">
+                              No objects in this group yet. Pick any object, shape, model, text, or light below to add it.
+                            </p>
+                          ) : (
+                            <div className="space-y-1 max-h-40 overflow-y-auto pr-0.5">
+                              {activeGroup.itemIds.map((item) => {
+                                const details = getMemberItemDetails(item);
+                                const isItemDirectlySelected = selectedTargetType === item.type && (
+                                  (item.type === 'mesh' && selectedMeshUuid === item.id) ||
+                                  (item.type === 'geometry' && selectedGeometryId === item.id) ||
+                                  (item.type === 'customModel' && selectedCustomModelId === item.id) ||
+                                  (item.type === 'text3d' && selectedText3DId === item.id) ||
+                                  (item.type === 'light' && selectedLightId === item.id) ||
+                                  (item.type === 'scatterLayer' && selectedScatterLayerId === item.id)
+                                );
+                                return (
+                                  <div
+                                    key={`${item.type}:${item.id}`}
+                                    className={`flex items-center justify-between px-2 py-1.5 rounded-lg text-xs transition-colors ${isItemDirectlySelected
+                                      ? 'bg-indigo-950/50 border border-indigo-500/50'
+                                      : 'bg-black/40 border border-neutral-800/80 hover:border-neutral-700'
+                                      }`}
+                                  >
+                                    <div
+                                      onClick={(e) => {
+                                        if (e.shiftKey || e.metaKey || e.ctrlKey || isMultiSelectMode) {
+                                          toggleObjectSelection(item.type, item.id);
+                                        } else {
+                                          selectSceneObject(item.type, item.id);
+                                        }
+                                      }}
+                                      className="flex items-center gap-1.5 min-w-0 cursor-pointer flex-1"
+                                      title={`Click to directly select ${details.name}`}
+                                    >
+                                      <span className="material-symbols-outlined text-xs text-neutral-400 shrink-0">
+                                        {details.icon}
+                                      </span>
+                                      <span className="text-[11px] font-medium text-neutral-200 truncate">
+                                        {details.name}
+                                      </span>
+                                      <span className="text-[9px] text-neutral-500 font-mono capitalize shrink-0">
+                                        {item.type}
+                                      </span>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveFromGroup(activeGroup.id, item)}
+                                      className="w-5 h-5 flex items-center justify-center text-neutral-500 hover:text-red-400 rounded hover:bg-red-950/40 transition-colors cursor-pointer shrink-0"
+                                      title="Remove from group"
+                                    >
+                                      <span className="material-symbols-outlined text-xs">close</span>
+                                    </button>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+
+                          {/* Add Object / Shape / Element to Group Picker */}
+                          {availableToAdd.length > 0 && (
+                            <div className="pt-1">
+                              <select
+                                defaultValue=""
+                                onChange={(e) => {
+                                  if (e.target.value) {
+                                    const [type, id] = e.target.value.split('::');
+                                    handleAddToGroup(activeGroup.id, { type, id });
+                                    e.target.value = '';
+                                  }
+                                }}
+                                className="w-full px-2.5 py-1.5 bg-black/70 border border-neutral-700 hover:border-amber-500/60 rounded-lg text-[11px] text-neutral-200 font-mono focus:outline-none focus:border-amber-500 cursor-pointer"
+                              >
+                                <option value="" disabled>
+                                  + Add Object / Shape / Element ({availableToAdd.length} available)...
+                                </option>
+                                {availableToAdd.map((obj) => (
+                                  <option key={`${obj.type}::${obj.id}`} value={`${obj.type}::${obj.id}`}>
+                                    [{obj.type.toUpperCase()}] {obj.name}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Card 2: Group Transform, Rotation Dials, Scale & Pivot Controls */}
+                        <div className="p-3.5 bg-neutral-900/90 border border-amber-500/35 rounded-xl space-y-3 shadow-sm">
+                          <div className="flex items-center justify-between gap-2 border-b border-neutral-800 pb-2">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-amber-200 flex items-center gap-1.5">
+                              <span className="material-symbols-outlined text-sm text-amber-400">transform</span>
+                              <span>Manipulate Group</span>
+                              {grpTx.isAnimated && (
+                                <span className="text-[9px] px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-mono">
+                                  LIVE KEY
+                                </span>
+                              )}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                selectGroup(activeGroup.id, { switchTab: 'transform' });
+                              }}
+                              className="text-[10px] text-rose-300 hover:text-white flex items-center gap-0.5 font-semibold cursor-pointer"
+                              title="Open full Transform tab with Marker Matrix & 2D D-Pad"
+                            >
+                              <span>Full Transform</span>
+                              <span className="material-symbols-outlined text-xs">open_in_new</span>
+                            </button>
+                          </div>
+
+                          {/* 3D Viewport Gizmo Mode & Pivot Quick Bar */}
+                          <div className="grid grid-cols-5 gap-1">
+                            <button
+                              type="button"
+                              onClick={() => { selectGroup(activeGroup.id, { preserveTab: true }); setIsEditingOrigin(false); setGizmoMode('translate'); }}
+                              className={`py-1.5 rounded-lg text-[10px] font-semibold flex flex-col items-center gap-0.5 border cursor-pointer transition-all ${selectedTargetType === 'group' && selectedGroupId === activeGroup.id && !isEditingOrigin && gizmoMode === 'translate'
+                                ? 'bg-indigo-600 text-white border-indigo-400'
+                                : 'bg-black/50 text-neutral-300 border-neutral-800 hover:border-neutral-600'
+                                }`}
+                              title="Move Group in 3D Viewport (W)"
+                            >
+                              <span className="material-symbols-outlined text-xs">open_with</span>
+                              <span>Move</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => { selectGroup(activeGroup.id, { preserveTab: true }); setIsEditingOrigin(false); setGizmoMode('rotate'); }}
+                              className={`py-1.5 rounded-lg text-[10px] font-semibold flex flex-col items-center gap-0.5 border cursor-pointer transition-all ${selectedTargetType === 'group' && selectedGroupId === activeGroup.id && !isEditingOrigin && gizmoMode === 'rotate'
+                                ? 'bg-rose-600 text-white border-rose-400'
+                                : 'bg-black/50 text-neutral-300 border-neutral-800 hover:border-neutral-600'
+                                }`}
+                              title="Rotate Group in 3D Viewport (E)"
+                            >
+                              <span className="material-symbols-outlined text-xs">rotate_right</span>
+                              <span>Rotate</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => { selectGroup(activeGroup.id, { preserveTab: true }); setIsEditingOrigin(false); setGizmoMode('scale'); }}
+                              className={`py-1.5 rounded-lg text-[10px] font-semibold flex flex-col items-center gap-0.5 border cursor-pointer transition-all ${selectedTargetType === 'group' && selectedGroupId === activeGroup.id && !isEditingOrigin && gizmoMode === 'scale'
+                                ? 'bg-purple-600 text-white border-purple-400'
+                                : 'bg-black/50 text-neutral-300 border-neutral-800 hover:border-neutral-600'
+                                }`}
+                              title="Scale Group in 3D Viewport (R)"
+                            >
+                              <span className="material-symbols-outlined text-xs">aspect_ratio</span>
+                              <span>Scale</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                selectGroup(activeGroup.id, { preserveTab: true });
+                                setIsOriginPopoverOpen(true);
+                                setIsEditingOrigin(true);
+                              }}
+                              className={`py-1.5 rounded-lg text-[10px] font-semibold flex flex-col items-center gap-0.5 border cursor-pointer transition-all ${selectedTargetType === 'group' && selectedGroupId === activeGroup.id && isEditingOrigin
+                                ? 'bg-amber-500 text-black border-amber-300'
+                                : 'bg-black/50 text-amber-200 border-neutral-800 hover:border-amber-500/50'
+                                }`}
+                              title="Move or snap Group Pivot / Point of Origin (O)"
+                            >
+                              <span className="material-symbols-outlined text-xs">my_location</span>
+                              <span>Pivot</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRecenterGroupPivot(activeGroup.id)}
+                              className="py-1.5 rounded-lg text-[10px] font-semibold flex flex-col items-center gap-0.5 border bg-black/50 hover:bg-neutral-800 text-cyan-300 border-neutral-800 hover:border-cyan-500/40 cursor-pointer transition-all"
+                              title="Recenter Group Pivot to members' geometric center"
+                            >
+                              <span className="material-symbols-outlined text-xs">filter_center_focus</span>
+                              <span>Center</span>
+                            </button>
+                          </div>
+
+                          {/* 3-Axis Interactive Rotation Dials */}
+                          <div className="space-y-2 pt-1 border-t border-neutral-800/80">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-rose-300">
+                                Rotation (Pitch / Yaw / Roll)
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleUpdateGroupTransform(activeGroup.id, { rotX: 0, rotY: 0, rotZ: 0 })}
+                                className="text-[9px] text-amber-400 hover:underline cursor-pointer"
+                              >
+                                Reset 0°
+                              </button>
+                            </div>
+                            <RotationDial
+                              axis="X"
+                              angle={grpTx.rotX}
+                              onChange={(deg) => handleUpdateGroupTransform(activeGroup.id, { rotX: deg })}
+                              color="rose"
+                              description="Pitch"
+                            />
+                            <RotationDial
+                              axis="Y"
+                              angle={grpTx.rotY}
+                              onChange={(deg) => handleUpdateGroupTransform(activeGroup.id, { rotY: deg })}
+                              color="emerald"
+                              description="Yaw"
+                            />
+                            <RotationDial
+                              axis="Z"
+                              angle={grpTx.rotZ}
+                              onChange={(deg) => handleUpdateGroupTransform(activeGroup.id, { rotZ: deg })}
+                              color="sky"
+                              description="Roll"
+                            />
+                          </div>
+
+                          {/* Position Sliders */}
+                          <div className="space-y-1.5 pt-2 border-t border-neutral-800/80">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+                                Position (X, Y, Z)
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleUpdateGroupTransform(activeGroup.id, { posX: 0, posY: 0, posZ: 0 })}
+                                className="text-[9px] text-amber-400 hover:underline cursor-pointer"
+                              >
+                                Reset (0,0,0)
+                              </button>
+                            </div>
+                            <NumberSliderInput
+                              label="Pos X"
+                              value={grpTx.posX}
+                              onChange={(val) => handleUpdateGroupTransform(activeGroup.id, { posX: val })}
+                              min={-5}
+                              max={5}
+                              step={0.02}
+                              unit="m"
+                              color="rose"
+                              precision={2}
+                              resetValue={0}
+                            />
+                            <NumberSliderInput
+                              label="Pos Y"
+                              value={grpTx.posY}
+                              onChange={(val) => handleUpdateGroupTransform(activeGroup.id, { posY: val })}
+                              min={-5}
+                              max={5}
+                              step={0.02}
+                              unit="m"
+                              color="emerald"
+                              precision={2}
+                              resetValue={0}
+                            />
+                            <NumberSliderInput
+                              label="Pos Z"
+                              value={grpTx.posZ}
+                              onChange={(val) => handleUpdateGroupTransform(activeGroup.id, { posZ: val })}
+                              min={-5}
+                              max={5}
+                              step={0.02}
+                              unit="m"
+                              color="sky"
+                              precision={2}
+                              resetValue={0}
+                            />
+                          </div>
+
+                          {/* Scale (Uniform or Per-Axis X/Y/Z) */}
+                          <div className="space-y-1.5 pt-2 border-t border-neutral-800/80">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-purple-300">
+                                Scale
+                              </span>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setGroupScaleLocked((v) => !v)}
+                                  className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold border flex items-center gap-0.5 cursor-pointer transition-colors ${groupScaleLocked
+                                    ? 'bg-purple-500/20 text-purple-200 border-purple-400/40'
+                                    : 'bg-neutral-800 text-neutral-300 border-neutral-700'
+                                    }`}
+                                >
+                                  <span className="material-symbols-outlined text-[11px]">
+                                    {groupScaleLocked ? 'lock' : 'lock_open'}
+                                  </span>
+                                  <span>{groupScaleLocked ? 'Uniform' : 'X/Y/Z'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleUpdateGroupTransform(activeGroup.id, { scale: 1, scaleX: 1, scaleY: 1, scaleZ: 1 })}
+                                  className="text-[9px] text-amber-400 hover:underline cursor-pointer"
+                                >
+                                  Reset 1x
+                                </button>
+                              </div>
+                            </div>
+
+                            {groupScaleLocked ? (
+                              <NumberSliderInput
+                                label="Uniform Scale"
+                                value={grpTx.scale}
+                                onChange={(val) => handleUpdateGroupTransform(activeGroup.id, { scale: val, scaleX: val, scaleY: val, scaleZ: val })}
+                                min={0.05}
+                                max={20}
+                                step={0.05}
+                                unit="x"
+                                precision={2}
+                                resetValue={1}
+                                color="amber"
+                              />
+                            ) : (
+                              <div className="space-y-1.5">
+                                <NumberSliderInput
+                                  label="Scale X"
+                                  value={grpTx.scaleX}
+                                  onChange={(val) => handleUpdateGroupTransform(activeGroup.id, { scaleX: val })}
+                                  min={0.05}
+                                  max={20}
+                                  step={0.05}
+                                  unit="x"
+                                  precision={2}
+                                  resetValue={1}
+                                  color="rose"
+                                />
+                                <NumberSliderInput
+                                  label="Scale Y"
+                                  value={grpTx.scaleY}
+                                  onChange={(val) => handleUpdateGroupTransform(activeGroup.id, { scaleY: val })}
+                                  min={0.05}
+                                  max={20}
+                                  step={0.05}
+                                  unit="x"
+                                  precision={2}
+                                  resetValue={1}
+                                  color="emerald"
+                                />
+                                <NumberSliderInput
+                                  label="Scale Z"
+                                  value={grpTx.scaleZ}
+                                  onChange={(val) => handleUpdateGroupTransform(activeGroup.id, { scaleZ: val })}
+                                  min={0.05}
+                                  max={20}
+                                  step={0.05}
+                                  unit="x"
+                                  precision={2}
+                                  resetValue={1}
+                                  color="sky"
+                                />
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Card 3: Group Animation Quick-Studio */}
+                        <div className="p-3.5 bg-indigo-950/25 border border-indigo-500/35 rounded-xl space-y-2.5 shadow-sm">
+                          <div className="flex items-center justify-between gap-2 border-b border-indigo-500/20 pb-2">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-200 flex items-center gap-1.5">
+                              <span className="material-symbols-outlined text-sm text-indigo-400">animation</span>
+                              <span>Animate Group</span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleAddGroupToTimeline(activeGroup.id, { switchToAnimate: true, openTimeline: true })}
+                              className="text-[10px] text-indigo-300 hover:text-white flex items-center gap-0.5 font-semibold cursor-pointer"
+                            >
+                              <span>Animate Panel</span>
+                              <span className="material-symbols-outlined text-xs">arrow_forward</span>
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleAddGroupToTimeline(activeGroup.id, { insertKeyframe: true, openTimeline: true })}
+                              className="py-1.5 px-2 rounded-lg bg-gradient-to-r from-amber-600 to-orange-600 hover:opacity-95 text-white text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer shadow-xs"
+                              title="Insert Position, Rotation & Scale keyframe for this group at the current timeline playhead"
+                            >
+                              <span>◆</span>
+                              <span>Keyframe (P/R/S)</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleAddGroupToTimeline(activeGroup.id, { openTimeline: true })}
+                              className="py-1.5 px-2 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-400/50 text-emerald-200 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                              title="Add this entire group to the Animation Timeline"
+                            >
+                              <span className="material-symbols-outlined text-sm">movie_edit</span>
+                              <span>+ Timeline</span>
+                            </button>
+                          </div>
+
+                          <div className="space-y-1">
+                            <span className="text-[9px] font-bold uppercase tracking-wider text-neutral-400 block">
+                              1-Click Group Motion Presets (around Pivot)
+                            </span>
+                            <div className="grid grid-cols-3 gap-1">
+                              {[
+                                { id: 'spin', label: 'Spin 360°', icon: '360' },
+                                { id: 'float', label: 'Float', icon: 'air' },
+                                { id: 'bounce', label: 'Bounce', icon: 'sports_basketball' },
+                                { id: 'pulse', label: 'Pulse', icon: 'favorite' },
+                                { id: 'swing', label: 'Swing', icon: 'pendulum' },
+                                { id: 'popIn', label: 'Pop In', icon: 'zoom_in' }
+                              ].map((preset) => (
+                                <button
+                                  key={preset.id}
+                                  type="button"
+                                  onClick={() => {
+                                    triggerUndoSnapshot();
+                                    const animEl = document.getElementById('ar-animation-system-anchor');
+                                    const comp = animEl?.components?.['ar-animation-system'];
+                                    if (typeof comp?.setGroups === 'function') comp.setGroups(sceneGroupsRef.current);
+                                    else comp?.syncSceneTargets?.();
+                                    const mgr = animationManagerRef.current || comp?.manager || window.__starwearAnimationManagers?.artest;
+                                    if (mgr) {
+                                      mgr.addToTimeline(`group:${activeGroup.id}`);
+                                      mgr.applyQuickPreset(`group:${activeGroup.id}`, preset.id, { mode: 'merge' });
+                                      setAnimSnapshot(mgr.getSnapshot());
+                                    }
+                                    selectGroup(activeGroup.id, { preserveTab: true });
+                                    setIsTimelineOpen(true);
+                                  }}
+                                  className="py-1.5 px-1.5 rounded-lg bg-neutral-950 hover:bg-teal-950/60 border border-neutral-800 hover:border-teal-500/50 text-[10px] font-semibold text-neutral-200 flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                                  title={`Apply ${preset.label} preset to group "${activeGroup.name}"`}
+                                >
+                                  <span className="material-symbols-outlined text-xs text-teal-400">{preset.icon}</span>
+                                  <span className="truncate">{preset.label}</span>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </>
+              )}
             </div>
           )}
 
@@ -18669,7 +19456,7 @@ const ARTest = () => {
                                     Tiling (Repeat)
                                   </span>
                                   <div className="flex items-center gap-1">
-                                    {[1, 2, 3, 4].map((rep) => (
+                                    {[1, 2, 4, 10, 20].map((rep) => (
                                       <button
                                         key={rep}
                                         type="button"
@@ -18695,8 +19482,8 @@ const ARTest = () => {
                                     label="Repeat X"
                                     value={currentGeom.textureRepeatX ?? 1.0}
                                     onChange={(val) => handleUpdateGeometry(currentGeom.id, { textureRepeatX: val })}
-                                    min={0.1}
-                                    max={8.0}
+                                    min={0.02}
+                                    max={40.0}
                                     step={0.1}
                                     color="teal"
                                   />
@@ -18704,8 +19491,8 @@ const ARTest = () => {
                                     label="Repeat Y"
                                     value={currentGeom.textureRepeatY ?? 1.0}
                                     onChange={(val) => handleUpdateGeometry(currentGeom.id, { textureRepeatY: val })}
-                                    min={0.1}
-                                    max={8.0}
+                                    min={0.02}
+                                    max={40.0}
                                     step={0.1}
                                     color="teal"
                                   />
@@ -21584,7 +22371,7 @@ const ARTest = () => {
                         </span>
                         {/* Quick Scale Presets */}
                         <div className="flex items-center gap-1">
-                          {[0.5, 1.0, 2.0, 4.0].map((sc) => (
+                          {[0.5, 1.0, 2.0, 5.0, 10.0, 25.0].map((sc) => (
                             <button
                               key={sc}
                               type="button"
@@ -21609,8 +22396,8 @@ const ARTest = () => {
                         label="Horizontal Size (Repeat U)"
                         value={selectedMesh.material?.textureRepeatX ?? 1.0}
                         onChange={(val) => handleMeshMaterialChange('textureRepeatX', val)}
-                        min={0.1}
-                        max={10.0}
+                        min={0.02}
+                        max={50.0}
                         step={0.05}
                         precision={2}
                         resetValue={1.0}
@@ -21621,8 +22408,8 @@ const ARTest = () => {
                         label="Vertical Size (Repeat V)"
                         value={selectedMesh.material?.textureRepeatY ?? 1.0}
                         onChange={(val) => handleMeshMaterialChange('textureRepeatY', val)}
-                        min={0.1}
-                        max={10.0}
+                        min={0.02}
+                        max={50.0}
                         step={0.05}
                         precision={2}
                         resetValue={1.0}
@@ -22723,7 +23510,7 @@ const ARTest = () => {
                           type="number"
                           step="0.01"
                           min="0.01"
-                          max="10.0"
+                          max="50.0"
                           value={videoScale}
                           onChange={(e) => {
                             const val = parseFloat(e.target.value);
@@ -22737,13 +23524,41 @@ const ARTest = () => {
                     <input
                       type="range"
                       min="0.1"
-                      max="3.0"
+                      max="15.0"
                       step="0.01"
                       value={videoScale}
                       onChange={(e) => setVideoScale(parseFloat(e.target.value))}
                       className="w-full accent-indigo-500"
                     />
                   </div>
+
+                  {/* Direct Video Texture Scale / Repeat (for non-YouTube video textures) */}
+                  {activeVideoUrl && !isYouTubeUrl(activeVideoUrl) && (
+                    <div className="grid grid-cols-2 gap-2 pt-1 border-t border-neutral-800/70">
+                      <NumberSliderInput
+                        label="Video Repeat U"
+                        value={videoTextureRepeatX}
+                        onChange={setVideoTextureRepeatX}
+                        min={0.02}
+                        max={50.0}
+                        step={0.05}
+                        precision={2}
+                        resetValue={1.0}
+                        color="indigo"
+                      />
+                      <NumberSliderInput
+                        label="Video Repeat V"
+                        value={videoTextureRepeatY}
+                        onChange={setVideoTextureRepeatY}
+                        min={0.02}
+                        max={50.0}
+                        step={0.05}
+                        precision={2}
+                        resetValue={1.0}
+                        color="indigo"
+                      />
+                    </div>
+                  )}
 
                   {/* Position Offset X & Y */}
                   <div className="grid grid-cols-2 gap-2">
@@ -23347,6 +24162,18 @@ const ARTest = () => {
                 if (tk) handleSelectAnimTargetKey(tk);
                 setIsEditingOrigin(true);
                 setIsOriginPopoverOpen(true);
+              }}
+              onRecenterGroupPivot={(grpId) => {
+                if (grpId) handleRecenterGroupPivot(grpId);
+              }}
+              onSetGizmoMode={(mode, grpId) => {
+                if (grpId) selectSceneObject('group', grpId);
+                setIsEditingOrigin(false);
+                setGizmoMode(mode);
+              }}
+              onOpenGroupPanel={(grpId) => {
+                if (grpId) selectSceneObject('group', grpId);
+                setActiveTab('groups');
               }}
               onKeyframeRigBone={(tk) => {
                 if (!tk?.startsWith('armature:')) return;
@@ -25143,7 +25970,7 @@ const ARTest = () => {
                         value={portalVideoScale}
                         onChange={setPortalVideoScale}
                         min={0.2}
-                        max={2.5}
+                        max={12.5}
                         step={0.05}
                         color="sky"
                         precision={2}
@@ -27635,9 +28462,27 @@ const ARTest = () => {
                 </button>
               )}
 
-              {/* Duplicate & Ungroup Buttons (when a group is selected) */}
+              {/* Group Quick Actions (when a group is selected) */}
               {selectedTargetType === 'group' && selectedGroupId && (
                 <>
+                  <button
+                    type="button"
+                    onClick={() => handleAddGroupToTimeline(selectedGroupId, { insertKeyframe: true, openTimeline: true })}
+                    title="Keyframe Selected Group Position, Rotation & Scale at Playhead"
+                    className="px-2 py-1 bg-amber-600/25 hover:bg-amber-600/40 text-amber-200 border border-amber-500/50 rounded-lg text-xs font-semibold flex items-center gap-1 cursor-pointer transition-all"
+                  >
+                    <span className="material-symbols-outlined text-xs">diamond</span>
+                    <span className="hidden md:inline">Key Group</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleAddGroupToTimeline(selectedGroupId, { switchToAnimate: true, openTimeline: true })}
+                    title="Animate Selected Group on Timeline"
+                    className="px-2 py-1 bg-emerald-950/70 hover:bg-emerald-900/80 text-emerald-300 border border-emerald-500/40 rounded-lg text-xs font-semibold flex items-center gap-1 cursor-pointer transition-all"
+                  >
+                    <span className="material-symbols-outlined text-xs">movie_edit</span>
+                    <span className="hidden md:inline">Animate</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => handleDuplicateGroup(selectedGroupId)}
@@ -28755,6 +29600,176 @@ const ARTest = () => {
                 <span className="material-symbols-outlined text-sm">delete</span>
                 <span>Delete Shape</span>
               </button>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Floating Ellipsis Action Menu for Active Groups */}
+      {groupActionMenu && (() => {
+        const menuGroup = sceneGroups.find((g) => g.id === groupActionMenu.groupId);
+        if (!menuGroup) return null;
+        return (
+          <div
+            data-group-action-menu="true"
+            style={{
+              position: 'fixed',
+              left: `${groupActionMenu.left}px`,
+              top: `${groupActionMenu.top}px`,
+              transform: groupActionMenu.openUp ? 'translateY(-100%)' : 'none'
+            }}
+            className="z-[9998] w-56 rounded-xl bg-neutral-950/95 backdrop-blur-md border border-neutral-700/80 shadow-2xl py-1.5 text-xs text-neutral-200 select-none"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-3 py-1.5 border-b border-neutral-800/90 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="material-symbols-outlined text-sm text-amber-400 shrink-0">folder_copy</span>
+                <span className="font-bold text-[11px] text-white truncate">{menuGroup.name}</span>
+              </div>
+              <span className="text-[9px] font-mono text-amber-300 bg-amber-500/15 px-1.5 py-0.5 rounded shrink-0">
+                {menuGroup.itemIds.length} {menuGroup.itemIds.length === 1 ? 'item' : 'items'}
+              </span>
+            </div>
+
+            <div className="py-1">
+              <button
+                type="button"
+                onClick={() => startRenamingGroup(menuGroup)}
+                className="w-full px-3 py-1.5 text-left hover:bg-neutral-800/80 flex items-center gap-2.5 transition-colors cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-sm text-neutral-400">edit</span>
+                <span>Rename Group</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setGroupActionMenu(null);
+                  selectGroup(menuGroup.id, { switchTab: 'transform' });
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-neutral-800/80 flex items-center gap-2.5 transition-colors cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-sm text-rose-400">transform</span>
+                <span>Transform / Rotate / Scale</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setGroupActionMenu(null);
+                  selectGroup(menuGroup.id, { preserveTab: true });
+                  setIsOriginPopoverOpen(true);
+                  setIsEditingOrigin(true);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-neutral-800/80 flex items-center gap-2.5 transition-colors cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-sm text-amber-400">my_location</span>
+                <span>Move / Snap Pivot Point</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setGroupActionMenu(null);
+                  handleRecenterGroupPivot(menuGroup.id);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-neutral-800/80 flex items-center gap-2.5 transition-colors cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-sm text-cyan-400">filter_center_focus</span>
+                <span>Recenter Pivot to Members</span>
+              </button>
+            </div>
+
+            <div className="border-t border-neutral-800/90 py-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setGroupActionMenu(null);
+                  handleAddGroupToTimeline(menuGroup.id, { switchToAnimate: true, openTimeline: true });
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-neutral-800/80 flex items-center gap-2.5 transition-colors cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-sm text-emerald-400">movie_edit</span>
+                <span>Animate on Timeline</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setGroupActionMenu(null);
+                  handleAddGroupToTimeline(menuGroup.id, { insertKeyframe: true, openTimeline: true });
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-neutral-800/80 flex items-center gap-2.5 transition-colors cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-sm text-amber-300">diamond</span>
+                <span>Insert Keyframe (P/R/S)</span>
+              </button>
+            </div>
+
+            <div className="border-t border-neutral-800/90 py-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setGroupActionMenu(null);
+                  handleExportShapeAsGLB({ type: 'group', id: menuGroup.id });
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-neutral-800/80 flex items-center gap-2.5 transition-colors cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-sm text-teal-400">download</span>
+                <span>Export Group as .GLB</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setGroupActionMenu(null);
+                  handleDuplicateGroup(menuGroup.id);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-neutral-800/80 flex items-center gap-2.5 transition-colors cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-sm text-sky-400">content_copy</span>
+                <span>Duplicate Group</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setGroupActionMenu(null);
+                  handleUngroup(menuGroup.id);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-neutral-800/80 text-amber-300 flex items-center gap-2.5 transition-colors cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-sm">layers_clear</span>
+                <span>Ungroup (Keep Members)</span>
+              </button>
+            </div>
+
+            <div className="border-t border-neutral-800/90 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setGroupActionMenu(null);
+                  handleDeleteGroup(menuGroup.id, false);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-red-950/60 text-red-300 hover:text-red-200 flex items-center gap-2.5 transition-colors cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-sm">delete</span>
+                <span>Delete Group Container</span>
+              </button>
+
+              {menuGroup.itemIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGroupActionMenu(null);
+                    handleDeleteGroup(menuGroup.id, true);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-red-950/80 text-red-400 hover:text-red-200 flex items-center gap-2.5 transition-colors cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-sm">delete_forever</span>
+                  <span>Delete Group &amp; Members</span>
+                </button>
+              )}
             </div>
           </div>
         );

@@ -118,11 +118,11 @@ function ProductDetails() {
             'modelRotX', 'modelRotY', 'modelRotZ',
             'modelPosX', 'modelPosY', 'modelPosZ', 'modelRotSpeed',
             'matMetalness', 'matRoughness', 'matEmissive', 'matEmissiveIntensity',
-            'matWireframe', 'matOpacity', 'meshOverrides', 'scatterLayers', 'customModels', 'sceneGroups', 'animationConfig'
+            'matWireframe', 'matOpacity', 'meshOverrides', 'scatterLayers', 'customModels', 'sceneGroups', 'animationConfig', 'riggingConfig'
           ];
           keys.forEach((k) => {
-            if (data[k] !== undefined && data[k] !== null) res[k] = data[k];
-            else if (data.ar_config?.[k] !== undefined && data.ar_config?.[k] !== null) res[k] = data.ar_config[k];
+            if (data.ar_config?.[k] !== undefined && data.ar_config?.[k] !== null) res[k] = data.ar_config[k];
+            else if (data[k] !== undefined && data[k] !== null) res[k] = data[k];
             else if (data.config?.[k] !== undefined && data.config?.[k] !== null) res[k] = data.config[k];
           });
           return res;
@@ -158,10 +158,16 @@ function ProductDetails() {
                   ? bData.sceneGroups
                   : (Array.isArray(mergedConfig.sceneGroups) ? mergedConfig.sceneGroups : []),
               animationConfig:
+                bData?.ar_config?.animationConfig ||
                 bLighting.animationConfig ||
                 bData?.animationConfig ||
-                bData?.ar_config?.animationConfig ||
                 mergedConfig.animationConfig ||
+                null,
+              riggingConfig:
+                bData?.ar_config?.riggingConfig ||
+                bLighting.riggingConfig ||
+                bData?.riggingConfig ||
+                mergedConfig.riggingConfig ||
                 null
             };
           }

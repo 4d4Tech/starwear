@@ -5718,6 +5718,10 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-custom-models']) {
 
       this.gltfLoader = new GLTFLoader();
       this.loadedModels = new Map();
+      this.loadingModelIds = new Map(); // modelId -> { url, token } to prevent async duplicate loads
+      this.latestItemsMap = new Map();  // modelId -> latest item config
+      this._loadTokenSeq = 0;
+      this._isRemoved = false;
 
       this.onTargetFound = () => {
         if (this.rootGroup && this.el && this.el.object3D) {
@@ -5734,8 +5738,7 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-custom-models']) {
       if (sceneEl) {
         sceneEl.addEventListener('targetFound', this.onTargetFound);
       }
-
-      this.rebuildModels();
+      // Note: A-Frame automatically invokes update() immediately after init(), which calls rebuildModels().
     },
 
     rebuildModels: function () {
@@ -5768,13 +5771,26 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-custom-models']) {
       items.forEach((item) => {
         if (item && item.id) newItemsMap.set(item.id, item);
       });
+      this.latestItemsMap = newItemsMap;
 
-      // Remove models that are no longer in items
+      // Cancel in-flight load entries for deleted models
+      if (this.loadingModelIds) {
+        Array.from(this.loadingModelIds.keys()).forEach((id) => {
+          if (!newItemsMap.has(id)) {
+            this.loadingModelIds.delete(id);
+          }
+        });
+      }
+
+      // Remove deleted models AND deduplicate any accidental duplicate wrappers sharing the same modelId
+      const seenModelIds = new Set();
       currentChildren.forEach((child) => {
         const id = child.userData?.modelId;
-        if (!newItemsMap.has(id)) {
+        if (!id || !newItemsMap.has(id) || seenModelIds.has(id)) {
           this.rootGroup.remove(child);
-          this.loadedModels.delete(id);
+          if (!newItemsMap.has(id)) {
+            this.loadedModels.delete(id);
+          }
           child.traverse((node) => {
             if (node.geometry) node.geometry.dispose();
             if (node.material) {
@@ -5782,6 +5798,8 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-custom-models']) {
               else node.material.dispose();
             }
           });
+        } else {
+          seenModelIds.add(id);
         }
       });
 
@@ -5845,28 +5863,65 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-custom-models']) {
             modelId: item.id
           };
         } else {
+          // Skip starting a duplicate async load if this modelId + url is already in-flight!
+          const inFlight = this.loadingModelIds?.get(item.id);
+          if (inFlight && inFlight.url === item.url) {
+            return;
+          }
+          const loadToken = ++this._loadTokenSeq;
+          if (!this.loadingModelIds) this.loadingModelIds = new Map();
+          this.loadingModelIds.set(item.id, { url: item.url, token: loadToken });
+
+          const disposeDetached = (obj) => {
+            obj?.traverse?.((node) => {
+              if (node.geometry) node.geometry.dispose();
+              if (node.material) {
+                if (Array.isArray(node.material)) node.material.forEach((m) => m.dispose());
+                else node.material.dispose();
+              }
+            });
+          };
+
           // Load new GLTF/GLB
           this.gltfLoader.load(
             item.url,
             (gltf) => {
+              const currentInFlight = this.loadingModelIds?.get(item.id);
+              if (currentInFlight && currentInFlight.token === loadToken) {
+                this.loadingModelIds.delete(item.id);
+              }
+
               const modelScene = gltf.scene || gltf.scenes[0];
               if (!modelScene) return;
 
+              // Guard against unmounted component, stale load token, deleted model, or already-mounted wrapper
+              if (
+                this._isRemoved ||
+                !this.rootGroup ||
+                !this.latestItemsMap?.has(item.id) ||
+                (currentInFlight && currentInFlight.token !== loadToken) ||
+                this.rootGroup.children.some((c) => c.userData?.modelId === item.id)
+              ) {
+                disposeDetached(modelScene);
+                return;
+              }
+
+              const latestItem = this.latestItemsMap.get(item.id) || item;
               const embeddedAnimations = Array.isArray(gltf.animations) ? gltf.animations : [];
               modelScene.animations = embeddedAnimations;
 
               const wrapper = new THREE_LIB.Group();
-              wrapper.name = `custom_model_${item.name || item.id}`;
+              wrapper.name = `custom_model_${latestItem.name || latestItem.id}`;
               wrapper.animations = embeddedAnimations;
               wrapper.userData = {
-                ...(item || {}),
+                ...(latestItem || {}),
                 isCustomModel: true,
-                modelId: item.id,
+                modelId: latestItem.id,
                 animations: embeddedAnimations
               };
 
               // Auto-center geometry inside wrapper and apply custom Point of Origin offset
-              const initOriginRaw = Array.isArray(item.originOffset) ? item.originOffset : [0, 0, 0];
+              const initOriginRaw = Array.isArray(latestItem.originOffset) ? latestItem.originOffset : [0, 0, 0];
               const initOrigin = [
                 Number(initOriginRaw[0]) || 0,
                 Number(initOriginRaw[1]) || 0,
@@ -5891,13 +5946,13 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-custom-models']) {
               modelScene.userData.__baseCenterOffset = [center.x, center.y, center.z];
               wrapper.userData.originOffset = initOrigin;
               wrapper.userData.__appliedOriginOffset = initOrigin;
-              wrapper.userData.animateFromOrigin = item.animateFromOrigin !== false;
+              wrapper.userData.animateFromOrigin = latestItem.animateFromOrigin !== false;
 
               modelScene.traverse((node) => {
                 if (node.isMesh) {
                   node.castShadow = true;
                   node.receiveShadow = true;
-                  node.userData.modelId = item.id;
+                  node.userData.modelId = latestItem.id;
                   node.userData.isCustomModel = true;
                 }
               });
@@ -5905,38 +5960,42 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-custom-models']) {
               wrapper.add(modelScene);
 
               wrapper.position.set(
-                Number(item.posX ?? 0),
-                Number(item.posY ?? 0),
-                Number(item.posZ ?? 0)
+                Number(latestItem.posX ?? 0),
+                Number(latestItem.posY ?? 0),
+                Number(latestItem.posZ ?? 0)
               );
               wrapper.rotation.set(
-                ((Number(item.rotX ?? 0)) * Math.PI) / 180,
-                ((Number(item.rotY ?? 0)) * Math.PI) / 180,
-                ((Number(item.rotZ ?? 0)) * Math.PI) / 180
+                ((Number(latestItem.rotX ?? 0)) * Math.PI) / 180,
+                ((Number(latestItem.rotY ?? 0)) * Math.PI) / 180,
+                ((Number(latestItem.rotZ ?? 0)) * Math.PI) / 180
               );
-              const scale = Number(item.scale ?? 1);
+              const scale = Number(latestItem.scale ?? 1);
               wrapper.scale.set(
-                Number(item.scaleX ?? scale),
-                Number(item.scaleY ?? scale),
-                Number(item.scaleZ ?? scale)
+                Number(latestItem.scaleX ?? scale),
+                Number(latestItem.scaleY ?? scale),
+                Number(latestItem.scaleZ ?? scale)
               );
-              wrapper.visible = item.visible !== false;
+              wrapper.visible = latestItem.visible !== false;
 
               this.rootGroup.add(wrapper);
-              this.loadedModels.set(item.id, wrapper);
+              this.loadedModels.set(latestItem.id, wrapper);
               this.rootGroup.updateMatrixWorld(true);
 
               // Notify listeners that this custom model has loaded and mounted
-              this.el.emit('custom-model-loaded', { modelId: item.id, wrapper, animations: embeddedAnimations });
+              this.el.emit('custom-model-loaded', { modelId: latestItem.id, wrapper, animations: embeddedAnimations });
               if (this.el.sceneEl) {
-                this.el.sceneEl.emit('custom-model-loaded', { modelId: item.id, wrapper, animations: embeddedAnimations });
+                this.el.sceneEl.emit('custom-model-loaded', { modelId: latestItem.id, wrapper, animations: embeddedAnimations });
               }
               if (typeof window !== 'undefined') {
-                window.dispatchEvent(new CustomEvent('starwear-custom-model-loaded', { detail: { modelId: item.id, wrapper, animations: embeddedAnimations } }));
+                window.dispatchEvent(new CustomEvent('starwear-custom-model-loaded', { detail: { modelId: latestItem.id, wrapper, animations: embeddedAnimations } }));
               }
             },
             undefined,
             (err) => {
+              const currentInFlight = this.loadingModelIds?.get(item.id);
+              if (currentInFlight && currentInFlight.token === loadToken) {
+                this.loadingModelIds.delete(item.id);
+              }
               console.warn(`[ar-custom-models] Could not load model: ${item.url}`, err);
             }
           );
@@ -5975,6 +6034,10 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-custom-models']) {
     },
 
     remove: function () {
+      this._isRemoved = true;
+      if (this.loadingModelIds) this.loadingModelIds.clear();
+      if (this.latestItemsMap) this.latestItemsMap.clear();
+      if (this.loadedModels) this.loadedModels.clear();
       if (this.rootGroup) {
         while (this.rootGroup.children.length > 0) {
           const child = this.rootGroup.children[0];
@@ -7590,6 +7653,9 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-custom-models']) {
         this._lastConfigObjSig = sig;
         this.manager.importStateJSON(parsedObj);
         this.syncSceneTargets();
+        if (this.data.instanceId === 'arexperience' && typeof this.manager.ensureForwardPlayback === 'function') {
+          this.manager.ensureForwardPlayback();
+        }
         if (
           this.data.autoPlay &&
           !this._userPausedInAR &&
@@ -7857,7 +7923,10 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-custom-models']) {
           });
           const key = `group:${grp.id}`;
           validKeys.add(key);
-          this.manager.registerGroup(grp, memberKeys, { THREE_LIB });
+          this.manager.registerGroup(grp, memberKeys, {
+            THREE_LIB,
+            scopeObject: scope?.object3D || null
+          });
         });
 
         // 11. Armature Rigs (skeletal bone hierarchies mounted in the scene graph)

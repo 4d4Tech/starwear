@@ -237,6 +237,9 @@ export async function computeAutoSkinWeights(geometry, meshWorldMatrix, boneSegm
     // Yield to browser event loop for high-poly meshes so UI stays responsive
     if (vertCount > chunkSize && end < vertCount) {
       await new Promise((r) => setTimeout(r, 0));
+      if (typeof options.shouldCancel === 'function' && options.shouldCancel()) {
+        return null;
+      }
     }
   }
 
@@ -307,6 +310,9 @@ export async function computeAutoSkinWeights(geometry, meshWorldMatrix, boneSegm
       }
       if (vertCount > chunkSize) {
         await new Promise((r) => setTimeout(r, 0));
+        if (typeof options.shouldCancel === 'function' && options.shouldCancel()) {
+          return null;
+        }
       }
     }
 
@@ -362,11 +368,37 @@ export async function bindTargetToArmature(armatureManager, armatureId, targetOb
   const arm = armatureManager.armatures.get(armatureId);
   if (!arm || !targetObject3D) return { ok: false, error: 'Missing armature or target mesh' };
   const T = armatureManager.T || THREE;
+  const isCancelled = () => typeof options.shouldCancel === 'function' && Boolean(options.shouldCancel());
+
+  // Clean up any orphaned SkinnedMeshes left behind from an interrupted/stale bind pass on the same target
+  const staleToClean = [];
+  targetObject3D.traverse((node) => {
+    if (node.isSkinnedMesh && node.userData?.isRiggedSkinnedMesh && node.userData?.armatureId === arm.id) {
+      staleToClean.push(node);
+    }
+  });
+  staleToClean.forEach((sm) => {
+    const p = sm.parent;
+    const orig = sm.userData?.__originalMeshRef;
+    if (p) {
+      const idx = p.children.indexOf(sm);
+      p.remove(sm);
+      if (orig && !p.children.includes(orig)) {
+        p.add(orig);
+        if (idx >= 0 && idx < p.children.length - 1) {
+          const restored = p.children.pop();
+          p.children.splice(idx, 0, restored);
+        }
+      }
+    }
+    if (sm.geometry) sm.geometry.dispose();
+  });
 
   // If already bound, unbind cleanly first so we always re-bind from clean static geometry!
   if (arm.isBound) {
     unbindArmature(armatureManager, armatureId, { silent: true });
   }
+  if (isCancelled()) return { ok: false, cancelled: true };
 
   // Snap armature to Rest Pose before computing bind matrices & weights
   armatureManager.resetAllPose(armatureId, { silent: true });
@@ -425,14 +457,40 @@ export async function bindTargetToArmature(armatureManager, armatureId, targetOb
         ...weightSettings,
         armatureInvWorldMatrix: invArmWorld,
         THREE_LIB: T,
+        shouldCancel: options.shouldCancel,
         onProgress: (p) => {
           if (typeof options.onProgress === 'function') {
             options.onProgress((mIdx + p) / totalMeshes);
           }
         }
       });
+      if (!computed || isCancelled()) {
+        clonedGeo.dispose();
+        // Roll back any meshes already swapped in earlier iterations of this cancelled bind
+        boundRecords.forEach(({ skinnedMesh: sm, originalMesh: om, parent: pr }) => {
+          if (pr && pr.children.includes(sm)) {
+            const idx = pr.children.indexOf(sm);
+            pr.remove(sm);
+            if (om && !pr.children.includes(om)) {
+              pr.add(om);
+              if (idx >= 0 && idx < pr.children.length - 1) {
+                const r = pr.children.pop();
+                pr.children.splice(idx, 0, r);
+              }
+            }
+          }
+          if (sm.geometry) sm.geometry.dispose();
+        });
+        return { ok: false, cancelled: true };
+      }
       skinIndices = computed.skinIndices;
       skinWeights = computed.skinWeights;
+    }
+
+    // Abort safely if cancelled or if another bind pass already detached/replaced origMesh
+    if (isCancelled() || origMesh.parent !== parent) {
+      clonedGeo.dispose();
+      continue;
     }
 
     clonedGeo.setAttribute('skinIndex', new T.Uint16BufferAttribute(skinIndices, 4));
@@ -452,7 +510,8 @@ export async function bindTargetToArmature(armatureManager, armatureId, targetOb
       ...(origMesh.userData || {}),
       isRiggedSkinnedMesh: true,
       armatureId: arm.id,
-      rigMeshKey: savedKey
+      rigMeshKey: savedKey,
+      __originalMeshRef: origMesh
     };
 
     // Use DetachedBindMode so multi-mesh groups and scene-rooted armatures bind cleanly without parenting conflicts

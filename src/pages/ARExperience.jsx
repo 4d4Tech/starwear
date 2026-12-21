@@ -301,13 +301,41 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
     if (!rigCfg) return undefined;
 
     let cancelled = false;
-    const hydrateRigs = async () => {
+    let retryTimer = null;
+    const hydrateRigs = async (attempt = 0) => {
       const animEl = document.getElementById('ar-animation-system-experience');
       const animMgr = animEl?.components?.['ar-animation-system']?.manager || arAnimManager;
-      const scopeId = !cameraEnabled ? 'preview-anchor' : (forceShowModel ? 'forced-anchor' : 'target-entity');
+      const scopeId = !cameraEnabled ? 'preview-anchor' : (forceShowModel ? 'force-preview-anchor' : 'target-entity');
       const scopeEl = document.getElementById(scopeId) || document.querySelector('a-scene');
       const scopeObj3D = scopeEl?.object3D;
       if (!scopeObj3D || cancelled) return;
+
+      const resolveArTarget = (type, id) => {
+        if (type === 'model') {
+          const mEl =
+            scopeEl?.querySelector?.('a-gltf-model, #ar-model, #preview-model, #ar-model-forced') ||
+            document.getElementById('ar-model');
+          const meshObj = mEl?.getObject3D?.('mesh');
+          if (!meshObj) return null;
+          return meshObj;
+        }
+        let found = null;
+        scopeObj3D.traverse((node) => {
+          if (found) return;
+          if (type === 'geometry' && node.userData?.geometryId === id) found = node;
+          else if (type === 'customModel' && node.userData?.modelId === id && node.userData?.isCustomModel && node.isGroup) found = node;
+          else if (type === 'text3d' && node.userData?.textId === id) found = node;
+        });
+        return found;
+      };
+
+      // Wait until all bound rig target meshes (e.g. async .glb downloads) have mounted
+      const requiredBound = (rigCfg.armatures || []).filter((a) => a?.isBound && a?.targetType);
+      const missingTarget = requiredBound.some((a) => !resolveArTarget(a.targetType, a.targetId));
+      if (missingTarget && attempt < 15) {
+        retryTimer = setTimeout(() => hydrateRigs(attempt + 1), 350);
+        return;
+      }
 
       const T = (typeof window !== 'undefined' && window.AFRAME?.THREE) || THREE;
       if (arArmatureManagerRef.current) {
@@ -321,21 +349,6 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
       const bridge = new RigAnimationBridge(armMgr, animMgr || null);
       const imported = armMgr.importStateJSON(rigCfg);
 
-      const resolveArTarget = (type, id) => {
-        if (type === 'model') {
-          const mEl = scopeEl?.querySelector?.('[gltf-model]') || document.getElementById('ar-model');
-          return mEl?.getObject3D?.('mesh') || mEl?.object3D || null;
-        }
-        let found = null;
-        scopeObj3D.traverse((node) => {
-          if (found) return;
-          if (type === 'geometry' && node.userData?.geometryId === id) found = node;
-          else if (type === 'customModel' && node.userData?.modelId === id && node.userData?.isCustomModel && node.isGroup) found = node;
-          else if (type === 'text3d' && node.userData?.textId === id) found = node;
-        });
-        return found;
-      };
-
       for (const arm of imported) {
         if (cancelled) return;
         if (arm.isBound && arm.targetType) {
@@ -343,8 +356,10 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
           if (tObj) {
             await bindTargetToArmature(armMgr, arm.id, tObj, {
               enterPoseMode: false,
-              forceRecompute: false
+              forceRecompute: false,
+              shouldCancel: () => cancelled
             });
+            if (cancelled) return;
           }
         }
         if (!cancelled && animMgr) {
@@ -352,17 +367,26 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
         }
       }
 
-      if (!cancelled && animMgr && (trackingStatus === 'DETECTED' || !cameraEnabled || forceShowModel)) {
-        if (animMgr.autoPlayOnMarker !== false && animMgr.getSnapshot().hasAnyAnimation) {
-          animMgr.play();
+      if (!cancelled && animMgr) {
+        if (typeof animMgr.ensureForwardPlayback === 'function') {
+          animMgr.ensureForwardPlayback();
+        }
+        if (typeof animMgr._evaluateAllAtTime === 'function') {
+          animMgr._evaluateAllAtTime(animMgr.currentTime, { syncActions: true });
+        }
+        if (trackingStatus === 'DETECTED' || !cameraEnabled || forceShowModel) {
+          if (animMgr.autoPlayOnMarker !== false && animMgr.getSnapshot().hasAnyAnimation) {
+            animMgr.play();
+          }
         }
       }
     };
 
-    const timer = setTimeout(hydrateRigs, 500);
+    const timer = setTimeout(() => hydrateRigs(0), 400);
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      clearTimeout(retryTimer);
       if (arArmatureManagerRef.current) {
         arArmatureManagerRef.current.getAllArmatures().forEach((a) => unbindArmature(arArmatureManagerRef.current, a.id, { silent: true }));
         arArmatureManagerRef.current.dispose();

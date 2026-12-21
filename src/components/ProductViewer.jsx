@@ -1005,27 +1005,35 @@ function SceneContent({
 
   useEffect(() => {
     let active = true;
+    let builtGroup = null;
     if (!Array.isArray(customModels) || customModels.length === 0) {
       setCustomModelsGroup(null);
       return;
     }
+    const disposeGrp = (g) => {
+      if (!g) return;
+      g.traverse((child) => {
+        if (child.geometry) child.geometry.dispose();
+        if (child.material) {
+          if (Array.isArray(child.material)) child.material.forEach((m) => m.dispose());
+          else child.material.dispose();
+        }
+      });
+    };
     createCustomModelsGroup(customModels, THREE)
       .then((grp) => {
-        if (active) setCustomModelsGroup(grp);
+        if (active) {
+          builtGroup = grp;
+          setCustomModelsGroup(grp);
+        } else {
+          disposeGrp(grp);
+        }
       })
       .catch((err) => console.warn('[ProductViewer] Custom models build notice:', err));
 
     return () => {
       active = false;
-      if (customModelsGroup) {
-        customModelsGroup.traverse((child) => {
-          if (child.geometry) child.geometry.dispose();
-          if (child.material) {
-            if (Array.isArray(child.material)) child.material.forEach((m) => m.dispose());
-            else child.material.dispose();
-          }
-        });
-      }
+      disposeGrp(builtGroup);
     };
   }, [JSON.stringify(customModels)]);
 
@@ -1276,6 +1284,14 @@ function SceneContent({
     }
   }, [normCfg?.animationConfig]);
 
+  const rigConfigStr = useMemo(() => {
+    try {
+      return normCfg?.riggingConfig ? JSON.stringify(normCfg.riggingConfig) : '';
+    } catch {
+      return '';
+    }
+  }, [normCfg?.riggingConfig]);
+
   // Register all mounted ProductViewer objects into AnimationManager & hydrate saved batch animationConfig
   useEffect(() => {
     const mgr = animManagerRef.current;
@@ -1288,6 +1304,9 @@ function SceneContent({
         const parsed = JSON.parse(animConfigStr);
         if (parsed && typeof parsed === 'object') {
           mgr.importStateJSON(parsed);
+          if (typeof mgr.ensureForwardPlayback === 'function') {
+            mgr.ensureForwardPlayback();
+          }
         }
       } catch (err) {
         console.warn('[ProductViewer] Animation config parse notice:', err);
@@ -1458,7 +1477,7 @@ function SceneContent({
       });
       const key = `group:${grp.id}`;
       validKeys.add(key);
-      mgr.registerGroup(grp, memberKeys, { THREE_LIB: THREE });
+      mgr.registerGroup(grp, memberKeys, { THREE_LIB: THREE, scopeObject: scene || null });
     });
 
     mgr.pruneTargets(validKeys);
@@ -1499,12 +1518,13 @@ function SceneContent({
           if (cancelledRig) return;
           if (arm.isBound && arm.targetType) {
             const tObj = resolvePreviewTarget(arm.targetType, arm.targetId);
-            if (tObj) {
-              await bindTargetToArmature(previewArmMgr, arm.id, tObj, {
-                enterPoseMode: false,
-                forceRecompute: false
-              });
-            }
+            if (!tObj) continue; // Wait for next effect run once async target model/text mounts
+            await bindTargetToArmature(previewArmMgr, arm.id, tObj, {
+              enterPoseMode: false,
+              forceRecompute: false,
+              shouldCancel: () => cancelledRig
+            });
+            if (cancelledRig) return;
           }
           if (!cancelledRig) {
             const tk = bridge.syncArmatureTarget(arm.id);
@@ -1512,6 +1532,12 @@ function SceneContent({
           }
         }
         if (!cancelledRig) {
+          if (typeof mgr.ensureForwardPlayback === 'function') {
+            mgr.ensureForwardPlayback();
+          }
+          if (typeof mgr._evaluateAllAtTime === 'function') {
+            mgr._evaluateAllAtTime(mgr.currentTime, { syncActions: true });
+          }
           const postSnap = mgr.getSnapshot();
           if (postSnap.hasAnyAnimation && !mgr.__userPausedPreview && !mgr.isPlaying) {
             mgr.play();
@@ -1538,8 +1564,8 @@ function SceneContent({
     };
   }, [
     animConfigStr,
+    rigConfigStr,
     normCfg?.sceneGroups,
-    normCfg?.riggingConfig,
     scene,
     modelGroup,
     geometriesGroup,
@@ -1747,7 +1773,7 @@ export default function ProductViewer({
   const [loadingProgress, setLoadingProgress] = useState(0);
   const [loadError, setLoadError] = useState(null);
   const [webglUnavailable, setWebglUnavailable] = useState(() => !isWebGLAvailable());
-  const [autoRotate, setAutoRotate] = useState(true);
+  const [autoRotate, setAutoRotate] = useState(false);
   const [isWireframe, setIsWireframe] = useState(false);
   const [meshCount, setMeshCount] = useState(0);
   const [isMuted, setIsMuted] = useState(true);
@@ -1903,9 +1929,11 @@ export default function ProductViewer({
         videoTextureRef.current = videoTexture;
 
         const isFlipX = !!(config.videoFlipX || config.video_flip_x);
-        const uRepeatX = Number(config.videoTextureRepeatX ?? (isFlipX ? -1 : 1));
+        const baseRepeatX = Number(config.videoTextureRepeatX ?? 1);
+        const uRepeatX = isFlipX ? -Math.abs(baseRepeatX) : Math.abs(baseRepeatX);
         const uRepeatY = Number(config.videoTextureRepeatY ?? 1);
-        const uTexOffsetX = Number(config.videoTextureOffsetX ?? (isFlipX ? 1 : 0));
+        const baseOffsetX = Number(config.videoTextureOffsetX ?? 0);
+        const uTexOffsetX = isFlipX ? (1.0 - baseOffsetX) : baseOffsetX;
         const uTexOffsetY = Number(config.videoTextureOffsetY ?? 0);
         const uRot = Number(config.videoRotation ?? 0);
 

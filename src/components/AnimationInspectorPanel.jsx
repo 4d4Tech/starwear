@@ -4,6 +4,7 @@ import RigPresetLibraryBrowser from './RigPresetLibraryBrowser';
 import {
   ANIMATION_LOOP_MODES,
   INTERPOLATION_MODES,
+  RIG_BONE_MASK_PRESETS,
   QUICK_MOTION_PRESETS,
   TARGET_TYPE_META,
   getAnimatablePropertiesForTarget,
@@ -31,6 +32,9 @@ export default function AnimationInspectorPanel({
   onOpenTimeline,
   onToggleAnimateFromOrigin,
   onOpenOriginControls,
+  onRecenterGroupPivot,
+  onSetGizmoMode,
+  onOpenGroupPanel,
   onKeyframeRigBone,
   onKeyframeWholeRig,
   onOpenRigPoseMode
@@ -38,6 +42,7 @@ export default function AnimationInspectorPanel({
   const [renamingClipId, setRenamingClipId] = useState(null);
   const [renameText, setRenameText] = useState('');
   const [crossfadeDuration, setCrossfadeDuration] = useState(0.4);
+  const [trackFilter, setTrackFilter] = useState('');
   const [showSceneBrowser, setShowSceneBrowser] = useState(false);
   const [presetApplyMode, setPresetApplyMode] = useState('merge'); // 'merge' (add to active clip) | 'newClip'
 
@@ -291,6 +296,95 @@ export default function AnimationInspectorPanel({
       {/* Selected Target Controls */}
       {activeTarget && (
         <>
+          {/* Scene Group Animation & Pivot Controls */}
+          {activeTarget.type === 'group' && (
+            <div className="p-3 bg-amber-950/25 border border-amber-500/40 rounded-xl space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="material-symbols-outlined text-sm text-amber-400">folder_copy</span>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-amber-200 truncate">
+                    Group Pivot ({activeTarget.memberCount || 0} {activeTarget.memberCount === 1 ? 'object' : 'objects'})
+                  </span>
+                </div>
+                {onOpenGroupPanel && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenGroupPanel(activeTarget.groupId)}
+                    className="px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-[10px] font-semibold flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
+                    title="Manage group members and settings"
+                  >
+                    <span className="material-symbols-outlined text-xs">tune</span>
+                    <span>Manage</span>
+                  </button>
+                )}
+              </div>
+
+              {Array.isArray(activeTarget.pivotPosition) && (
+                <div className="flex items-center justify-between text-[10px] text-neutral-400 font-mono bg-black/40 px-2 py-1 rounded border border-neutral-800/80">
+                  <span>Pivot Origin:</span>
+                  <span className="text-amber-300">
+                    ({activeTarget.pivotPosition.map((n) => Number(n).toFixed(2)).join(', ')})
+                  </span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-4 gap-1">
+                <button
+                  type="button"
+                  onClick={() => onSetGizmoMode?.('translate', activeTarget.groupId)}
+                  className="py-1.5 px-1 rounded-lg bg-neutral-950 hover:bg-indigo-950/60 border border-neutral-800 hover:border-indigo-500/50 text-[10px] font-semibold text-neutral-200 flex flex-col items-center gap-0.5 cursor-pointer transition-colors"
+                  title="Move entire group in viewport (W)"
+                >
+                  <span className="material-symbols-outlined text-xs text-indigo-400">open_with</span>
+                  <span>Move</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSetGizmoMode?.('rotate', activeTarget.groupId)}
+                  className="py-1.5 px-1 rounded-lg bg-neutral-950 hover:bg-rose-950/60 border border-neutral-800 hover:border-rose-500/50 text-[10px] font-semibold text-neutral-200 flex flex-col items-center gap-0.5 cursor-pointer transition-colors"
+                  title="Rotate entire group around pivot (E)"
+                >
+                  <span className="material-symbols-outlined text-xs text-rose-400">rotate_right</span>
+                  <span>Rotate</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSetGizmoMode?.('scale', activeTarget.groupId)}
+                  className="py-1.5 px-1 rounded-lg bg-neutral-950 hover:bg-purple-950/60 border border-neutral-800 hover:border-purple-500/50 text-[10px] font-semibold text-neutral-200 flex flex-col items-center gap-0.5 cursor-pointer transition-colors"
+                  title="Scale entire group around pivot (R)"
+                >
+                  <span className="material-symbols-outlined text-xs text-purple-400">aspect_ratio</span>
+                  <span>Scale</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenOriginControls?.(activeTarget.targetKey)}
+                  className="py-1.5 px-1 rounded-lg bg-neutral-950 hover:bg-amber-950/60 border border-neutral-800 hover:border-amber-500/50 text-[10px] font-semibold text-amber-200 flex flex-col items-center gap-0.5 cursor-pointer transition-colors"
+                  title="Move or snap group pivot point without moving members (O)"
+                >
+                  <span className="material-symbols-outlined text-xs text-amber-400">my_location</span>
+                  <span>Pivot</span>
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 pt-0.5">
+                <p className="text-[9px] text-neutral-400 leading-snug">
+                  Transform the group in the viewport or Transform tab, then click <strong className="text-amber-300">Keyframe</strong> (or enable <strong className="text-rose-300">Auto-Key</strong>).
+                </p>
+                {onRecenterGroupPivot && (
+                  <button
+                    type="button"
+                    onClick={() => onRecenterGroupPivot(activeTarget.groupId)}
+                    className="px-2 py-1 rounded bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 text-[10px] text-amber-300 font-semibold shrink-0 cursor-pointer transition-colors"
+                    title="Recenter pivot onto group members' geometric center"
+                  >
+                    Center Pivot
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Point of Origin Pivot Animation Option */}
           {['geometry', 'text3d', 'customModel', 'mesh'].includes(activeTarget.type) && (
             <div className="p-2.5 bg-neutral-900/90 border border-amber-500/30 rounded-xl space-y-2">
@@ -685,25 +779,92 @@ export default function AnimationInspectorPanel({
                       </label>
                     )}
 
-                    {/* Speed (timeScale) */}
-                    <div className="space-y-1">
-                      <div className="flex justify-between text-[11px]">
-                        <span className="text-neutral-400">Clip Speed (TimeScale)</span>
-                        <span className="font-mono text-purple-300">{Number(activeClip.timeScale).toFixed(2)}x</span>
+                    {/* Clip Duration & Speed (timeScale) */}
+                    <div className="grid grid-cols-2 gap-2">
+                      {!activeClip.isEmbedded && (
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between text-[10px]">
+                            <span className="text-neutral-400">Clip Duration</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                runMutate(() =>
+                                  manager.updateClipSettings(activeTarget.targetKey, activeClip.id, {
+                                    customDurationLocked: !activeClip.customDurationLocked
+                                  })
+                                )
+                              }
+                              className={`text-[9px] font-mono px-1 rounded cursor-pointer ${
+                                activeClip.customDurationLocked
+                                  ? 'bg-purple-500/25 text-purple-200'
+                                  : 'bg-neutral-800 text-neutral-400 hover:text-white'
+                              }`}
+                              title={activeClip.customDurationLocked ? 'Duration locked (click to sync with timeline)' : 'Synced to timeline (click to lock custom length)'}
+                            >
+                              {activeClip.customDurationLocked ? 'Locked' : 'Sync'}
+                            </button>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            <input
+                              type="number"
+                              min={0.2}
+                              max={60}
+                              step={0.1}
+                              value={Number(activeClip.duration || 1).toFixed(2)}
+                              onChange={(e) => {
+                                const val = parseFloat(e.target.value);
+                                if (Number.isFinite(val) && val >= 0.2) {
+                                  runMutate(() =>
+                                    manager.updateClipSettings(activeTarget.targetKey, activeClip.id, {
+                                      duration: val,
+                                      customDurationLocked: true
+                                    })
+                                  );
+                                }
+                              }}
+                              className="w-full px-2 py-1 rounded bg-neutral-950 border border-neutral-800 text-[11px] font-mono text-purple-200 focus:outline-none focus:border-purple-400"
+                            />
+                            <span className="text-[10px] text-neutral-500">s</span>
+                          </div>
+                        </div>
+                      )}
+
+                      <div className={`space-y-1 ${activeClip.isEmbedded ? 'col-span-2' : ''}`}>
+                        <div className="flex items-center justify-between text-[10px]">
+                          <span className="text-neutral-400">Clip Speed</span>
+                          <div className="flex items-center gap-1">
+                            <span className="font-mono text-purple-300">{Number(activeClip.timeScale).toFixed(2)}x</span>
+                            {Math.abs(Number(activeClip.timeScale) - 1.0) > 0.01 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  runMutate(() =>
+                                    manager.updateClipSettings(activeTarget.targetKey, activeClip.id, { timeScale: 1.0 })
+                                  )
+                                }
+                                className="text-[9px] px-1 rounded bg-neutral-800 hover:bg-neutral-700 text-neutral-300 cursor-pointer"
+                                title="Reset speed to 1.0x"
+                              >
+                                1x
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.1}
+                          max={3.0}
+                          step={0.05}
+                          value={Math.max(0.1, Number(activeClip.timeScale) || 1.0)}
+                          onPointerDown={() => onBeforeMutate?.()}
+                          onChange={(e) =>
+                            manager?.updateClipSettings(activeTarget.targetKey, activeClip.id, {
+                              timeScale: parseFloat(e.target.value)
+                            })
+                          }
+                          className="w-full accent-purple-500 cursor-pointer"
+                        />
                       </div>
-                      <input
-                        type="range"
-                        min={-2.0}
-                        max={3.0}
-                        step={0.1}
-                        value={activeClip.timeScale}
-                        onChange={(e) =>
-                          manager?.updateClipSettings(activeTarget.targetKey, activeClip.id, {
-                            timeScale: parseFloat(e.target.value)
-                          })
-                        }
-                        className="w-full accent-purple-500 cursor-pointer"
-                      />
                     </div>
 
                     {/* Weight & Blend Mode */}
@@ -711,7 +872,7 @@ export default function AnimationInspectorPanel({
                       <div className="space-y-1">
                         <div className="flex justify-between text-[11px]">
                           <span className="text-neutral-400">Weight</span>
-                          <span className="font-mono text-sky-300">{Number(activeClip.weight).toFixed(2)}</span>
+                          <span className="font-mono text-sky-300">{Math.round(Number(activeClip.weight) * 100)}%</span>
                         </div>
                         <input
                           type="range"
@@ -719,6 +880,7 @@ export default function AnimationInspectorPanel({
                           max={1}
                           step={0.05}
                           value={activeClip.weight}
+                          onPointerDown={() => onBeforeMutate?.()}
                           onChange={(e) =>
                             manager?.updateClipSettings(activeTarget.targetKey, activeClip.id, {
                               weight: parseFloat(e.target.value),
@@ -741,124 +903,378 @@ export default function AnimationInspectorPanel({
                             )
                           }
                           className="w-full px-2 py-1 rounded bg-neutral-950 border border-neutral-800 text-[11px] text-neutral-200 cursor-pointer"
+                          title="Normal replaces base pose; Additive layers bone offsets cleanly on top of another playing clip"
                         >
-                          <option value="normal">Normal</option>
-                          <option value="additive">Additive</option>
+                          <option value="normal">Normal (Override)</option>
+                          <option value="additive">Additive (Layer On Top)</option>
                         </select>
                       </div>
                     </div>
 
-                    {/* Track Interpolation Modes */}
-                    {activeClip.tracks.length > 0 && (
-                      <div className="space-y-1.5 pt-2 border-t border-neutral-800">
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-400 block">
-                          Track Interpolation
-                        </span>
-                        <div className="space-y-1 max-h-36 overflow-y-auto pr-1">
-                          {activeClip.tracks.map((tr) => (
-                            <div
-                              key={tr.name}
-                              className="flex items-center justify-between gap-2 p-1.5 rounded-lg bg-neutral-950 border border-neutral-800"
-                            >
-                              <div className="flex items-center gap-1.5 min-w-0">
-                                <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: tr.color }} />
-                                <span className="text-[11px] text-neutral-200 truncate">{tr.label}</span>
-                                <span className="text-[9px] font-mono text-neutral-500">({tr.times.length})</span>
-                              </div>
-                              <select
-                                value={tr.interpolation}
-                                onChange={(e) =>
-                                  runMutate(() =>
-                                    manager.setTrackInterpolation(
-                                      activeTarget.targetKey,
-                                      activeClip.id,
-                                      tr.name,
-                                      e.target.value
-                                    )
-                                  )
-                                }
-                                className="px-1.5 py-0.5 rounded bg-neutral-900 border border-neutral-700 text-[10px] text-indigo-300 cursor-pointer"
-                              >
-                                {INTERPOLATION_MODES.map((im) => (
-                                  <option key={im.id} value={im.id}>
-                                    {im.label}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-                          ))}
+                    {/* Rig Body-Part Bone Mask (for layering e.g. Upper Body Wave over Lower Body Walk) */}
+                    {activeTarget.type === 'armature' && (
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[10px]">
+                          <span className="text-cyan-300 font-semibold">Body-Part Bone Mask</span>
+                          <span className="text-neutral-500 text-[9px]">Isolate bones for layering</span>
                         </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Multi-Clip Blending & Crossfade (when >= 2 clips exist on object) */}
-                {activeTarget.clips.length >= 2 && (
-                  <div className="space-y-2 pt-2.5 border-t border-neutral-800">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-sky-300">
-                        Multi-Clip Layering & Crossfade
-                      </span>
-                      <span className="text-[10px] font-mono text-neutral-400">
-                        Fade: {crossfadeDuration.toFixed(1)}s
-                      </span>
-                    </div>
-
-                    <input
-                      type="range"
-                      min={0.1}
-                      max={2.0}
-                      step={0.1}
-                      value={crossfadeDuration}
-                      onChange={(e) => setCrossfadeDuration(parseFloat(e.target.value))}
-                      className="w-full accent-sky-500 cursor-pointer"
-                    />
-
-                    <div className="space-y-1">
-                      {activeTarget.clips.map((c) => {
-                        const isCurr = c.id === activeClip?.id;
-                        return (
-                          <div
-                            key={c.id}
-                            className="flex items-center justify-between gap-2 p-1.5 rounded-lg bg-neutral-950 border border-neutral-800"
-                          >
-                            <label className="flex items-center gap-1.5 min-w-0 cursor-pointer flex-1">
-                              <input
-                                type="checkbox"
-                                checked={Boolean(c.enabled)}
-                                onChange={(e) =>
-                                  runMutate(() =>
-                                    manager.updateClipSettings(activeTarget.targetKey, c.id, {
-                                      enabled: e.target.checked,
-                                      weight: e.target.checked ? (c.weight || 1.0) : 0
-                                    })
-                                  )
-                                }
-                                className="rounded text-sky-500 cursor-pointer"
-                              />
-                              <span className="text-[11px] text-neutral-200 truncate">{c.name}</span>
-                            </label>
-                            {!isCurr && activeClip && (
+                        <div className="grid grid-cols-3 gap-1">
+                          {RIG_BONE_MASK_PRESETS.map((mask) => {
+                            const isActiveMask = (activeClip.boneMask || 'all') === mask.id;
+                            return (
                               <button
+                                key={mask.id}
                                 type="button"
                                 onClick={() =>
                                   runMutate(() =>
-                                    manager.crossfadeTo(activeTarget.targetKey, activeClip.id, c.id, crossfadeDuration, true)
+                                    manager.setClipBoneMask(activeTarget.targetKey, activeClip.id, mask.id)
                                   )
                                 }
-                                className="px-2 py-0.5 rounded bg-sky-600/30 hover:bg-sky-600/50 border border-sky-400/40 text-sky-200 text-[10px] font-semibold cursor-pointer shrink-0"
-                                title={`Crossfade from "${activeClip.name}" into "${c.name}"`}
+                                className={`py-1 px-1.5 rounded-md border text-[10px] font-semibold truncate cursor-pointer transition-colors ${
+                                  isActiveMask
+                                    ? 'bg-cyan-500/25 border-cyan-400 text-cyan-100'
+                                    : 'bg-neutral-950 border-neutral-800 text-neutral-400 hover:text-white'
+                                }`}
+                                title={mask.description}
                               >
-                                Crossfade
+                                {mask.shortLabel}
                               </button>
-                            )}
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Track Interpolation Modes (Bulk Set-All + Search + Per-Track Mute/Solo & Mode) */}
+                    {activeClip.tracks.length > 0 && (() => {
+                      const q = trackFilter.trim().toLowerCase();
+                      const visibleTracks = q
+                        ? activeClip.tracks.filter(
+                            (tr) =>
+                              tr.label.toLowerCase().includes(q) ||
+                              tr.name.toLowerCase().includes(q)
+                          )
+                        : activeClip.tracks;
+                      return (
+                        <div className="space-y-1.5 pt-2 border-t border-neutral-800">
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-300">
+                              Track Interpolation ({activeClip.tracks.length})
+                            </span>
+                            <div className="flex items-center gap-1">
+                              <span className="text-[9px] text-neutral-500">All:</span>
+                              {INTERPOLATION_MODES.map((im) => (
+                                <button
+                                  key={im.id}
+                                  type="button"
+                                  onClick={() =>
+                                    runMutate(() =>
+                                      manager.setAllTracksInterpolation(activeTarget.targetKey, activeClip.id, im.id)
+                                    )
+                                  }
+                                  className="px-1.5 py-0.5 rounded bg-neutral-950 hover:bg-indigo-600/35 border border-neutral-800 hover:border-indigo-400/50 text-[9px] font-semibold text-indigo-200 cursor-pointer transition-colors"
+                                  title={`Apply ${im.label} interpolation to all ${activeClip.tracks.length} tracks`}
+                                >
+                                  {im.id === 'smooth' ? 'Smooth' : im.id === 'step' ? 'Step' : 'Linear'}
+                                </button>
+                              ))}
+                            </div>
                           </div>
-                        );
-                      })}
-                    </div>
+
+                          {activeClip.tracks.length > 6 && (
+                            <input
+                              type="text"
+                              value={trackFilter}
+                              onChange={(e) => setTrackFilter(e.target.value)}
+                              placeholder="Filter bone / property tracks..."
+                              className="w-full px-2 py-1 rounded-md bg-neutral-950 border border-neutral-800 text-[10px] text-neutral-200 placeholder:text-neutral-500 focus:outline-none focus:border-indigo-400"
+                            />
+                          )}
+
+                          <div className="space-y-1 max-h-44 overflow-y-auto pr-1">
+                            {visibleTracks.map((tr) => (
+                              <div
+                                key={tr.name}
+                                className={`flex items-center justify-between gap-1.5 p-1.5 rounded-lg bg-neutral-950 border transition-opacity ${
+                                  tr.muted
+                                    ? 'border-neutral-800/60 opacity-45'
+                                    : tr.solo
+                                      ? 'border-amber-400/50'
+                                      : 'border-neutral-800'
+                                }`}
+                              >
+                                <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                                  <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: tr.color }} />
+                                  <span className="text-[11px] text-neutral-200 truncate" title={tr.name}>
+                                    {tr.label}
+                                  </span>
+                                  <span className="text-[9px] font-mono text-neutral-500 shrink-0">
+                                    ({tr.times.length})
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      runMutate(() =>
+                                        manager.toggleTrackMute(activeTarget.targetKey, activeClip.id, tr.name)
+                                      )
+                                    }
+                                    className={`w-5 h-5 rounded text-[9px] font-bold cursor-pointer border ${
+                                      tr.muted
+                                        ? 'bg-rose-600/35 border-rose-400 text-rose-200'
+                                        : 'bg-neutral-900 border-neutral-700 text-neutral-400 hover:text-white'
+                                    }`}
+                                    title={tr.muted ? 'Unmute track' : 'Mute track'}
+                                  >
+                                    M
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      runMutate(() =>
+                                        manager.toggleTrackSolo(activeTarget.targetKey, activeClip.id, tr.name)
+                                      )
+                                    }
+                                    className={`w-5 h-5 rounded text-[9px] font-bold cursor-pointer border ${
+                                      tr.solo
+                                        ? 'bg-amber-500/35 border-amber-400 text-amber-200'
+                                        : 'bg-neutral-900 border-neutral-700 text-neutral-400 hover:text-white'
+                                    }`}
+                                    title={tr.solo ? 'Unsolo track' : 'Solo track'}
+                                  >
+                                    S
+                                  </button>
+                                  <select
+                                    value={tr.interpolation}
+                                    onChange={(e) =>
+                                      runMutate(() =>
+                                        manager.setTrackInterpolation(
+                                          activeTarget.targetKey,
+                                          activeClip.id,
+                                          tr.name,
+                                          e.target.value
+                                        )
+                                      )
+                                    }
+                                    className="px-1.5 py-0.5 rounded bg-neutral-900 border border-neutral-700 text-[10px] text-indigo-300 cursor-pointer"
+                                  >
+                                    {INTERPOLATION_MODES.map((im) => (
+                                      <option key={im.id} value={im.id}>
+                                        {im.label}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
                 )}
+
+                {/* Multi-Clip Layering & Crossfade */}
+                {activeTarget.clips.length === 1 && activeTarget.type === 'armature' && (
+                  <div className="p-2 rounded-lg bg-sky-950/20 border border-sky-500/25 text-[10px] text-sky-200/80 flex items-center gap-1.5">
+                    <span className="material-symbols-outlined text-sm text-sky-400 shrink-0">layers</span>
+                    <span>
+                      Tip: Add a 2nd preset in <strong>New Clip</strong> mode to blend multiple clips (e.g. Lower-Body Walk + Upper-Body Wave) or create saved Crossfade sequences.
+                    </span>
+                  </div>
+                )}
+
+                {activeTarget.clips.length >= 2 && (() => {
+                  const hasAnySequenced = activeTarget.clips.some(
+                    (c) => (Number(c.startOffset) || 0) > 0 || (c.endTime !== null && c.endTime !== undefined)
+                  );
+                  return (
+                    <div className="space-y-2.5 pt-2.5 border-t border-neutral-800">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-sky-300 flex items-center gap-1">
+                          <span className="material-symbols-outlined text-xs">layers</span>
+                          <span>Multi-Clip Layering &amp; Crossfade</span>
+                        </span>
+                        <span className="text-[10px] font-mono text-sky-200">
+                          Fade: {crossfadeDuration.toFixed(1)}s
+                        </span>
+                      </div>
+
+                      <input
+                        type="range"
+                        min={0.1}
+                        max={2.0}
+                        step={0.1}
+                        value={crossfadeDuration}
+                        onChange={(e) => setCrossfadeDuration(parseFloat(e.target.value))}
+                        className="w-full accent-sky-500 cursor-pointer"
+                      />
+
+                      {/* Persistent Crossfade Sequence Controls (Saved to Product Preview & AR Experience!) */}
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            runMutate(() =>
+                              manager.autoSequenceClips(activeTarget.targetKey, crossfadeDuration)
+                            )
+                          }
+                          className="py-1.5 px-2 rounded-lg bg-gradient-to-r from-sky-600/40 to-indigo-600/40 hover:from-sky-500/50 hover:to-indigo-500/50 border border-sky-400/45 text-sky-100 text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                          title="Chain clips back-to-back with smooth saved crossfades (plays identically in Product Preview & AR Experience)"
+                        >
+                          <span className="material-symbols-outlined text-xs">queue_play_next</span>
+                          <span>Sequence &amp; Fade</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!hasAnySequenced}
+                          onClick={() =>
+                            runMutate(() => manager.clearClipSequence(activeTarget.targetKey))
+                          }
+                          className="py-1.5 px-2 rounded-lg bg-neutral-950 hover:bg-neutral-800 disabled:opacity-35 border border-neutral-700 text-neutral-300 text-[10px] font-semibold flex items-center justify-center gap-1 cursor-pointer disabled:cursor-not-allowed"
+                          title="Clear sequence timing so enabled clips layer simultaneously from 0s"
+                        >
+                          <span className="material-symbols-outlined text-xs">layers_clear</span>
+                          <span>Layer Together</span>
+                        </button>
+                      </div>
+
+                      {/* Per-Clip Layer Mixer Rows */}
+                      <div className="space-y-1.5">
+                        {activeTarget.clips.map((c) => {
+                          const isCurr = c.id === activeClip?.id;
+                          const isSequenced = c.endTime !== null && c.endTime !== undefined;
+                          return (
+                            <div
+                              key={c.id}
+                              className={`p-2 rounded-lg bg-neutral-950 border space-y-1.5 ${
+                                isCurr
+                                  ? 'border-sky-400/50'
+                                  : c.enabled
+                                    ? 'border-emerald-500/35'
+                                    : 'border-neutral-800'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-1.5">
+                                <label className="flex items-center gap-1.5 min-w-0 cursor-pointer flex-1">
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(c.enabled)}
+                                    onChange={(e) =>
+                                      runMutate(() =>
+                                        manager.updateClipSettings(activeTarget.targetKey, c.id, {
+                                          enabled: e.target.checked,
+                                          weight: e.target.checked ? (c.weight || 1.0) : 0
+                                        })
+                                      )
+                                    }
+                                    className="rounded text-sky-500 cursor-pointer"
+                                  />
+                                  <span className="text-[11px] font-semibold text-neutral-100 truncate">
+                                    {c.name}
+                                  </span>
+                                  {isCurr && (
+                                    <span className="text-[8px] uppercase font-bold px-1 py-0.2 rounded bg-sky-500/25 text-sky-300 shrink-0">
+                                      Active
+                                    </span>
+                                  )}
+                                </label>
+
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      runMutate(() =>
+                                        manager.updateClipSettings(activeTarget.targetKey, c.id, {
+                                          blendMode: c.blendMode === 'additive' ? 'normal' : 'additive'
+                                        })
+                                      )
+                                    }
+                                    className={`px-1.5 py-0.5 rounded text-[9px] font-bold border cursor-pointer ${
+                                      c.blendMode === 'additive'
+                                        ? 'bg-fuchsia-600/30 border-fuchsia-400 text-fuchsia-200'
+                                        : 'bg-neutral-900 border-neutral-700 text-neutral-400 hover:text-white'
+                                    }`}
+                                    title="Toggle Normal vs Additive layering"
+                                  >
+                                    {c.blendMode === 'additive' ? 'ADD' : 'NORM'}
+                                  </button>
+                                  {!isCurr && activeClip && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        runMutate(() =>
+                                          manager.crossfadeTo(activeTarget.targetKey, activeClip.id, c.id, crossfadeDuration, true)
+                                        )
+                                      }
+                                      className="px-1.5 py-0.5 rounded bg-sky-600/30 hover:bg-sky-600/50 border border-sky-400/40 text-sky-200 text-[9px] font-semibold cursor-pointer"
+                                      title={`Live crossfade from "${activeClip.name}" into "${c.name}" over ${crossfadeDuration.toFixed(1)}s`}
+                                    >
+                                      Fade To
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* Inline Weight Slider + Rig Body Mask + Sequence Range */}
+                              {c.enabled && (
+                                <div className="flex items-center gap-2">
+                                  <span className="text-[9px] font-mono text-sky-300 w-7 shrink-0">
+                                    {Math.round(Number(c.weight) * 100)}%
+                                  </span>
+                                  <input
+                                    type="range"
+                                    min={0}
+                                    max={1}
+                                    step={0.05}
+                                    value={c.weight}
+                                    onPointerDown={() => onBeforeMutate?.()}
+                                    onChange={(e) =>
+                                      manager?.updateClipSettings(activeTarget.targetKey, c.id, {
+                                        weight: parseFloat(e.target.value)
+                                      })
+                                    }
+                                    className="flex-1 accent-sky-500 cursor-pointer h-1"
+                                  />
+                                  {activeTarget.type === 'armature' && (
+                                    <select
+                                      value={c.boneMask || 'all'}
+                                      onChange={(e) =>
+                                        runMutate(() =>
+                                          manager.setClipBoneMask(activeTarget.targetKey, c.id, e.target.value)
+                                        )
+                                      }
+                                      className="px-1 py-0.5 rounded bg-neutral-900 border border-neutral-700 text-[9px] text-cyan-200 cursor-pointer shrink-0"
+                                      title="Body-part bone mask for this clip layer"
+                                    >
+                                      {RIG_BONE_MASK_PRESETS.map((m) => (
+                                        <option key={m.id} value={m.id}>
+                                          {m.shortLabel}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  )}
+                                </div>
+                              )}
+
+                              {isSequenced && (
+                                <div className="text-[9px] font-mono text-indigo-300/90 flex items-center justify-between">
+                                  <span>
+                                    Window: {Number(c.startOffset || 0).toFixed(1)}s – {Number(c.endTime).toFixed(1)}s
+                                  </span>
+                                  <span>
+                                    In {Number(c.fadeIn || 0).toFixed(1)}s / Out {Number(c.fadeOut || 0).toFixed(1)}s
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
               </>
             )}
           </div>
