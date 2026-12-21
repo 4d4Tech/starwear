@@ -177,6 +177,9 @@ export default function AddModelModal({
 
   const handleSelectAdminTemplate = (tpl) => {
     setSelectedTemplate(tpl);
+    if (tpl?.templateKind === 'shape' || tpl?.templateKind === 'group') {
+      setIsPrimaryModel(false);
+    }
     if (!hasCustomName || !modelName.trim()) {
       setModelName(tpl.cleanName || tpl.filename?.replace(/\.[^/.]+$/, '') || 'Model Template');
       setHasCustomName(false);
@@ -254,7 +257,13 @@ export default function AddModelModal({
         templateId: selectedTemplate.id,
         templateCategory: selectedTemplate.category,
         templateSubcategory: selectedTemplate.subcategory,
-        thumbnailUrl: selectedTemplate.thumbnailUrl || null
+        thumbnailUrl: selectedTemplate.thumbnailUrl || null,
+        templateKind: selectedTemplate.templateKind || null,
+        shapeType: selectedTemplate.shapeType || null,
+        hasSvg: Boolean(selectedTemplate.hasSvg),
+        shapeCount: selectedTemplate.shapeCount ?? null,
+        sceneBlueprint: selectedTemplate.sceneBlueprint || null,
+        blueprintUrl: selectedTemplate.blueprintUrl || null
       };
     } else if (activeSource === 'url') {
       const trimmed = modelUrlInput.trim();
@@ -643,11 +652,21 @@ export default function AddModelModal({
                           />
 
                           {/* Format & Source Badges */}
-                          <div className="absolute top-1.5 left-1.5 flex items-center gap-1">
-                            <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-black/70 text-slate-200 border border-white/10">
-                              {item.ext || 'GLB'}
-                            </span>
-                            {item.source === 'uploaded' && (
+                          <div className="absolute top-1.5 left-1.5 flex items-center gap-1 flex-wrap max-w-[calc(100%-2rem)]">
+                            {item.templateKind === 'shape' ? (
+                              <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-teal-600/90 text-white border border-teal-300/30">
+                                {item.hasSvg || item.shapeType === 'svg' ? 'SVG SHAPE' : '3D SHAPE'}
+                              </span>
+                            ) : item.templateKind === 'group' ? (
+                              <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-amber-600/90 text-white border border-amber-300/30">
+                                {item.hasSvg ? 'SVG GROUP' : 'SHAPE GROUP'}
+                              </span>
+                            ) : (
+                              <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-black/70 text-slate-200 border border-white/10">
+                                {item.ext || 'GLB'}
+                              </span>
+                            )}
+                            {item.source === 'uploaded' && !item.templateKind && (
                               <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-indigo-600/85 text-white">
                                 Admin
                               </span>
@@ -689,6 +708,26 @@ export default function AddModelModal({
                       <div className="font-bold text-white truncate">
                         Selected: {selectedTemplate.cleanName}
                       </div>
+                      {selectedTemplate.templateKind === 'shape' && (
+                        <div className="text-[10px] text-teal-300 flex items-center gap-1 mt-0.5">
+                          <span className="material-symbols-outlined text-xs">
+                            {selectedTemplate.hasSvg || selectedTemplate.shapeType === 'svg' ? 'code_blocks' : 'category'}
+                          </span>
+                          <span>
+                            {selectedTemplate.hasSvg || selectedTemplate.shapeType === 'svg'
+                              ? 'Will import as an editable SVG Shape in the Shapes panel'
+                              : 'Will import as an editable 3D Shape in the Shapes panel'}
+                          </span>
+                        </div>
+                      )}
+                      {selectedTemplate.templateKind === 'group' && (
+                        <div className="text-[10px] text-amber-300 flex items-center gap-1 mt-0.5">
+                          <span className="material-symbols-outlined text-xs">folder_copy</span>
+                          <span>
+                            Will import as an editable Group of {selectedTemplate.shapeCount || 'multiple'} {selectedTemplate.hasSvg ? 'SVG/3D shapes' : '3D shapes'}
+                          </span>
+                        </div>
+                      )}
                       <div className="text-[10px] text-slate-400 truncate font-mono">
                         {selectedTemplate.category} / {selectedTemplate.subcategory} • {selectedTemplate.ext || 'GLB'}
                         {selectedTemplate.size ? ` • ${formatTemplateSize(selectedTemplate.size)}` : ''}
@@ -941,7 +980,19 @@ export default function AddModelModal({
               className="py-2.5 px-6 rounded-xl bg-gradient-to-r from-purple-600 via-indigo-600 to-sky-600 hover:opacity-95 text-white text-xs font-bold shadow-lg shadow-purple-500/25 transition-all flex items-center gap-2 cursor-pointer active:scale-98"
             >
               <span className="material-symbols-outlined text-base">add_circle</span>
-              <span>{isPrimaryModel ? 'Set as Primary 3D Model' : 'Add External Model to Scene'}</span>
+              <span>
+                {isPrimaryModel
+                  ? 'Set as Primary 3D Model'
+                  : activeSource === 'templates' && selectedTemplate?.templateKind === 'shape'
+                    ? (selectedTemplate.hasSvg || selectedTemplate.shapeType === 'svg'
+                      ? 'Add SVG Shape to Scene'
+                      : 'Add 3D Shape to Scene')
+                    : activeSource === 'templates' && selectedTemplate?.templateKind === 'group'
+                      ? (selectedTemplate.hasSvg
+                        ? 'Add SVG Shape Group to Scene'
+                        : 'Add Shape Group to Scene')
+                      : 'Add External Model to Scene'}
+              </span>
             </button>
           </div>
 

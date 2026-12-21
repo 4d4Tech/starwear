@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { SVGLoader } from 'three/examples/jsm/loaders/SVGLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
+import { preprocessSvgMarkup } from './svg3DComposer.js';
 import {
   createInflatedGeometryFromPoints,
   applyDomeDeformation,
@@ -533,24 +534,9 @@ export function createGeometryFromSvgPath(svgPathStr, options = {}, THREE_LIB = 
     const rawStr = svgPathStr.trim();
     if (!rawStr) return null;
 
-    let cleanStr = rawStr;
-    const svgTagIdx = cleanStr.toLowerCase().indexOf('<svg');
-    if (svgTagIdx !== -1) {
-      cleanStr = cleanStr.slice(svgTagIdx);
-      const closeIdx = cleanStr.toLowerCase().lastIndexOf('</svg>');
-      if (closeIdx !== -1) {
-        cleanStr = cleanStr.slice(0, closeIdx + 6);
-      }
-    }
-
-    let xml = cleanStr;
-    if (!cleanStr.toLowerCase().startsWith('<svg')) {
-      if (cleanStr.startsWith('<')) {
-        xml = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">${cleanStr}</svg>`;
-      } else {
-        xml = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000"><path d="${cleanStr}" /></svg>`;
-      }
-    }
+    const preprocessed = preprocessSvgMarkup(rawStr);
+    const xml = preprocessed?.xml || rawStr;
+    if (!xml) return null;
 
     const loader = new SVGLoader();
     const svgData = loader.parse(xml);
@@ -648,6 +634,45 @@ export function createGeometryFromSvgPath(svgPathStr, options = {}, THREE_LIB = 
     if (isNaN(bevelSize)) bevelSize = 0.015;
     const bevelEnabled = reqBevelEnabled && bevelSize >= 0.001;
 
+    // Pre-estimate XY scale factor so bevelSize (specified in meters) scales cleanly into SVG units
+    // BEFORE ExtrudeGeometry runs, ensuring true meter bevels regardless of SVG viewBox size!
+    let preScaleFactor = 1.0;
+    let estMinSpanSvg = Infinity;
+    {
+      let sMinX = Infinity;
+      let sMinY = Infinity;
+      let sMaxX = -Infinity;
+      let sMaxY = -Infinity;
+      shapes.forEach((sh) => {
+        const pts = sh.getPoints(12);
+        for (let i = 0; i < pts.length; i++) {
+          if (pts[i].x < sMinX) sMinX = pts[i].x;
+          if (pts[i].y < sMinY) sMinY = pts[i].y;
+          if (pts[i].x > sMaxX) sMaxX = pts[i].x;
+          if (pts[i].y > sMaxY) sMaxY = pts[i].y;
+        }
+      });
+      if (Number.isFinite(sMinX) && Number.isFinite(sMaxX)) {
+        const spanX = Math.abs(sMaxX - sMinX);
+        const spanY = Math.abs(sMaxY - sMinY);
+        const estMax = Math.max(spanX, spanY);
+        estMinSpanSvg = Math.min(spanX, spanY);
+        if (options.targetSize && estMax > 1e-4) {
+          preScaleFactor = Number(options.targetSize) / estMax;
+        } else if (options.autoScale !== false && estMax > 4.0) {
+          preScaleFactor = 1.0 / estMax;
+        } else if (scale !== 1.0) {
+          preScaleFactor = scale;
+        }
+      }
+    }
+    const effectiveSvgBevelSize = bevelEnabled && preScaleFactor > 1e-6
+      ? Math.min(
+          bevelSize / preScaleFactor,
+          Number.isFinite(estMinSpanSvg) && estMinSpanSvg > 1e-4 ? estMinSpanSvg * 0.25 : bevelSize / preScaleFactor
+        )
+      : bevelSize;
+
     // IMPORTANT: Always build the geometry using THREE.ExtrudeGeometry from 'three'
     // (100% compatible with SVGLoader & Shape from 'three')
     let geom = null;
@@ -656,7 +681,7 @@ export function createGeometryFromSvgPath(svgPathStr, options = {}, THREE_LIB = 
         depth,
         bevelEnabled,
         bevelThickness,
-        bevelSize,
+        bevelSize: effectiveSvgBevelSize,
         bevelOffset,
         bevelSegments,
         curveSegments,
@@ -688,7 +713,7 @@ export function createGeometryFromSvgPath(svgPathStr, options = {}, THREE_LIB = 
 
     if (invertY) {
       geom.scale(1, -1, 1);
-      // Invert winding to correct face normal orientation after reflection across XZ
+      // Invert triangle winding to restore outward-facing normals after Y-axis reflection
       if (geom.index) {
         const idx = geom.index.array;
         for (let i = 0; i < idx.length; i += 3) {
@@ -697,6 +722,31 @@ export function createGeometryFromSvgPath(svgPathStr, options = {}, THREE_LIB = 
           idx[i + 2] = tmp;
         }
         geom.index.needsUpdate = true;
+      } else {
+        const posAttr = geom.attributes.position;
+        if (posAttr && posAttr.count >= 3) {
+          const pArr = posAttr.array;
+          for (let i = 0; i + 2 < posAttr.count; i += 3) {
+            const i1 = (i + 1) * 3;
+            const i2 = (i + 2) * 3;
+            const tx = pArr[i1]; const ty = pArr[i1 + 1]; const tz = pArr[i1 + 2];
+            pArr[i1] = pArr[i2]; pArr[i1 + 1] = pArr[i2 + 1]; pArr[i1 + 2] = pArr[i2 + 2];
+            pArr[i2] = tx; pArr[i2 + 1] = ty; pArr[i2 + 2] = tz;
+          }
+          posAttr.needsUpdate = true;
+        }
+        const uvAttr = geom.attributes.uv;
+        if (uvAttr && uvAttr.count >= 3) {
+          const uArr = uvAttr.array;
+          for (let i = 0; i + 2 < uvAttr.count; i += 3) {
+            const i1 = (i + 1) * 2;
+            const i2 = (i + 2) * 2;
+            const tu = uArr[i1]; const tv = uArr[i1 + 1];
+            uArr[i1] = uArr[i2]; uArr[i1 + 1] = uArr[i2 + 1];
+            uArr[i2] = tu; uArr[i2 + 1] = tv;
+          }
+          uvAttr.needsUpdate = true;
+        }
       }
     }
 
@@ -737,29 +787,14 @@ export function createGeometryFromSvgPath(svgPathStr, options = {}, THREE_LIB = 
  * Samples discrete 2D { x, y } contour vertices from an SVG path string or XML element.
  * Enables vectorRevolve, vectorSweep, vectorInflate, and vectorCarve to be driven by SVG curves.
  */
-export function samplePointsFromSvgPath(svgPathStr, segments = 32, THREE_LIB = THREE) {
+export function samplePointsFromSvgPath(svgPathStr, segments = 32) {
   if (!svgPathStr || typeof svgPathStr !== 'string') return [];
   try {
     const rawStr = svgPathStr.trim();
     if (!rawStr) return [];
-    let cleanStr = rawStr;
-    const svgTagIdx = cleanStr.toLowerCase().indexOf('<svg');
-    if (svgTagIdx !== -1) {
-      cleanStr = cleanStr.slice(svgTagIdx);
-      const closeIdx = cleanStr.toLowerCase().lastIndexOf('</svg>');
-      if (closeIdx !== -1) {
-        cleanStr = cleanStr.slice(0, closeIdx + 6);
-      }
-    }
-
-    let xml = cleanStr;
-    if (!cleanStr.toLowerCase().startsWith('<svg')) {
-      if (cleanStr.startsWith('<')) {
-        xml = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">${cleanStr}</svg>`;
-      } else {
-        xml = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000"><path d="${cleanStr}" /></svg>`;
-      }
-    }
+    const preprocessed = preprocessSvgMarkup(rawStr);
+    const xml = preprocessed?.xml || rawStr;
+    if (!xml) return null;
 
     const loader = new SVGLoader();
     const svgData = loader.parse(xml);

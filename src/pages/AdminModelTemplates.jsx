@@ -695,6 +695,23 @@ export default function AdminModelTemplates() {
                         <span>Rig-Ready</span>
                       </div>
                     )}
+                    {template.templateKind === 'shape' && (
+                      <div className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-teal-950/90 text-teal-200 border border-teal-400/60 text-[9px] font-mono font-bold flex items-center gap-1 shadow-sm z-20">
+                        <span className="material-symbols-outlined text-xs">
+                          {template.hasSvg || template.shapeType === 'svg' ? 'code_blocks' : 'category'}
+                        </span>
+                        <span>{template.hasSvg || template.shapeType === 'svg' ? 'SVG Shape' : '3D Shape'}</span>
+                      </div>
+                    )}
+                    {template.templateKind === 'group' && (
+                      <div className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-amber-950/90 text-amber-200 border border-amber-400/60 text-[9px] font-mono font-bold flex items-center gap-1 shadow-sm z-20">
+                        <span className="material-symbols-outlined text-xs">folder_copy</span>
+                        <span>
+                          {template.hasSvg ? 'SVG Group' : 'Shape Group'}
+                          {template.shapeCount ? ` (${template.shapeCount})` : ''}
+                        </span>
+                      </div>
+                    )}
                   </div>
 
                   {/* Template Info */}

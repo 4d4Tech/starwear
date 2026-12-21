@@ -72,6 +72,7 @@ import {
 } from '../rigging';
 import { generateNormalMap, convertImageFileToNormalMap } from '../utils/normalMapGenerator';
 import SaveAsInventoryModal, { MarkerLibrarySelector } from '../components/SaveAsInventoryModal';
+import SaveAsModelTemplateModal from '../components/SaveAsModelTemplateModal';
 import ProductViewer from '../components/ProductViewer';
 import { exportCurrentSceneToArApi } from '../utils/arSceneApi';
 import { formatFontDisplayName, buildDeterministicFontsourceTTFUrl } from '../utils/text3DHelper';
@@ -90,7 +91,7 @@ import {
   invalidateThumbnailCache,
   batchUpdateAllAssetThumbnails
 } from '../utils/modelThumbnailRenderer';
-import { fetchTemplatesFromBucket, saveEditedModelTemplate } from '../utils/meshTemplates';
+import { fetchTemplatesFromBucket, saveEditedModelTemplate, resolveTemplateBlueprint } from '../utils/meshTemplates';
 import {
   SCATTER_PRESETS,
   PROTOTYPE_OPTIONS,
@@ -2037,7 +2038,183 @@ const ARTest = () => {
   const [isArApiModalOpen, setIsArApiModalOpen] = useState(false);
   const [isSam2ModalOpen, setIsSam2ModalOpen] = useState(false);
 
-  const handleAddCustomModel = (payload) => {
+  const handleAddCustomModel = async (payload) => {
+    // If this template was saved from an individual Shape / SVG or a Group of Shapes,
+    // import it natively back as editable shape(s) (preserving SVG type & paths) + Scene Group!
+    if (
+      payload &&
+      (payload.templateKind === 'shape' ||
+        payload.templateKind === 'group' ||
+        payload.sceneBlueprint ||
+        payload.blueprintUrl)
+    ) {
+      try {
+        const blueprint = await resolveTemplateBlueprint(payload);
+        const stamp = Date.now();
+        const scaleMult = Number(payload.scale) || 1;
+        const placeX = Number(payload.posX) || 0;
+        const placeY = payload.posY !== undefined && Number(payload.posY) !== 0 ? Number(payload.posY) : 0.45;
+        const placeZ = Number(payload.posZ) || 0;
+
+        const instantiateShapeFromBlueprint = (src, idx, forcedName = null) => {
+          const newId = `geom_${stamp}_${idx}_${Math.random().toString(36).substr(2, 4)}`;
+          const svgData = src.svg || src.params?.svg || src.svgCode || src.params?.svgCode || src.svgPath || src.params?.svgPath;
+          const baseScale = Number(src.scale ?? 1) || 1;
+          const baseSX = Number(src.scaleX ?? baseScale) || 1;
+          const baseSY = Number(src.scaleY ?? baseScale) || 1;
+          const baseSZ = Number(src.scaleZ ?? baseScale) || 1;
+          const opacityVal = src.opacity !== undefined ? Number(src.opacity) : 1.0;
+
+          return {
+            ...src,
+            id: newId,
+            name: forcedName || src.name || `Shape ${idx + 1}`,
+            type: src.type || (svgData ? 'svg' : 'box'),
+            params: {
+              ...(src.params || {}),
+              ...(svgData ? { svg: svgData, svgCode: svgData, svgPath: svgData } : {})
+            },
+            ...(svgData ? { svg: svgData, svgCode: svgData, svgPath: svgData } : {}),
+            color: src.color || '#38bdf8',
+            opacity: opacityVal,
+            transparent: Boolean(src.transparent) || opacityVal < 1.0,
+            posX: Number((placeX + (Number(src.relPosX) || 0) * scaleMult).toFixed(4)),
+            posY: Number((placeY + (Number(src.relPosY) || 0) * scaleMult).toFixed(4)),
+            posZ: Number((placeZ + (Number(src.relPosZ) || 0) * scaleMult).toFixed(4)),
+            rotX: Number(src.rotX) || 0,
+            rotY: Number(src.rotY) || 0,
+            rotZ: Number(src.rotZ) || 0,
+            scale: Number((baseScale * scaleMult).toFixed(4)),
+            scaleX: Number((baseSX * scaleMult).toFixed(4)),
+            scaleY: Number((baseSY * scaleMult).toFixed(4)),
+            scaleZ: Number((baseSZ * scaleMult).toFixed(4)),
+            rotationSpeed: 0,
+            visible: true
+          };
+        };
+
+        if (blueprint && blueprint.kind === 'shape' && blueprint.shape) {
+          triggerUndoSnapshot();
+          const newGeom = instantiateShapeFromBlueprint(
+            blueprint.shape,
+            0,
+            payload.name || blueprint.shape.name
+          );
+          delete newGeom.relPosX;
+          delete newGeom.relPosY;
+          delete newGeom.relPosZ;
+
+          setAdditionalGeometries((prev) => [...prev, newGeom]);
+          selectSceneObject('geometry', newGeom.id);
+          setActiveTab('shapes');
+          const isSvg = newGeom.type === 'svg' || newGeom.type === 'svgExtrude' || newGeom.type === 'svgPath';
+          setSaveSuccessMsg(`Imported ${isSvg ? 'SVG Shape' : '3D Shape'} "${newGeom.name}" from Model Templates.`);
+          setTimeout(() => setSaveSuccessMsg(''), 4500);
+          return;
+        }
+
+        if (blueprint && blueprint.kind === 'group' && Array.isArray(blueprint.shapes) && blueprint.shapes.length > 0) {
+          triggerUndoSnapshot();
+          const groupTitle = payload.name || blueprint.groupName || `Imported Group ${sceneGroups.length + 1}`;
+          const createdGeoms = blueprint.shapes.map((src, idx) => {
+            const g = instantiateShapeFromBlueprint(src, idx);
+            delete g.relPosX;
+            delete g.relPosY;
+            delete g.relPosZ;
+            return g;
+          });
+          const groupItemIds = createdGeoms.map((g) => ({ type: 'geometry', id: g.id }));
+
+          // Restore any 3D Text items that were part of the saved group
+          const createdTexts = [];
+          if (Array.isArray(blueprint.texts) && blueprint.texts.length > 0) {
+            blueprint.texts.forEach((txtSrc, idx) => {
+              const tId = `text3d_${stamp}_${idx}_${Math.random().toString(36).substr(2, 4)}`;
+              const baseS = Number(txtSrc.scale ?? 1) || 1;
+              const newTxt = {
+                ...txtSrc,
+                id: tId,
+                posX: Number((placeX + (Number(txtSrc.relPosX) || 0) * scaleMult).toFixed(4)),
+                posY: Number((placeY + (Number(txtSrc.relPosY) || 0) * scaleMult).toFixed(4)),
+                posZ: Number((placeZ + (Number(txtSrc.relPosZ) || 0) * scaleMult).toFixed(4)),
+                scale: Number((baseS * scaleMult).toFixed(4)),
+                visible: true
+              };
+              delete newTxt.relPosX;
+              delete newTxt.relPosY;
+              delete newTxt.relPosZ;
+              createdTexts.push(newTxt);
+              groupItemIds.push({ type: 'text3d', id: tId });
+            });
+          }
+
+          // Restore any persistent external 3D models that were part of the saved group
+          const createdModels = [];
+          if (Array.isArray(blueprint.models) && blueprint.models.length > 0) {
+            blueprint.models.forEach((mdlSrc, idx) => {
+              if (!mdlSrc?.url || String(mdlSrc.url).startsWith('blob:')) return;
+              const mId = `model_${stamp}_${idx}_${Math.random().toString(36).substr(2, 4)}`;
+              const baseS = Number(mdlSrc.scale ?? 1) || 1;
+              const newMdl = {
+                ...mdlSrc,
+                id: mId,
+                posX: Number((placeX + (Number(mdlSrc.relPosX) || 0) * scaleMult).toFixed(4)),
+                posY: Number((placeY + (Number(mdlSrc.relPosY) || 0) * scaleMult).toFixed(4)),
+                posZ: Number((placeZ + (Number(mdlSrc.relPosZ) || 0) * scaleMult).toFixed(4)),
+                scale: Number((baseS * scaleMult).toFixed(4)),
+                scaleX: Number(((Number(mdlSrc.scaleX ?? baseS) || 1) * scaleMult).toFixed(4)),
+                scaleY: Number(((Number(mdlSrc.scaleY ?? baseS) || 1) * scaleMult).toFixed(4)),
+                scaleZ: Number(((Number(mdlSrc.scaleZ ?? baseS) || 1) * scaleMult).toFixed(4)),
+                visible: true
+              };
+              delete newMdl.relPosX;
+              delete newMdl.relPosY;
+              delete newMdl.relPosZ;
+              createdModels.push(newMdl);
+              groupItemIds.push({ type: 'customModel', id: mId });
+            });
+          }
+
+          setAdditionalGeometries((prev) => [...prev, ...createdGeoms]);
+          if (createdTexts.length > 0) {
+            setCustom3DTexts((prev) => [...prev, ...createdTexts]);
+          }
+          if (createdModels.length > 0) {
+            setCustomModels((prev) => [...prev, ...createdModels]);
+          }
+
+          const newGroupId = `group-${stamp}`;
+          const newGroup = {
+            id: newGroupId,
+            name: groupTitle,
+            itemIds: groupItemIds,
+            posX: Number(placeX.toFixed(3)),
+            posY: Number(placeY.toFixed(3)),
+            posZ: Number(placeZ.toFixed(3)),
+            rotX: 0,
+            rotY: 0,
+            rotZ: 0,
+            scale: 1,
+            scaleX: 1,
+            scaleY: 1,
+            scaleZ: 1,
+            visible: true,
+            collapsed: false
+          };
+          setSceneGroups((prev) => [...prev, newGroup]);
+          selectSceneObject('group', newGroupId);
+          setActiveTab('groups');
+          setSaveSuccessMsg(
+            `Imported ${blueprint.hasSvg ? 'SVG Group' : 'Shape Group'} "${groupTitle}" (${createdGeoms.length} editable shape${createdGeoms.length === 1 ? '' : 's'}).`
+          );
+          setTimeout(() => setSaveSuccessMsg(''), 4500);
+          return;
+        }
+      } catch (err) {
+        console.warn('[ARTest] Failed to import shape/group blueprint, falling back to GLB:', err);
+      }
+    }
+
     triggerUndoSnapshot();
     setCustomModels((prev) => [...prev, payload]);
     selectSceneObject('customModel', payload.id);
@@ -2225,6 +2402,7 @@ const ARTest = () => {
 
   // Active Groups List UI States (Ellipsis Menu, Inline Rename, Scale Axis Lock, 3D Highlight Box)
   const [groupActionMenu, setGroupActionMenu] = useState(null); // { groupId, top, left, openUp }
+  const [saveTemplateTarget, setSaveTemplateTarget] = useState(null); // { targetParam, displayName, targetType, targetTypeLabel, shapeType, itemCount }
   const [renamingGroupId, setRenamingGroupId] = useState(null);
   const [renamingGroupDraft, setRenamingGroupDraft] = useState('');
   const renamingGroupCancelledRef = useRef(false);
@@ -2296,6 +2474,91 @@ const ARTest = () => {
 
   const handleAddGeometry = (payload) => {
     triggerUndoSnapshot();
+
+    // Multi-layer grouped SVG composition: spawn each decomposed SVG layer as a separate 3D shape
+    // at its exact relative XYZ offset and optionally wrap them in a Scene Group.
+    if (payload?.mode === 'grouped' && Array.isArray(payload.layers) && payload.layers.length > 1) {
+      const stamp = Date.now();
+      const basePosX = payload.posX !== undefined ? Number(payload.posX) : 0;
+      const basePosY = payload.posY !== undefined ? Number(payload.posY) : 0.45;
+      const basePosZ = payload.posZ !== undefined ? Number(payload.posZ) : 0;
+      const groupTitle = payload.groupName || payload.name || `SVG Group ${sceneGroups.length + 1}`;
+
+      const createdGeoms = payload.layers.map((layer, idx) => {
+        const layerId = `geom_${stamp}_${idx}_${Math.random().toString(36).substr(2, 4)}`;
+        const layerSvg = layer.svg || layer.params?.svg || layer.svgCode || layer.params?.svgCode || layer.svgPath || layer.params?.svgPath;
+        const layerOpacity = layer.opacity !== undefined ? Number(layer.opacity) : 1.0;
+        return {
+          id: layerId,
+          name: layer.name || `${groupTitle} — Layer ${idx + 1}`,
+          type: 'svg',
+          params: {
+            ...(layer.params || {}),
+            ...(layerSvg ? { svg: layerSvg, svgCode: layerSvg, svgPath: layerSvg } : {})
+          },
+          ...(layerSvg ? { svg: layerSvg, svgCode: layerSvg, svgPath: layerSvg } : {}),
+          color: layer.color || payload.color || '#38bdf8',
+          opacity: layerOpacity,
+          transparent: layerOpacity < 1.0,
+          preset: layer.preset || payload.preset || 'default',
+          roughness: layer.roughness !== undefined ? Number(layer.roughness) : (payload.roughness !== undefined ? Number(payload.roughness) : 0.35),
+          metalness: layer.metalness !== undefined ? Number(layer.metalness) : (payload.metalness !== undefined ? Number(payload.metalness) : 0.15),
+          emissive: layer.emissive || payload.emissive || '#000000',
+          emissiveIntensity: layer.emissiveIntensity !== undefined ? Number(layer.emissiveIntensity) : 0,
+          wireframe: Boolean(layer.wireframe ?? payload.wireframe),
+          flatShading: Boolean(layer.flatShading ?? payload.flatShading),
+          posX: Number((basePosX + (Number(layer.relPosX) || 0)).toFixed(4)),
+          posY: Number((basePosY + (Number(layer.relPosY) || 0)).toFixed(4)),
+          posZ: Number((basePosZ + (Number(layer.relPosZ) || 0)).toFixed(4)),
+          rotX: payload.rotX !== undefined ? Number(payload.rotX) : 0,
+          rotY: payload.rotY !== undefined ? Number(payload.rotY) : 0,
+          rotZ: payload.rotZ !== undefined ? Number(payload.rotZ) : 0,
+          scale: payload.scale !== undefined ? Number(payload.scale) : 1,
+          scaleX: payload.scaleX !== undefined ? Number(payload.scaleX) : 1,
+          scaleY: payload.scaleY !== undefined ? Number(payload.scaleY) : 1,
+          scaleZ: payload.scaleZ !== undefined ? Number(payload.scaleZ) : 1,
+          rotationSpeed: 0,
+          visible: true
+        };
+      });
+
+      setAdditionalGeometries((prev) => [...prev, ...createdGeoms]);
+
+      if (payload.autoGroup !== false) {
+        const newGroupId = `group-${stamp}`;
+        const newGroup = {
+          id: newGroupId,
+          name: groupTitle,
+          itemIds: createdGeoms.map((g) => ({ type: 'geometry', id: g.id })),
+          posX: Number(basePosX.toFixed(3)),
+          posY: Number(basePosY.toFixed(3)),
+          posZ: Number(basePosZ.toFixed(3)),
+          rotX: 0,
+          rotY: 0,
+          rotZ: 0,
+          scale: 1,
+          scaleX: 1,
+          scaleY: 1,
+          scaleZ: 1,
+          visible: true,
+          collapsed: false
+        };
+        setSceneGroups((prev) => [...prev, newGroup]);
+        selectSceneObject('group', newGroupId);
+        setActiveTab('groups');
+        setGeometryModalOpen(false);
+        setSaveSuccessMsg(`Added 3D SVG Group "${groupTitle}" (${createdGeoms.length} separate layers).`);
+        setTimeout(() => setSaveSuccessMsg(''), 4500);
+      } else {
+        selectSceneObject('geometry', createdGeoms[0].id);
+        setActiveTab('shapes');
+        setGeometryModalOpen(false);
+        setSaveSuccessMsg(`Added ${createdGeoms.length} separate 3D SVG layers to scene.`);
+        setTimeout(() => setSaveSuccessMsg(''), 4500);
+      }
+      return;
+    }
+
     const count = additionalGeometries.length;
     const newId = `geom_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`;
     const type = payload.type || 'box';
@@ -2308,6 +2571,7 @@ const ARTest = () => {
           : (type.charAt(0).toUpperCase() + type.slice(1))));
     const geomName = payload.name || `${cleanTypeName} ${count + 1}`;
     const svgData = payload.svg || payload.params?.svg || payload.svgCode || payload.params?.svgCode || payload.svgPath || payload.params?.svgPath;
+    const geomOpacity = payload.opacity !== undefined ? Number(payload.opacity) : 1.0;
     const newGeom = {
       id: newId,
       name: geomName,
@@ -2318,6 +2582,8 @@ const ARTest = () => {
       },
       ...(svgData ? { svg: svgData, svgCode: svgData, svgPath: svgData } : {}),
       color: payload.color || '#38bdf8',
+      opacity: geomOpacity,
+      transparent: Boolean(payload.transparent) || geomOpacity < 1.0,
       preset: payload.preset || 'default',
       roughness: payload.roughness !== undefined ? Number(payload.roughness) : 0.35,
       metalness: payload.metalness !== undefined ? Number(payload.metalness) : 0.15,
@@ -2377,9 +2643,9 @@ const ARTest = () => {
   };
 
   const handleCommitSvgShape = (payload) => {
-    triggerUndoSnapshot();
     const svgData = payload.svg || payload.params?.svg || payload.svgCode || payload.params?.svgCode || payload.svgPath || payload.params?.svgPath;
     if (editingSvgGeom) {
+      triggerUndoSnapshot();
       handleUpdateGeometry(editingSvgGeom.id, {
         name: payload.name || editingSvgGeom.name,
         type: 'svg',
@@ -2390,6 +2656,7 @@ const ARTest = () => {
         },
         ...(svgData ? { svg: svgData, svgCode: svgData, svgPath: svgData } : {}),
         color: payload.color || editingSvgGeom.color,
+        opacity: payload.opacity !== undefined ? Number(payload.opacity) : editingSvgGeom.opacity,
         roughness: payload.roughness !== undefined ? payload.roughness : editingSvgGeom.roughness,
         metalness: payload.metalness !== undefined ? payload.metalness : editingSvgGeom.metalness,
         emissive: payload.emissive !== undefined ? payload.emissive : editingSvgGeom.emissive,
@@ -3735,418 +4002,426 @@ const ARTest = () => {
     setIsTimelineOpen(true);
   }, [selectedTargetType, selectedGroupId, sceneGroups, selectedObjects, selectedAnimTargetKey]);
 
-  // Export any scene shape, extruded vector, 3D text, model, submesh, multi-selection, or group as a standard binary .GLB file
-  const handleExportShapeAsGLB = useCallback(async (targetParam = null) => {
-    try {
-      const exporter = new GLTFExporter();
-      let targetMesh = null;
-      let exportFileName = 'model';
+  // Build a clean binary .GLB Blob + File from any scene shape, group, external model, 3D text, scatter layer, or multi-selection
+  const buildTargetGLBForExport = useCallback(async (targetParam = null, { includeAnimations = true } = {}) => {
+    const exporter = new GLTFExporter();
+    let targetMesh = null;
+    let exportFileName = 'model';
+    let displayName = 'Model';
+    let meshCount = 0;
 
-      // Normalize target parameter
-      let targetType = null;
-      let targetId = null;
+    // Normalize target parameter
+    let targetType = null;
+    let targetId = null;
 
-      if (typeof targetParam === 'string') {
-        // String ID passed: check sceneGroups, additionalGeometries, customModels, custom3DTexts
-        if (sceneGroups.some((g) => g.id === targetParam)) {
-          targetType = 'group';
-          targetId = targetParam;
-        } else if (additionalGeometries.some((g) => g.id === targetParam)) {
-          targetType = 'geometry';
-          targetId = targetParam;
-        } else if (customModels.some((m) => m.id === targetParam)) {
-          targetType = 'customModel';
-          targetId = targetParam;
-        } else if (custom3DTexts.some((t) => t.id === targetParam)) {
-          targetType = 'text3d';
-          targetId = targetParam;
-        } else if (meshList.some((m) => m.uuid === targetParam)) {
-          targetType = 'mesh';
-          targetId = targetParam;
-        } else {
-          targetId = targetParam;
-        }
-      } else if (targetParam && typeof targetParam === 'object') {
-        targetType = targetParam.type;
-        targetId = targetParam.id;
+    if (typeof targetParam === 'string') {
+      // String ID passed: check sceneGroups, additionalGeometries, customModels, custom3DTexts
+      if (sceneGroups.some((g) => g.id === targetParam)) {
+        targetType = 'group';
+        targetId = targetParam;
+      } else if (additionalGeometries.some((g) => g.id === targetParam)) {
+        targetType = 'geometry';
+        targetId = targetParam;
+      } else if (customModels.some((m) => m.id === targetParam)) {
+        targetType = 'customModel';
+        targetId = targetParam;
+      } else if (custom3DTexts.some((t) => t.id === targetParam)) {
+        targetType = 'text3d';
+        targetId = targetParam;
+      } else if (meshList.some((m) => m.uuid === targetParam)) {
+        targetType = 'mesh';
+        targetId = targetParam;
+      } else {
+        targetId = targetParam;
+      }
+    } else if (targetParam && typeof targetParam === 'object') {
+      targetType = targetParam.type;
+      targetId = targetParam.id;
+    }
+
+    // If no explicit target provided, resolve from currently selected object/group
+    if (!targetType && !targetId) {
+      if (selectedTargetType === 'group' && selectedGroupId) {
+        targetType = 'group';
+        targetId = selectedGroupId;
+      } else if (selectedTargetType === 'multi' || selectedObjects.length > 1) {
+        targetType = 'multi';
+      } else if (selectedGeometryId) {
+        targetType = 'geometry';
+        targetId = selectedGeometryId;
+      } else if (selectedCustomModelId) {
+        targetType = 'customModel';
+        targetId = selectedCustomModelId;
+      } else if (selectedText3DId) {
+        targetType = 'text3d';
+        targetId = selectedText3DId;
+      } else if (selectedMeshUuid) {
+        targetType = 'mesh';
+        targetId = selectedMeshUuid;
+      } else if (selectedScatterLayerId) {
+        targetType = 'scatterLayer';
+        targetId = selectedScatterLayerId;
+      } else if (selectedTargetType === 'model') {
+        targetType = 'model';
+        targetId = 'root-model';
+      }
+    }
+
+    // CASE 1: GROUP EXPORT
+    if (targetType === 'group' && targetId) {
+      const group = sceneGroups.find((g) => g.id === targetId);
+      if (!group) {
+        throw new Error('Group not found to export.');
+      }
+      if (!group.itemIds || group.itemIds.length === 0) {
+        throw new Error(`Group "${group.name}" does not contain any objects to export.`);
       }
 
-      // If no explicit target provided, resolve from currently selected object/group
-      if (!targetType && !targetId) {
-        if (selectedTargetType === 'group' && selectedGroupId) {
-          targetType = 'group';
-          targetId = selectedGroupId;
-        } else if (selectedTargetType === 'multi' || selectedObjects.length > 1) {
-          targetType = 'multi';
-        } else if (selectedGeometryId) {
-          targetType = 'geometry';
-          targetId = selectedGeometryId;
-        } else if (selectedCustomModelId) {
-          targetType = 'customModel';
-          targetId = selectedCustomModelId;
-        } else if (selectedText3DId) {
-          targetType = 'text3d';
-          targetId = selectedText3DId;
-        } else if (selectedMeshUuid) {
-          targetType = 'mesh';
-          targetId = selectedMeshUuid;
-        } else if (selectedScatterLayerId) {
-          targetType = 'scatterLayer';
-          targetId = selectedScatterLayerId;
-        } else if (selectedTargetType === 'model') {
-          targetType = 'model';
-          targetId = 'root-model';
-        }
-      }
+      const exportContainer = new THREE.Group();
+      exportContainer.name = (group.name || 'group').replace(/[^a-zA-Z0-9_-]/g, '_');
+      let validMeshCount = 0;
 
-      // CASE 1: GROUP EXPORT
-      if (targetType === 'group' && targetId) {
-        const group = sceneGroups.find((g) => g.id === targetId);
-        if (!group) {
-          alert('Group not found to export.');
-          return;
-        }
-        if (!group.itemIds || group.itemIds.length === 0) {
-          alert(`Group "${group.name}" does not contain any objects to export.`);
-          return;
-        }
+      for (const item of group.itemIds) {
+        if (item.type === 'light') continue; // Skip non-mesh light sources
+        let cloned = null;
+        const liveObj = findThreeObject(item.type, item.id);
 
-        const exportContainer = new THREE.Group();
-        exportContainer.name = (group.name || 'group').replace(/[^a-zA-Z0-9_-]/g, '_');
-        let validMeshCount = 0;
-
-        for (const item of group.itemIds) {
-          if (item.type === 'light') continue; // Skip non-mesh light sources
-          let cloned = null;
-          const liveObj = findThreeObject(item.type, item.id);
-
-          if (item.type === 'geometry') {
-            const geomConfig = additionalGeometries.find((g) => g.id === item.id);
-            if (geomConfig) {
-              cloned = createPrimitiveMesh(geomConfig, THREE);
-              if (liveObj) {
-                liveObj.updateWorldMatrix(true, true);
-                liveObj.matrixWorld.decompose(cloned.position, cloned.quaternion, cloned.scale);
-              } else {
-                cloned.position.set(geomConfig.posX || 0, geomConfig.posY || 0, geomConfig.posZ || 0);
-                cloned.rotation.set(
-                  THREE.MathUtils.degToRad(geomConfig.rotX || 0),
-                  THREE.MathUtils.degToRad(geomConfig.rotY || 0),
-                  THREE.MathUtils.degToRad(geomConfig.rotZ || 0)
-                );
-                cloned.scale.set(
-                  geomConfig.scaleX ?? geomConfig.scale ?? 1,
-                  geomConfig.scaleY ?? geomConfig.scale ?? 1,
-                  geomConfig.scaleZ ?? geomConfig.scale ?? 1
-                );
-              }
+        if (item.type === 'geometry') {
+          const geomConfig = additionalGeometries.find((g) => g.id === item.id);
+          if (geomConfig) {
+            cloned = createPrimitiveMesh(geomConfig, THREE);
+            if (liveObj) {
+              liveObj.updateWorldMatrix(true, true);
+              liveObj.matrixWorld.decompose(cloned.position, cloned.quaternion, cloned.scale);
+            } else {
+              cloned.position.set(geomConfig.posX || 0, geomConfig.posY || 0, geomConfig.posZ || 0);
+              cloned.rotation.set(
+                THREE.MathUtils.degToRad(geomConfig.rotX || 0),
+                THREE.MathUtils.degToRad(geomConfig.rotY || 0),
+                THREE.MathUtils.degToRad(geomConfig.rotZ || 0)
+              );
+              cloned.scale.set(
+                geomConfig.scaleX ?? geomConfig.scale ?? 1,
+                geomConfig.scaleY ?? geomConfig.scale ?? 1,
+                geomConfig.scaleZ ?? geomConfig.scale ?? 1
+              );
             }
-          } else if (liveObj) {
-            liveObj.updateWorldMatrix(true, true);
-            cloned = liveObj.clone(true);
-            const toRemove = [];
-            cloned.traverse((c) => {
-              if (c.name && /helper|picker|gizmo|__starwear/i.test(c.name)) {
-                toRemove.push(c);
-              }
-            });
-            toRemove.forEach((c) => c.parent && c.parent.remove(c));
-            cloned.position.set(0, 0, 0);
-            cloned.quaternion.set(0, 0, 0, 1);
-            cloned.scale.set(1, 1, 1);
-            liveObj.matrixWorld.decompose(cloned.position, cloned.quaternion, cloned.scale);
           }
-
-          if (cloned) {
-            cloned.name = (item.name || cloned.name || `${item.type}_${item.id}`).replace(/[^a-zA-Z0-9_-]/g, '_');
-            exportContainer.add(cloned);
-            validMeshCount++;
-          }
-        }
-
-        if (validMeshCount === 0) {
-          alert(`No 3D meshes found in group "${group.name}" to export.`);
-          return;
-        }
-
-        // Center group children relative to group bounding box center for clean asset export
-        exportContainer.updateMatrixWorld(true);
-        const box = new THREE.Box3().setFromObject(exportContainer);
-        if (!box.isEmpty()) {
-          const center = new THREE.Vector3();
-          box.getCenter(center);
-          exportContainer.children.forEach((child) => {
-            child.position.sub(center);
+        } else if (liveObj) {
+          liveObj.updateWorldMatrix(true, true);
+          cloned = liveObj.clone(true);
+          const toRemove = [];
+          cloned.traverse((c) => {
+            if (c.name && /helper|picker|gizmo|__starwear/i.test(c.name)) {
+              toRemove.push(c);
+            }
           });
-          exportContainer.updateMatrixWorld(true);
+          toRemove.forEach((c) => c.parent && c.parent.remove(c));
+          cloned.position.set(0, 0, 0);
+          cloned.quaternion.set(0, 0, 0, 1);
+          cloned.scale.set(1, 1, 1);
+          liveObj.matrixWorld.decompose(cloned.position, cloned.quaternion, cloned.scale);
         }
 
-        targetMesh = exportContainer;
-        exportFileName = (group.name || 'group')
+        if (cloned) {
+          cloned.name = (item.name || cloned.name || `${item.type}_${item.id}`).replace(/[^a-zA-Z0-9_-]/g, '_');
+          exportContainer.add(cloned);
+          validMeshCount++;
+        }
+      }
+
+      if (validMeshCount === 0) {
+        throw new Error(`No 3D meshes found in group "${group.name}" to export.`);
+      }
+
+      // Center group children relative to group bounding box center for clean asset export
+      exportContainer.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(exportContainer);
+      if (!box.isEmpty()) {
+        const center = new THREE.Vector3();
+        box.getCenter(center);
+        exportContainer.children.forEach((child) => {
+          child.position.sub(center);
+        });
+        exportContainer.updateMatrixWorld(true);
+      }
+
+      targetMesh = exportContainer;
+      displayName = group.name || 'Group';
+      exportFileName = (group.name || 'group')
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]/g, '_');
+    }
+
+    // CASE 2: MULTI-SELECTION EXPORT
+    else if (targetType === 'multi' && selectedObjects.length > 0) {
+      const exportContainer = new THREE.Group();
+      exportContainer.name = `selection_${selectedObjects.length}_objects`;
+      let validMeshCount = 0;
+
+      for (const item of selectedObjects) {
+        if (item.type === 'light') continue;
+        let cloned = null;
+        const liveObj = findThreeObject(item.type, item.id);
+
+        if (item.type === 'geometry') {
+          const geomConfig = additionalGeometries.find((g) => g.id === item.id);
+          if (geomConfig) {
+            cloned = createPrimitiveMesh(geomConfig, THREE);
+            if (liveObj) {
+              liveObj.updateWorldMatrix(true, true);
+              liveObj.matrixWorld.decompose(cloned.position, cloned.quaternion, cloned.scale);
+            } else {
+              cloned.position.set(geomConfig.posX || 0, geomConfig.posY || 0, geomConfig.posZ || 0);
+              cloned.rotation.set(
+                THREE.MathUtils.degToRad(geomConfig.rotX || 0),
+                THREE.MathUtils.degToRad(geomConfig.rotY || 0),
+                THREE.MathUtils.degToRad(geomConfig.rotZ || 0)
+              );
+              cloned.scale.set(
+                geomConfig.scaleX ?? geomConfig.scale ?? 1,
+                geomConfig.scaleY ?? geomConfig.scale ?? 1,
+                geomConfig.scaleZ ?? geomConfig.scale ?? 1
+              );
+            }
+          }
+        } else if (liveObj) {
+          liveObj.updateWorldMatrix(true, true);
+          cloned = liveObj.clone(true);
+          const toRemove = [];
+          cloned.traverse((c) => {
+            if (c.name && /helper|picker|gizmo|__starwear/i.test(c.name)) {
+              toRemove.push(c);
+            }
+          });
+          toRemove.forEach((c) => c.parent && c.parent.remove(c));
+          cloned.position.set(0, 0, 0);
+          cloned.quaternion.set(0, 0, 0, 1);
+          cloned.scale.set(1, 1, 1);
+          liveObj.matrixWorld.decompose(cloned.position, cloned.quaternion, cloned.scale);
+        }
+
+        if (cloned) {
+          cloned.name = (item.name || cloned.name || `${item.type}_${item.id}`).replace(/[^a-zA-Z0-9_-]/g, '_');
+          exportContainer.add(cloned);
+          validMeshCount++;
+        }
+      }
+
+      if (validMeshCount === 0) {
+        throw new Error('No 3D meshes found in current selection to export.');
+      }
+
+      exportContainer.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(exportContainer);
+      if (!box.isEmpty()) {
+        const center = new THREE.Vector3();
+        box.getCenter(center);
+        exportContainer.children.forEach((child) => {
+          child.position.sub(center);
+        });
+        exportContainer.updateMatrixWorld(true);
+      }
+
+      targetMesh = exportContainer;
+      displayName = `Selection (${selectedObjects.length} Objects)`;
+      exportFileName = `selection_${selectedObjects.length}_objects`;
+    }
+
+    // CASE 3: INDIVIDUAL GEOMETRY SHAPE
+    else if (targetType === 'geometry' || (!targetType && targetId)) {
+      const geomConfig = additionalGeometries.find((g) => g.id === (targetId || selectedGeometryId));
+      if (geomConfig) {
+        displayName = geomConfig.name || geomConfig.type || 'Shape';
+        exportFileName = displayName
           .toLowerCase()
           .replace(/[^a-z0-9_-]/g, '_');
-      }
-
-      // CASE 2: MULTI-SELECTION EXPORT
-      else if (targetType === 'multi' && selectedObjects.length > 0) {
-        const exportContainer = new THREE.Group();
-        exportContainer.name = `selection_${selectedObjects.length}_objects`;
-        let validMeshCount = 0;
-
-        for (const item of selectedObjects) {
-          if (item.type === 'light') continue;
-          let cloned = null;
-          const liveObj = findThreeObject(item.type, item.id);
-
-          if (item.type === 'geometry') {
-            const geomConfig = additionalGeometries.find((g) => g.id === item.id);
-            if (geomConfig) {
-              cloned = createPrimitiveMesh(geomConfig, THREE);
-              if (liveObj) {
-                liveObj.updateWorldMatrix(true, true);
-                liveObj.matrixWorld.decompose(cloned.position, cloned.quaternion, cloned.scale);
-              } else {
-                cloned.position.set(geomConfig.posX || 0, geomConfig.posY || 0, geomConfig.posZ || 0);
-                cloned.rotation.set(
-                  THREE.MathUtils.degToRad(geomConfig.rotX || 0),
-                  THREE.MathUtils.degToRad(geomConfig.rotY || 0),
-                  THREE.MathUtils.degToRad(geomConfig.rotZ || 0)
-                );
-                cloned.scale.set(
-                  geomConfig.scaleX ?? geomConfig.scale ?? 1,
-                  geomConfig.scaleY ?? geomConfig.scale ?? 1,
-                  geomConfig.scaleZ ?? geomConfig.scale ?? 1
-                );
-              }
-            }
-          } else if (liveObj) {
-            liveObj.updateWorldMatrix(true, true);
-            cloned = liveObj.clone(true);
-            const toRemove = [];
-            cloned.traverse((c) => {
-              if (c.name && /helper|picker|gizmo|__starwear/i.test(c.name)) {
-                toRemove.push(c);
-              }
-            });
-            toRemove.forEach((c) => c.parent && c.parent.remove(c));
-            cloned.position.set(0, 0, 0);
-            cloned.quaternion.set(0, 0, 0, 1);
-            cloned.scale.set(1, 1, 1);
-            liveObj.matrixWorld.decompose(cloned.position, cloned.quaternion, cloned.scale);
-          }
-
-          if (cloned) {
-            cloned.name = (item.name || cloned.name || `${item.type}_${item.id}`).replace(/[^a-zA-Z0-9_-]/g, '_');
-            exportContainer.add(cloned);
-            validMeshCount++;
-          }
-        }
-
-        if (validMeshCount === 0) {
-          alert('No 3D meshes found in current selection to export.');
-          return;
-        }
-
-        exportContainer.updateMatrixWorld(true);
-        const box = new THREE.Box3().setFromObject(exportContainer);
-        if (!box.isEmpty()) {
-          const center = new THREE.Vector3();
-          box.getCenter(center);
-          exportContainer.children.forEach((child) => {
-            child.position.sub(center);
-          });
-          exportContainer.updateMatrixWorld(true);
-        }
-
-        targetMesh = exportContainer;
-        exportFileName = `selection_${selectedObjects.length}_objects`;
-      }
-
-      // CASE 3: INDIVIDUAL GEOMETRY SHAPE
-      else if (targetType === 'geometry' || (!targetType && targetId)) {
-        const geomConfig = additionalGeometries.find((g) => g.id === (targetId || selectedGeometryId));
-        if (geomConfig) {
-          exportFileName = (geomConfig.name || geomConfig.type || 'shape')
-            .toLowerCase()
-            .replace(/[^a-z0-9_-]/g, '_');
-          targetMesh = createPrimitiveMesh(geomConfig, THREE);
-          targetMesh.position.set(0, 0, 0);
-          targetMesh.updateMatrixWorld(true);
-        }
-      }
-
-      // CASE 4: SUBMESH INSIDE PRIMARY MODEL
-      if (!targetMesh && (targetType === 'mesh' || selectedMeshUuid)) {
-        const meshId = targetId || selectedMeshUuid;
-        const modelEl = document.getElementById('ar-model');
-        const model3D = modelEl?.getObject3D('mesh');
-        if (model3D) {
-          model3D.traverse((node) => {
-            if (node.uuid === meshId && node.isMesh) {
-              targetMesh = node.clone();
-              targetMesh.position.set(0, 0, 0);
-              targetMesh.updateMatrixWorld(true);
-              exportFileName = (node.name || 'submesh')
-                .toLowerCase()
-                .replace(/[^a-z0-9_-]/g, '_');
-            }
-          });
-        }
-      }
-
-      // CASE 5: 3D TYPOGRAPHY TEXT
-      if (!targetMesh && (targetType === 'text3d' || selectedText3DId)) {
-        const textId = targetId || selectedText3DId;
-        const textAnchor = document.getElementById('ar-3d-texts-anchor');
-        const root = textAnchor?.getObject3D('texts3DRoot') || textAnchor?.object3D;
-        if (root) {
-          root.traverse((node) => {
-            if (node.userData?.textId === textId) {
-              targetMesh = node.clone();
-              targetMesh.position.set(0, 0, 0);
-              targetMesh.updateMatrixWorld(true);
-              exportFileName = (node.userData?.text || '3d_text')
-                .toLowerCase()
-                .replace(/[^a-z0-9_-]/g, '_');
-            }
-          });
-        }
-      }
-
-      // CASE 6: EXTERNAL 3D MODEL
-      if (!targetMesh && (targetType === 'customModel' || selectedCustomModelId)) {
-        const modelId = targetId || selectedCustomModelId;
-        const customModelsAnchor = document.getElementById('ar-custom-models-anchor');
-        const root = customModelsAnchor?.getObject3D('customModelsRoot') || customModelsAnchor?.object3D;
-        if (root) {
-          root.traverse((node) => {
-            if (node.userData?.modelId === modelId && node.userData?.isCustomModel && node.isGroup) {
-              targetMesh = node.clone();
-              targetMesh.position.set(0, 0, 0);
-              targetMesh.updateMatrixWorld(true);
-              exportFileName = (node.userData?.name || 'custom_model')
-                .toLowerCase()
-                .replace(/[^a-z0-9_-]/g, '_');
-            }
-          });
-        }
-      }
-
-      // CASE 7: PRIMARY ROOT MODEL
-      if (!targetMesh && targetType === 'model') {
-        const modelEl = document.getElementById('ar-model');
-        const model3D = modelEl?.getObject3D('mesh');
-        if (model3D) {
-          targetMesh = model3D.clone();
-          targetMesh.position.set(0, 0, 0);
-          targetMesh.updateMatrixWorld(true);
-          exportFileName = 'primary_model';
-        }
-      }
-
-      // CASE 8: SURFACE SCATTER & FOLIAGE LAYERS
-      if (!targetMesh && (targetType === 'scatter' || targetType === 'scatterLayer' || targetParam === 'scatter' || String(targetParam).startsWith('scatter_layer_') || String(targetParam).startsWith('layer_'))) {
-        const layerIdToExport = targetId || (typeof targetParam === 'string' && targetParam !== 'scatter' ? targetParam : selectedScatterLayerId);
-        if (layerIdToExport) {
-          const layerAnchor = document.getElementById(`ar-scatter-layer-${layerIdToExport}`);
-          const layerRoot = layerAnchor?.getObject3D('scatterRoot') || layerAnchor?.object3D;
-          if (layerRoot && layerAnchor?.object3D) {
-            layerAnchor.object3D.updateWorldMatrix(true, true);
-            targetMesh = layerRoot.clone(true);
-            layerAnchor.object3D.matrixWorld.decompose(targetMesh.position, targetMesh.quaternion, targetMesh.scale);
-            const foundLayer = scatterLayers.find((l) => l.id === layerIdToExport);
-            exportFileName = (foundLayer?.name || `scatter_layer_${layerIdToExport}`).toLowerCase().replace(/[^a-z0-9_-]/g, '_');
-          }
-        }
-        if (!targetMesh && scatterLayers.length > 0) {
-          // Export all active scatter layers combined into one group
-          const scatterGroup = new THREE.Group();
-          scatterGroup.name = 'all_scatter_layers';
-          scatterLayers.forEach((layer) => {
-            if (!layer.enabled || layer.visible === false) return;
-            const anchor = document.getElementById(`ar-scatter-layer-${layer.id}`);
-            const root = anchor?.getObject3D('scatterRoot') || anchor?.object3D;
-            if (root && anchor?.object3D) {
-              anchor.object3D.updateWorldMatrix(true, true);
-              const cloned = root.clone(true);
-              anchor.object3D.matrixWorld.decompose(cloned.position, cloned.quaternion, cloned.scale);
-              scatterGroup.add(cloned);
-            }
-          });
-          if (scatterGroup.children.length > 0) {
-            targetMesh = scatterGroup;
-            exportFileName = 'all_scatter_layers';
-          }
-        }
-        if (!targetMesh) {
-          const scatterAnchor = document.getElementById('ar-surface-scatter-anchor');
-          const scatterRoot = scatterAnchor?.getObject3D('scatterRoot') || scatterAnchor?.object3D;
-          if (scatterRoot) {
-            targetMesh = scatterRoot.clone(true);
-            targetMesh.position.set(0, 0, 0);
-            targetMesh.updateMatrixWorld(true);
-            exportFileName = `surface_scatter_${scatterPrototype}_${scatterCount}`;
-          }
-        }
-      }
-
-      // FALLBACK: FIRST GEOMETRY IN SCENE
-      if (!targetMesh && additionalGeometries.length > 0) {
-        const firstGeom = additionalGeometries[0];
-        targetMesh = createPrimitiveMesh(firstGeom, THREE);
+        targetMesh = createPrimitiveMesh(geomConfig, THREE);
         targetMesh.position.set(0, 0, 0);
         targetMesh.updateMatrixWorld(true);
-        exportFileName = (firstGeom.name || firstGeom.type || 'shape')
-          .toLowerCase()
-          .replace(/[^a-z0-9_-]/g, '_');
       }
+    }
 
+    // CASE 4: SUBMESH INSIDE PRIMARY MODEL
+    if (!targetMesh && (targetType === 'mesh' || selectedMeshUuid)) {
+      const meshId = targetId || selectedMeshUuid;
+      const modelEl = document.getElementById('ar-model');
+      const model3D = modelEl?.getObject3D('mesh');
+      if (model3D) {
+        model3D.traverse((node) => {
+          if (node.uuid === meshId && node.isMesh) {
+            targetMesh = node.clone();
+            targetMesh.position.set(0, 0, 0);
+            targetMesh.updateMatrixWorld(true);
+            displayName = node.name || 'Submesh';
+            exportFileName = displayName
+              .toLowerCase()
+              .replace(/[^a-z0-9_-]/g, '_');
+          }
+        });
+      }
+    }
+
+    // CASE 5: 3D TYPOGRAPHY TEXT
+    if (!targetMesh && (targetType === 'text3d' || selectedText3DId)) {
+      const textId = targetId || selectedText3DId;
+      const textAnchor = document.getElementById('ar-3d-texts-anchor');
+      const root = textAnchor?.getObject3D('texts3DRoot') || textAnchor?.object3D;
+      if (root) {
+        root.traverse((node) => {
+          if (node.userData?.textId === textId) {
+            targetMesh = node.clone();
+            targetMesh.position.set(0, 0, 0);
+            targetMesh.updateMatrixWorld(true);
+            displayName = node.userData?.text || '3D Text';
+            exportFileName = displayName
+              .toLowerCase()
+              .replace(/[^a-z0-9_-]/g, '_');
+          }
+        });
+      }
+    }
+
+    // CASE 6: EXTERNAL 3D MODEL
+    if (!targetMesh && (targetType === 'customModel' || selectedCustomModelId)) {
+      const modelId = targetId || selectedCustomModelId;
+      const customModelsAnchor = document.getElementById('ar-custom-models-anchor');
+      const root = customModelsAnchor?.getObject3D('customModelsRoot') || customModelsAnchor?.object3D;
+      if (root) {
+        root.traverse((node) => {
+          if (node.userData?.modelId === modelId && node.userData?.isCustomModel && node.isGroup) {
+            targetMesh = node.clone();
+            targetMesh.position.set(0, 0, 0);
+            targetMesh.updateMatrixWorld(true);
+            displayName = node.userData?.name || 'Custom Model';
+            exportFileName = displayName
+              .toLowerCase()
+              .replace(/[^a-z0-9_-]/g, '_');
+          }
+        });
+      }
+    }
+
+    // CASE 7: PRIMARY ROOT MODEL
+    if (!targetMesh && targetType === 'model') {
+      const modelEl = document.getElementById('ar-model');
+      const model3D = modelEl?.getObject3D('mesh');
+      if (model3D) {
+        targetMesh = model3D.clone();
+        targetMesh.position.set(0, 0, 0);
+        targetMesh.updateMatrixWorld(true);
+        displayName = 'Primary Model';
+        exportFileName = 'primary_model';
+      }
+    }
+
+    // CASE 8: SURFACE SCATTER & FOLIAGE LAYERS
+    if (!targetMesh && (targetType === 'scatter' || targetType === 'scatterLayer' || targetParam === 'scatter' || String(targetParam).startsWith('scatter_layer_') || String(targetParam).startsWith('layer_'))) {
+      const layerIdToExport = targetId || (typeof targetParam === 'string' && targetParam !== 'scatter' ? targetParam : selectedScatterLayerId);
+      if (layerIdToExport) {
+        const layerAnchor = document.getElementById(`ar-scatter-layer-${layerIdToExport}`);
+        const layerRoot = layerAnchor?.getObject3D('scatterRoot') || layerAnchor?.object3D;
+        if (layerRoot && layerAnchor?.object3D) {
+          layerAnchor.object3D.updateWorldMatrix(true, true);
+          targetMesh = layerRoot.clone(true);
+          layerAnchor.object3D.matrixWorld.decompose(targetMesh.position, targetMesh.quaternion, targetMesh.scale);
+          const foundLayer = scatterLayers.find((l) => l.id === layerIdToExport);
+          displayName = foundLayer?.name || 'Scatter Layer';
+          exportFileName = (foundLayer?.name || `scatter_layer_${layerIdToExport}`).toLowerCase().replace(/[^a-z0-9_-]/g, '_');
+        }
+      }
+      if (!targetMesh && scatterLayers.length > 0) {
+        const scatterGroup = new THREE.Group();
+        scatterGroup.name = 'all_scatter_layers';
+        scatterLayers.forEach((layer) => {
+          if (!layer.enabled || layer.visible === false) return;
+          const anchor = document.getElementById(`ar-scatter-layer-${layer.id}`);
+          const root = anchor?.getObject3D('scatterRoot') || anchor?.object3D;
+          if (root && anchor?.object3D) {
+            anchor.object3D.updateWorldMatrix(true, true);
+            const cloned = root.clone(true);
+            anchor.object3D.matrixWorld.decompose(cloned.position, cloned.quaternion, cloned.scale);
+            scatterGroup.add(cloned);
+          }
+        });
+        if (scatterGroup.children.length > 0) {
+          targetMesh = scatterGroup;
+          displayName = 'All Scatter Layers';
+          exportFileName = 'all_scatter_layers';
+        }
+      }
       if (!targetMesh) {
-        alert('Please select an object or group in the scene to export as .GLB.');
-        return;
+        const scatterAnchor = document.getElementById('ar-surface-scatter-anchor');
+        const scatterRoot = scatterAnchor?.getObject3D('scatterRoot') || scatterAnchor?.object3D;
+        if (scatterRoot) {
+          targetMesh = scatterRoot.clone(true);
+          targetMesh.position.set(0, 0, 0);
+          targetMesh.updateMatrixWorld(true);
+          displayName = `Surface Scatter (${scatterPrototype})`;
+          exportFileName = `surface_scatter_${scatterPrototype}_${scatterCount}`;
+        }
       }
+    }
 
-      const exportScene = new THREE.Scene();
-      exportScene.add(targetMesh);
-      sanitizeHierarchyForGLTFExport(exportScene, THREE);
+    // FALLBACK: FIRST GEOMETRY IN SCENE
+    if (!targetMesh && additionalGeometries.length > 0) {
+      const firstGeom = additionalGeometries[0];
+      targetMesh = createPrimitiveMesh(firstGeom, THREE);
+      targetMesh.position.set(0, 0, 0);
+      targetMesh.updateMatrixWorld(true);
+      displayName = firstGeom.name || firstGeom.type || 'Shape';
+      exportFileName = displayName
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]/g, '_');
+    }
 
-      // Include active Three.js AnimationClips when exporting to .GLB
-      const exportAnimClips = animationManagerRef.current
-        ? animationManagerRef.current.collectExportClips(
-            selectedAnimTargetKey ? [selectedAnimTargetKey] : null
-          )
-        : [];
+    if (!targetMesh) {
+      throw new Error('Please select an object or group in the scene to export as .GLB.');
+    }
 
+    targetMesh.traverse((n) => {
+      if (n.isMesh) meshCount += 1;
+    });
+
+    const exportScene = new THREE.Scene();
+    exportScene.add(targetMesh);
+    sanitizeHierarchyForGLTFExport(exportScene, THREE);
+
+    const exportAnimClips = includeAnimations && animationManagerRef.current
+      ? animationManagerRef.current.collectExportClips(
+          selectedAnimTargetKey ? [selectedAnimTargetKey] : null
+        )
+      : [];
+
+    const safeFileName = (exportFileName || 'model').replace(/^_+|_+$/g, '') || 'model';
+
+    return new Promise((resolve, reject) => {
       exporter.parse(
         exportScene,
         (result) => {
           try {
             const blob = new Blob([result], { type: 'model/gltf-binary' });
-            const url = URL.createObjectURL(blob);
-            const downloadLink = document.createElement('a');
-            downloadLink.href = url;
-            downloadLink.download = `${exportFileName}.glb`;
-            document.body.appendChild(downloadLink);
-            downloadLink.click();
-            document.body.removeChild(downloadLink);
-            setTimeout(() => URL.revokeObjectURL(url), 2000);
-            setSaveSuccessMsg(`Exported ${exportFileName}.glb successfully`);
-            setTimeout(() => setSaveSuccessMsg(''), 4000);
+            const file = new File([blob], `${safeFileName}.glb`, { type: 'model/gltf-binary' });
+            resolve({
+              blob,
+              file,
+              fileName: safeFileName,
+              displayName,
+              targetType,
+              targetId,
+              meshCount,
+              animationCount: exportAnimClips.length
+            });
           } catch (err) {
-            console.error('[ARTest] Failed to create or download GLB blob:', err);
-            alert('Failed to download exported GLB: ' + err.message);
+            reject(err);
           }
         },
         (error) => {
-          console.error('[ARTest] GLTFExporter error:', error);
-          alert('Error exporting .GLB: ' + (error?.message || error));
+          reject(error instanceof Error ? error : new Error(String(error?.message || error)));
         },
         { binary: true, embedImages: true, ...(exportAnimClips.length > 0 ? { animations: exportAnimClips } : {}) }
       );
-    } catch (err) {
-      console.error('[ARTest] Could not initialize GLTFExporter:', err);
-      alert('Could not export to .GLB: ' + err.message);
-    }
+    });
   }, [
     selectedGeometryId,
     selectedMeshUuid,
@@ -4160,11 +4435,323 @@ const ARTest = () => {
     custom3DTexts,
     scatterLayers,
     selectedScatterLayerId,
+    scatterPrototype,
+    scatterCount,
     sceneGroups,
     meshList,
     findThreeObject,
     selectedAnimTargetKey
   ]);
+
+  // Export any scene shape, extruded vector, 3D text, model, submesh, multi-selection, or group as a standard binary .GLB file
+  const handleExportShapeAsGLB = useCallback(async (targetParam = null) => {
+    try {
+      const { blob, fileName } = await buildTargetGLBForExport(targetParam, { includeAnimations: true });
+      const url = URL.createObjectURL(blob);
+      const downloadLink = document.createElement('a');
+      downloadLink.href = url;
+      downloadLink.download = `${fileName}.glb`;
+      document.body.appendChild(downloadLink);
+      downloadLink.click();
+      document.body.removeChild(downloadLink);
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+      setSaveSuccessMsg(`Exported ${fileName}.glb successfully`);
+      setTimeout(() => setSaveSuccessMsg(''), 4000);
+    } catch (err) {
+      console.error('[ARTest] GLB export error:', err);
+      alert(err?.message || 'Could not export to .GLB.');
+    }
+  }, [buildTargetGLBForExport]);
+
+  // Build an editable sceneBlueprint for individual shapes, SVGs, or groups containing shapes
+  // so importing the saved Model Template into another scene recreates native editable shapes/SVGs/groups.
+  const buildSceneBlueprintForTarget = useCallback((resolvedType, resolvedId) => {
+    const isPersistentUrl = (u) => typeof u === 'string' && u.length > 0 && !u.startsWith('blob:');
+    const isSvgShape = (g) => Boolean(
+      g && (
+        g.type === 'svg' ||
+        g.type === 'svgExtrude' ||
+        g.type === 'svgPath' ||
+        g.svg ||
+        g.svgCode ||
+        g.svgPath ||
+        g.params?.svg ||
+        g.params?.svgCode ||
+        g.params?.svgPath
+      )
+    );
+
+    const sanitizeShapeForBlueprint = (geom, relPos = { x: 0, y: 0, z: 0 }) => {
+      const svgData = geom.svg || geom.params?.svg || geom.svgCode || geom.params?.svgCode || geom.svgPath || geom.params?.svgPath || null;
+      let safeParams = {};
+      try {
+        safeParams = JSON.parse(JSON.stringify(geom.params || {}));
+      } catch {
+        safeParams = { ...(geom.params || {}) };
+      }
+      if (svgData) {
+        safeParams.svg = svgData;
+        safeParams.svgCode = svgData;
+        safeParams.svgPath = svgData;
+      }
+      // Remove any temporary blob URLs inside params
+      Object.keys(safeParams).forEach((k) => {
+        if (typeof safeParams[k] === 'string' && safeParams[k].startsWith('blob:')) {
+          delete safeParams[k];
+        }
+      });
+
+      const out = {
+        name: geom.name || geom.type || 'Shape',
+        type: geom.type || (svgData ? 'svg' : 'box'),
+        params: safeParams,
+        ...(svgData ? { svg: svgData, svgCode: svgData, svgPath: svgData } : {}),
+        ...(geom.customTopology ? { customTopology: JSON.parse(JSON.stringify(geom.customTopology)) } : {}),
+        ...(geom.topologyOperations ? { topologyOperations: JSON.parse(JSON.stringify(geom.topologyOperations)) } : {}),
+        ...(geom.points ? { points: JSON.parse(JSON.stringify(geom.points)) } : {}),
+        ...(geom.depth !== undefined ? { depth: Number(geom.depth) } : {}),
+        ...(geom.preserveOrigin !== undefined ? { preserveOrigin: Boolean(geom.preserveOrigin) } : {}),
+        color: geom.color || '#38bdf8',
+        preset: geom.preset || 'default',
+        roughness: geom.roughness !== undefined ? Number(geom.roughness) : 0.35,
+        metalness: geom.metalness !== undefined ? Number(geom.metalness) : 0.15,
+        emissive: geom.emissive || '#000000',
+        emissiveIntensity: geom.emissiveIntensity !== undefined ? Number(geom.emissiveIntensity) : 0,
+        wireframe: Boolean(geom.wireframe),
+        flatShading: Boolean(geom.flatShading),
+        opacity: geom.opacity !== undefined ? Number(geom.opacity) : 1.0,
+        transparent: Boolean(geom.transparent) || (geom.opacity !== undefined && Number(geom.opacity) < 1.0),
+        ...(geom.transmission !== undefined ? { transmission: Number(geom.transmission) } : {}),
+        ...(geom.ior !== undefined ? { ior: Number(geom.ior) } : {}),
+        ...(geom.thickness !== undefined ? { thickness: Number(geom.thickness) } : {}),
+        ...(geom.clearcoat !== undefined ? { clearcoat: Number(geom.clearcoat) } : {}),
+        ...(geom.clearcoatRoughness !== undefined ? { clearcoatRoughness: Number(geom.clearcoatRoughness) } : {}),
+        ...(geom.sheen !== undefined ? { sheen: Number(geom.sheen) } : {}),
+        ...(geom.sheenRoughness !== undefined ? { sheenRoughness: Number(geom.sheenRoughness) } : {}),
+        ...(geom.sheenColor ? { sheenColor: geom.sheenColor } : {}),
+        ...(geom.normalScale !== undefined ? { normalScale: Number(geom.normalScale) } : {}),
+        ...(geom.displacementScale !== undefined ? { displacementScale: Number(geom.displacementScale) } : {}),
+        ...(geom.displacementBias !== undefined ? { displacementBias: Number(geom.displacementBias) } : {}),
+        ...(geom.envMapIntensity !== undefined ? { envMapIntensity: Number(geom.envMapIntensity) } : {}),
+        ...(isPersistentUrl(geom.textureUrl) ? { textureUrl: geom.textureUrl } : {}),
+        ...(isPersistentUrl(geom.normalMap) ? { normalMap: geom.normalMap } : {}),
+        ...(isPersistentUrl(geom.displacementMap) ? { displacementMap: geom.displacementMap } : {}),
+        ...(isPersistentUrl(geom.emissiveMap) ? { emissiveMap: geom.emissiveMap } : {}),
+        ...(geom.textureRepeatX !== undefined ? { textureRepeatX: Number(geom.textureRepeatX) } : {}),
+        ...(geom.textureRepeatY !== undefined ? { textureRepeatY: Number(geom.textureRepeatY) } : {}),
+        ...(geom.textureOffsetX !== undefined ? { textureOffsetX: Number(geom.textureOffsetX) } : {}),
+        ...(geom.textureOffsetY !== undefined ? { textureOffsetY: Number(geom.textureOffsetY) } : {}),
+        ...(geom.textureRotation !== undefined ? { textureRotation: Number(geom.textureRotation) } : {}),
+        ...(geom.textureFlipX !== undefined ? { textureFlipX: Boolean(geom.textureFlipX) } : {}),
+        ...(geom.textureFlipY !== undefined ? { textureFlipY: Boolean(geom.textureFlipY) } : {}),
+        relPosX: Number(relPos.x.toFixed(4)),
+        relPosY: Number(relPos.y.toFixed(4)),
+        relPosZ: Number(relPos.z.toFixed(4)),
+        rotX: Number(geom.rotX) || 0,
+        rotY: Number(geom.rotY) || 0,
+        rotZ: Number(geom.rotZ) || 0,
+        scale: geom.scale !== undefined ? Number(geom.scale) : 1,
+        scaleX: geom.scaleX !== undefined ? Number(geom.scaleX) : (geom.scale !== undefined ? Number(geom.scale) : 1),
+        scaleY: geom.scaleY !== undefined ? Number(geom.scaleY) : (geom.scale !== undefined ? Number(geom.scale) : 1),
+        scaleZ: geom.scaleZ !== undefined ? Number(geom.scaleZ) : (geom.scale !== undefined ? Number(geom.scale) : 1),
+        ...(Array.isArray(geom.originOffset) ? { originOffset: geom.originOffset.map((n) => Number(n) || 0) } : {}),
+        ...(geom.animateFromOrigin !== undefined ? { animateFromOrigin: Boolean(geom.animateFromOrigin) } : {})
+      };
+      return out;
+    };
+
+    // CASE 1: Single Shape (including SVG shapes, Vector Pen shapes, edited topology shapes, primitives)
+    if (resolvedType === 'geometry' && resolvedId) {
+      const geom = additionalGeometries.find((g) => g.id === resolvedId);
+      if (!geom) return null;
+      const svgFlag = isSvgShape(geom);
+      return {
+        version: 1,
+        kind: 'shape',
+        shapeType: svgFlag ? 'svg' : (geom.type || 'box'),
+        hasSvg: svgFlag,
+        shapeCount: 1,
+        shape: sanitizeShapeForBlueprint(geom, { x: 0, y: 0, z: 0 })
+      };
+    }
+
+    // CASE 2: Group or Multi-Selection containing shapes
+    if ((resolvedType === 'group' && resolvedId) || resolvedType === 'multi') {
+      const group = resolvedType === 'group' ? sceneGroups.find((g) => g.id === resolvedId) : null;
+      const memberItems = resolvedType === 'group' ? (group?.itemIds || []) : selectedObjects;
+      if (!memberItems || memberItems.length === 0) return null;
+
+      const rawShapes = [];
+      const rawTexts = [];
+      const rawModels = [];
+
+      memberItems.forEach((it) => {
+        if (it.type === 'geometry') {
+          const g = additionalGeometries.find((x) => x.id === it.id);
+          if (g) rawShapes.push(g);
+        } else if (it.type === 'text3d') {
+          const t = custom3DTexts.find((x) => x.id === it.id);
+          if (t) rawTexts.push(t);
+        } else if (it.type === 'customModel') {
+          const m = customModels.find((x) => x.id === it.id);
+          if (m && isPersistentUrl(m.url)) rawModels.push(m);
+        }
+      });
+
+      // Only attach a shape-group blueprint if the group/selection contains at least one shape
+      if (rawShapes.length === 0) return null;
+
+      // Compute clean bounding midpoint across all members so relative positions stay centered at (0, 0, 0)
+      const allPos = [
+        ...rawShapes.map((g) => ({ x: Number(g.posX) || 0, y: Number(g.posY) || 0, z: Number(g.posZ) || 0 })),
+        ...rawTexts.map((t) => ({ x: Number(t.posX) || 0, y: Number(t.posY) || 0, z: Number(t.posZ) || 0 })),
+        ...rawModels.map((m) => ({ x: Number(m.posX) || 0, y: Number(m.posY) || 0, z: Number(m.posZ) || 0 }))
+      ];
+      let minX = Infinity; let maxX = -Infinity;
+      let minY = Infinity; let maxY = -Infinity;
+      let minZ = Infinity; let maxZ = -Infinity;
+      allPos.forEach((p) => {
+        if (p.x < minX) minX = p.x;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.y > maxY) maxY = p.y;
+        if (p.z < minZ) minZ = p.z;
+        if (p.z > maxZ) maxZ = p.z;
+      });
+      const cx = Number.isFinite(minX) ? (minX + maxX) / 2 : 0;
+      const cy = Number.isFinite(minY) ? (minY + maxY) / 2 : 0;
+      const cz = Number.isFinite(minZ) ? (minZ + maxZ) / 2 : 0;
+
+      const shapes = rawShapes.map((g) => sanitizeShapeForBlueprint(g, {
+        x: (Number(g.posX) || 0) - cx,
+        y: (Number(g.posY) || 0) - cy,
+        z: (Number(g.posZ) || 0) - cz
+      }));
+
+      const texts = rawTexts.map((t) => {
+        const clone = JSON.parse(JSON.stringify(t));
+        delete clone.id;
+        return {
+          ...clone,
+          relPosX: Number(((Number(t.posX) || 0) - cx).toFixed(4)),
+          relPosY: Number(((Number(t.posY) || 0) - cy).toFixed(4)),
+          relPosZ: Number(((Number(t.posZ) || 0) - cz).toFixed(4))
+        };
+      });
+
+      const models = rawModels.map((m) => {
+        const clone = JSON.parse(JSON.stringify(m));
+        delete clone.id;
+        delete clone.file;
+        return {
+          ...clone,
+          relPosX: Number(((Number(m.posX) || 0) - cx).toFixed(4)),
+          relPosY: Number(((Number(m.posY) || 0) - cy).toFixed(4)),
+          relPosZ: Number(((Number(m.posZ) || 0) - cz).toFixed(4))
+        };
+      });
+
+      const hasSvg = rawShapes.some((g) => isSvgShape(g));
+      return {
+        version: 1,
+        kind: 'group',
+        groupName: group?.name || `Selection (${shapes.length} Shapes)`,
+        shapeType: hasSvg ? 'svg' : (shapes.length === 1 ? shapes[0].type : 'mixed'),
+        hasSvg,
+        shapeCount: shapes.length,
+        shapes,
+        texts,
+        models
+      };
+    }
+
+    return null;
+  }, [additionalGeometries, custom3DTexts, customModels, sceneGroups, selectedObjects]);
+
+  // Open the "Save as Admin Model Template" modal for any shape, group, model, 3D text, scatter layer, or multi-selection
+  const openSaveAsModelTemplateModal = useCallback((targetParam = null, overrides = {}) => {
+    setShapeActionMenu(null);
+    setGroupActionMenu(null);
+
+    let resolvedType = overrides.targetType || null;
+    let resolvedId = null;
+    let displayName = overrides.displayName || '';
+    let targetTypeLabel = overrides.targetTypeLabel || '';
+    let shapeType = overrides.shapeType || null;
+    let itemCount = overrides.itemCount || 1;
+
+    if (typeof targetParam === 'string') {
+      const grp = sceneGroups.find((g) => g.id === targetParam);
+      const geom = additionalGeometries.find((g) => g.id === targetParam);
+      const mdl = customModels.find((m) => m.id === targetParam);
+      const txt = custom3DTexts.find((t) => t.id === targetParam);
+      if (grp) {
+        resolvedType = 'group';
+        resolvedId = grp.id;
+        displayName = displayName || grp.name || 'Group';
+        targetTypeLabel = targetTypeLabel || `Group (${grp.itemIds?.length || 0} items)`;
+        itemCount = grp.itemIds?.length || 0;
+      } else if (geom) {
+        resolvedType = 'geometry';
+        resolvedId = geom.id;
+        displayName = displayName || geom.name || geom.type || '3D Shape';
+        targetTypeLabel = targetTypeLabel || `3D Shape (${geom.type || 'primitive'})`;
+        shapeType = geom.type || 'shape';
+      } else if (mdl) {
+        resolvedType = 'customModel';
+        resolvedId = mdl.id;
+        displayName = displayName || mdl.name || '3D Model';
+        targetTypeLabel = targetTypeLabel || 'External 3D Model';
+      } else if (txt) {
+        resolvedType = 'text3d';
+        resolvedId = txt.id;
+        displayName = displayName || txt.text || '3D Text';
+        targetTypeLabel = targetTypeLabel || '3D Typography';
+      }
+    } else if (targetParam && typeof targetParam === 'object') {
+      resolvedType = targetParam.type || resolvedType;
+      resolvedId = targetParam.id || null;
+      if (resolvedType === 'group' && resolvedId) {
+        const grp = sceneGroups.find((g) => g.id === resolvedId);
+        if (!grp || !grp.itemIds || grp.itemIds.length === 0) {
+          alert(`Group "${grp?.name || 'Group'}" does not contain any objects to save as a template.`);
+          return;
+        }
+        displayName = displayName || grp.name || 'Group';
+        targetTypeLabel = targetTypeLabel || `Group (${grp.itemIds.length} items)`;
+        itemCount = grp.itemIds.length;
+      } else if (resolvedType === 'geometry' && resolvedId) {
+        const geom = additionalGeometries.find((g) => g.id === resolvedId);
+        displayName = displayName || geom?.name || geom?.type || '3D Shape';
+        targetTypeLabel = targetTypeLabel || `3D Shape (${geom?.type || 'primitive'})`;
+        shapeType = geom?.type || 'shape';
+      } else if (resolvedType === 'customModel' && resolvedId) {
+        const mdl = customModels.find((m) => m.id === resolvedId);
+        displayName = displayName || mdl?.name || 'External 3D Model';
+        targetTypeLabel = targetTypeLabel || 'External 3D Model';
+      } else if (resolvedType === 'text3d' && resolvedId) {
+        const txt = custom3DTexts.find((t) => t.id === resolvedId);
+        displayName = displayName || txt?.text || '3D Text';
+        targetTypeLabel = targetTypeLabel || '3D Typography';
+      } else if (resolvedType === 'multi') {
+        displayName = displayName || `Selection (${selectedObjects.length} Objects)`;
+        targetTypeLabel = targetTypeLabel || `Multi-Selection (${selectedObjects.length} items)`;
+        itemCount = selectedObjects.length;
+      }
+    }
+
+    const sceneBlueprint = buildSceneBlueprintForTarget(resolvedType, resolvedId);
+
+    setSaveTemplateTarget({
+      targetParam: targetParam || (resolvedType && resolvedId ? { type: resolvedType, id: resolvedId } : null),
+      displayName: displayName || 'Custom 3D Asset',
+      targetType: resolvedType || 'object',
+      targetTypeLabel: targetTypeLabel || '3D Object',
+      shapeType,
+      itemCount,
+      sceneBlueprint
+    });
+  }, [sceneGroups, additionalGeometries, customModels, custom3DTexts, selectedObjects.length, buildSceneBlueprintForTarget]);
 
   const handleGizmoObjectChange = useCallback((obj) => {
     if (!obj) return;
@@ -14598,71 +15185,81 @@ const ARTest = () => {
             </div>
           </form>
 
-          {/* Quick Creation, Import & Save Actions */}
-          <div className="mt-2.5 pt-2.5 border-t border-neutral-800/80 flex flex-col gap-2">
+          {/* Quick Creation, Import, Preview & Save Toolbar */}
+          <div className="mt-2.5 pt-2.5 border-t border-neutral-800/80 flex flex-col gap-1.5">
             {/* Row 1: Studio Creation & Import Tools */}
-            <div className="flex items-center gap-2">
+            <div className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"
                 onClick={() => setIsArApiModalOpen(true)}
-                className="flex-1 px-3 py-1.5 bg-gradient-to-r from-emerald-600 via-teal-600 to-cyan-600 hover:from-emerald-500 hover:to-cyan-500 text-white font-bold transition-all rounded-lg text-xs flex items-center justify-center gap-1.5 shadow-md shadow-emerald-950/40 cursor-pointer"
+                className="h-8 px-2.5 bg-gradient-to-r from-emerald-600 via-teal-600 to-cyan-600 hover:from-emerald-500 hover:to-cyan-500 text-white font-semibold transition-all rounded-lg text-xs flex items-center justify-center gap-1.5 shadow-sm shadow-emerald-950/40 cursor-pointer"
                 title="Open AR-Test Scene Constructor API (Paste Google Gemini vision outputs or JSON to build 3D scenes)"
               >
-                <span className="material-symbols-outlined text-[15px]">auto_awesome</span>
-                <span>AI Scene API</span>
+                <span className="material-symbols-outlined text-[15px] shrink-0">auto_awesome</span>
+                <span className="truncate">AI Scene API</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setIsAddModelModalOpen(true)}
-                className="flex-1 px-3 py-1.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-bold transition-all rounded-lg text-xs flex items-center justify-center gap-1.5 shadow-md shadow-purple-950/40 cursor-pointer"
+                className="h-8 px-2.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-semibold transition-all rounded-lg text-xs flex items-center justify-center gap-1.5 shadow-sm shadow-purple-950/40 cursor-pointer"
                 title="Add External 3D Model (.glb / .gltf from local file, remote URL, or 3D library)"
               >
-                <span className="material-symbols-outlined text-[15px]">view_in_ar</span>
-                <span>+ Add Model</span>
+                <span className="material-symbols-outlined text-[15px] shrink-0">view_in_ar</span>
+                <span className="truncate">+ Add Model</span>
               </button>
             </div>
 
-            {/* Row 2: Local File Testing, Render Preview, Snapshot & Save */}
+            {/* Row 2: Local GLB Asset Picker & Undo/Redo History */}
             <div className="flex items-center gap-1.5">
-              <label className="flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 hover:border-neutral-500 rounded-lg text-xs font-medium cursor-pointer transition-colors text-neutral-200 truncate min-w-0">
+              <label
+                className="flex-1 min-w-0 h-8 flex items-center gap-1.5 px-2.5 bg-neutral-900/90 hover:bg-neutral-800/90 border border-neutral-800 hover:border-neutral-600 rounded-lg text-[11px] font-medium cursor-pointer transition-colors text-neutral-200"
+                title={localGlbName ? `Loaded local model: ${localGlbName} (click to replace)` : 'Load a local .GLB / .GLTF model from your computer'}
+              >
                 <span className="material-symbols-outlined text-[15px] text-indigo-400 shrink-0">folder_open</span>
-                <span className="truncate">{localGlbName ? `3D: ${localGlbName}` : 'Local GLB'}</span>
+                <span className="truncate flex-1">{localGlbName ? localGlbName : 'Local GLB'}</span>
+                <span className="text-[9px] font-mono uppercase text-neutral-500 shrink-0">
+                  {localGlbName ? 'Swap' : 'Browse'}
+                </span>
                 <input type="file" accept=".glb,.gltf" onChange={pickLocalModel} className="hidden" />
               </label>
 
-              {/* Undo & Redo Dual-Action Control Group */}
-              <div className="flex items-stretch bg-neutral-900 border border-neutral-700 rounded-lg p-0.5 shrink-0 shadow-sm shadow-black/30">
+              {/* Undo & Redo Segmented Control */}
+              <div className="flex items-stretch h-8 bg-neutral-900/90 border border-neutral-800 rounded-lg p-0.5 shrink-0">
                 <button
                   type="button"
                   onClick={handleUndo}
                   disabled={!canUndo}
-                  className="px-2 py-1.5 rounded-md hover:bg-neutral-800 active:scale-95 disabled:opacity-25 disabled:hover:bg-transparent text-neutral-200 hover:text-white disabled:cursor-not-allowed transition-all flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                  className="px-2 rounded-md hover:bg-neutral-800 active:scale-95 disabled:opacity-30 disabled:hover:bg-transparent text-neutral-200 hover:text-white disabled:cursor-not-allowed transition-all flex items-center justify-center gap-1 text-[11px] font-semibold cursor-pointer"
                   title="Undo last action (Ctrl+Z / Cmd+Z)"
                 >
                   <span className="material-symbols-outlined text-[15px]">undo</span>
-                  <span className="hidden sm:inline">Undo</span>
+                  <span>Undo</span>
                 </button>
-                <div className="w-[1px] my-1 bg-neutral-700/60" />
+                <div className="w-[1px] my-1 bg-neutral-800" />
                 <button
                   type="button"
                   onClick={handleRedo}
                   disabled={!canRedo}
-                  className="px-1.5 py-1.5 rounded-md hover:bg-neutral-800 active:scale-95 disabled:opacity-25 disabled:hover:bg-transparent text-neutral-200 hover:text-white disabled:cursor-not-allowed transition-all flex items-center justify-center text-xs font-semibold cursor-pointer"
+                  className="px-2 rounded-md hover:bg-neutral-800 active:scale-95 disabled:opacity-30 disabled:hover:bg-transparent text-neutral-200 hover:text-white disabled:cursor-not-allowed transition-all flex items-center justify-center text-[11px] font-semibold cursor-pointer"
                   title="Redo action (Ctrl+Shift+Z / Cmd+Shift+Z)"
+                  aria-label="Redo"
                 >
                   <span className="material-symbols-outlined text-[15px]">redo</span>
                 </button>
               </div>
+            </div>
 
+            {/* Row 3: Render Preview, Snapshot & Save / Save As */}
+            <div className="flex items-stretch gap-1.5">
               <button
                 type="button"
                 onClick={() =>
                   setPreviewRenderMode((prev) => (prev === 'studio' ? 'ar-experience' : 'studio'))
                 }
-                className={`px-2.5 py-1.5 font-bold uppercase tracking-wider transition-all rounded-lg text-xs flex items-center gap-1 shadow-md cursor-pointer shrink-0 ${isRenderPreviewActive
+                className={`flex-1 min-w-0 h-8 px-2.5 font-semibold transition-all rounded-lg text-[11px] flex items-center justify-center gap-1.5 shadow-sm cursor-pointer ${isRenderPreviewActive
                   ? 'bg-gradient-to-r from-amber-500 to-rose-500 hover:from-amber-400 hover:to-rose-400 text-white ring-1 ring-amber-300/60 shadow-amber-950/50'
-                  : 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-indigo-950/40'
+                  : 'bg-indigo-600/90 hover:bg-indigo-500 text-white border border-indigo-400/30 shadow-indigo-950/40'
                   }`}
                 title={
                   isRenderPreviewActive
@@ -14670,20 +15267,26 @@ const ARTest = () => {
                     : 'Preview Exact Rendered Lighting & View for ARExperience & Product Preview (Shortcut: P)'
                 }
               >
-                <span className="material-symbols-outlined text-[15px]">
+                <span className="material-symbols-outlined text-[15px] shrink-0">
                   {isRenderPreviewActive ? 'visibility_off' : 'visibility'}
                 </span>
-                <span>{isRenderPreviewActive ? 'Exit Preview' : 'Preview'}</span>
+                <span className="truncate">{isRenderPreviewActive ? 'Exit Preview' : 'Preview'}</span>
               </button>
 
               <button
                 type="button"
                 onClick={handleCaptureThumbnail}
                 disabled={savingConfig || (!editingTemplate && !batchId.trim())}
-                className="px-2 py-1.5 bg-cyan-700 hover:bg-cyan-600 text-white font-bold uppercase tracking-wider disabled:opacity-50 disabled:cursor-not-allowed transition-all rounded-lg text-xs flex items-center gap-1 shadow-md shadow-cyan-950/40 cursor-pointer shrink-0"
-                title={editingTemplate ? `Capture & Update Template Thumbnail Preview` : "Capture & Save 3D Thumbnail from Current View"}
+                className="h-8 px-2.5 bg-cyan-950/80 hover:bg-cyan-900/90 border border-cyan-500/40 hover:border-cyan-400/70 text-cyan-200 hover:text-white font-semibold disabled:opacity-40 disabled:cursor-not-allowed transition-all rounded-lg text-[11px] flex items-center justify-center gap-1 cursor-pointer shrink-0"
+                title={
+                  editingTemplate
+                    ? 'Capture & Update Template Thumbnail Preview'
+                    : batchId.trim()
+                      ? 'Capture & Save 3D Thumbnail from Current View'
+                      : 'Load or save a batch first to capture a thumbnail snapshot'
+                }
               >
-                <span className="material-symbols-outlined text-[15px]">photo_camera</span>
+                <span className="material-symbols-outlined text-[15px] text-cyan-400">photo_camera</span>
                 <span>Snap</span>
               </button>
 
@@ -14692,14 +15295,14 @@ const ARTest = () => {
                   type="button"
                   onClick={handleSaveTemplate}
                   disabled={savingConfig}
-                  className="px-3 py-1.5 bg-gradient-to-r from-amber-500 to-indigo-600 hover:from-amber-400 hover:to-indigo-500 text-white font-bold uppercase tracking-wider disabled:opacity-50 disabled:cursor-not-allowed transition-all rounded-lg text-xs flex items-center gap-1 shadow-md shadow-indigo-950/40 cursor-pointer shrink-0"
+                  className="flex-1 min-w-0 h-8 px-3 bg-gradient-to-r from-amber-500 to-indigo-600 hover:from-amber-400 hover:to-indigo-500 text-white font-semibold disabled:opacity-50 disabled:cursor-not-allowed transition-all rounded-lg text-[11px] flex items-center justify-center gap-1.5 shadow-sm shadow-indigo-950/40 cursor-pointer"
                   title={`Save all design updates directly back to template "${editingTemplate.cleanName || editingTemplate.name}"`}
                 >
-                  <span className="material-symbols-outlined text-sm">cloud_upload</span>
-                  <span>{savingConfig ? 'Saving...' : 'Save'}</span>
+                  <span className="material-symbols-outlined text-[15px] shrink-0">cloud_upload</span>
+                  <span className="truncate">{savingConfig ? 'Saving...' : 'Save Template'}</span>
                 </button>
               ) : (
-                <div ref={saveMenuRef} className="relative save-button flex items-stretch shrink-0">
+                <div ref={saveMenuRef} className="relative save-button flex items-stretch flex-1 min-w-[106px] max-w-[140px]">
                   <button
                     type="button"
                     onClick={() => {
@@ -14711,17 +15314,17 @@ const ARTest = () => {
                       }
                     }}
                     disabled={savingConfig}
-                    className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold uppercase tracking-wider disabled:opacity-50 disabled:cursor-not-allowed transition-all rounded-l-lg text-xs flex items-center gap-1 shadow-md shadow-emerald-950/40 cursor-pointer"
+                    className="flex-1 min-w-0 h-8 px-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold disabled:opacity-50 disabled:cursor-not-allowed transition-all rounded-l-lg text-[11px] flex items-center justify-center gap-1 shadow-sm shadow-emerald-950/40 cursor-pointer"
                     title={
                       batchId.trim()
                         ? `Save updates to active batch "${batchId.trim()}"`
                         : 'Save As New Inventory Asset & Batch (Compiles MindAR marker + exports 3D scene .glb)'
                     }
                   >
-                    <span className="material-symbols-outlined text-sm">
+                    <span className="material-symbols-outlined text-[15px] shrink-0">
                       {batchId.trim() ? 'save' : 'save_as'}
                     </span>
-                    <span>{savingConfig ? 'Saving...' : batchId.trim() ? 'Save' : 'Save As'}</span>
+                    <span className="truncate">{savingConfig ? 'Saving...' : batchId.trim() ? 'Save' : 'Save As'}</span>
                   </button>
                   <button
                     type="button"
@@ -14729,14 +15332,16 @@ const ARTest = () => {
                     onClick={() => setSaveMenuOpen((prev) => !prev)}
                     aria-label="More save options"
                     aria-expanded={saveMenuOpen}
-                    className="px-1.5 py-1.5 bg-emerald-700 hover:bg-emerald-500 border-l border-emerald-400/40 text-white disabled:opacity-50 disabled:cursor-not-allowed transition-all rounded-r-lg text-xs flex items-center justify-center shadow-md shadow-emerald-950/40 cursor-pointer"
+                    className={`h-8 px-1.5 border-l border-emerald-400/35 text-white disabled:opacity-50 disabled:cursor-not-allowed transition-all rounded-r-lg text-xs flex items-center justify-center shadow-sm shadow-emerald-950/40 cursor-pointer shrink-0 ${saveMenuOpen ? 'bg-emerald-500' : 'bg-emerald-700 hover:bg-emerald-500'}`}
                     title="Choose Save or Save As (Add to Inventory)"
                   >
-                    <span className="material-symbols-outlined text-sm">expand_more</span>
+                    <span className="material-symbols-outlined text-[16px]">
+                      {saveMenuOpen ? 'expand_less' : 'expand_more'}
+                    </span>
                   </button>
 
                   {saveMenuOpen && (
-                    <div className="absolute right-0 top-full mt-1.5 w-64 rounded-xl bg-neutral-950 border border-neutral-700 shadow-2xl shadow-black/90 p-1.5 z-50 space-y-1">
+                    <div className="absolute right-0 top-full mt-1.5 w-64 max-w-[calc(100vw-2rem)] rounded-xl bg-neutral-950/95 backdrop-blur-md border border-neutral-700/90 shadow-2xl shadow-black/90 p-1.5 z-50 space-y-1">
                       <button
                         type="button"
                         disabled={!batchId.trim() || savingConfig}
@@ -14746,7 +15351,7 @@ const ARTest = () => {
                         }}
                         className="w-full px-2.5 py-2 rounded-lg text-left hover:bg-neutral-800/90 disabled:opacity-40 disabled:cursor-not-allowed transition-colors flex items-start gap-2 cursor-pointer"
                       >
-                        <span className="material-symbols-outlined text-sm text-emerald-400 mt-0.5">save</span>
+                        <span className="material-symbols-outlined text-sm text-emerald-400 mt-0.5 shrink-0">save</span>
                         <div className="min-w-0 flex-1">
                           <div className="text-xs font-bold text-white">Save</div>
                           <div className="text-[10px] text-neutral-400 truncate">
@@ -14764,7 +15369,7 @@ const ARTest = () => {
                         }}
                         className="w-full px-2.5 py-2 rounded-lg text-left bg-emerald-950/40 hover:bg-emerald-900/50 border border-emerald-500/30 transition-colors flex items-start gap-2 cursor-pointer"
                       >
-                        <span className="material-symbols-outlined text-sm text-emerald-300 mt-0.5">save_as</span>
+                        <span className="material-symbols-outlined text-sm text-emerald-300 mt-0.5 shrink-0">save_as</span>
                         <div className="min-w-0 flex-1">
                           <div className="text-xs font-bold text-emerald-200 flex items-center justify-between gap-1">
                             <span>Save As...</span>
@@ -14773,7 +15378,7 @@ const ARTest = () => {
                             </span>
                           </div>
                           <div className="text-[10px] text-neutral-300 leading-snug mt-0.5">
-                            Compile marker with MindAR, export 3D scene as .glb & add batch to Admin Inventory
+                            Compile marker with MindAR, export 3D scene as .glb &amp; add batch to Admin Inventory
                           </div>
                         </div>
                       </button>
@@ -15777,6 +16382,15 @@ const ARTest = () => {
                       </button>
                       <button
                         type="button"
+                        onClick={() => openSaveAsModelTemplateModal({ type: 'multi' })}
+                        className="px-2 py-1 bg-purple-950/60 hover:bg-purple-900/80 text-purple-200 border border-purple-500/30 rounded text-[10px] font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+                        title="Save selected objects as a reusable Model Template in Admin"
+                      >
+                        <span className="material-symbols-outlined text-xs">library_add</span>
+                        Template
+                      </button>
+                      <button
+                        type="button"
                         onClick={clearSelectionAndDetachGizmo}
                         className="px-2 py-1 bg-neutral-800 hover:bg-neutral-700 text-neutral-300 hover:text-white rounded text-[10px] font-semibold flex items-center gap-1 transition-colors cursor-pointer"
                         title="Deselect all selected objects"
@@ -16403,6 +17017,14 @@ const ARTest = () => {
                             </button>
                             <button
                               type="button"
+                              onClick={() => openSaveAsModelTemplateModal({ type: 'geometry', id: geom.id })}
+                              className="w-6 h-6 rounded flex items-center justify-center text-purple-400 hover:text-purple-200 hover:bg-purple-950/40 transition-colors cursor-pointer"
+                              title="Save shape as Model Template in Admin"
+                            >
+                              <span className="material-symbols-outlined text-xs">library_add</span>
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => handleToggleGeometryVisibility(geom.id)}
                               className={`w-6 h-6 rounded flex items-center justify-center transition-colors cursor-pointer ${geom.visible !== false
                                 ? 'text-neutral-400 hover:text-white'
@@ -16598,6 +17220,14 @@ const ARTest = () => {
                             </button>
                             <button
                               type="button"
+                              onClick={() => openSaveAsModelTemplateModal({ type: 'customModel', id: model.id })}
+                              className="w-6 h-6 rounded flex items-center justify-center text-indigo-400 hover:text-indigo-200 hover:bg-indigo-950/40 transition-colors cursor-pointer"
+                              title="Save external model as Model Template in Admin"
+                            >
+                              <span className="material-symbols-outlined text-xs">library_add</span>
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => handleDuplicateCustomModel(model.id)}
                               className="w-6 h-6 rounded flex items-center justify-center text-sky-400 hover:text-sky-300 hover:bg-sky-950/40 transition-colors cursor-pointer"
                               title="Duplicate model in scene"
@@ -16669,6 +17299,15 @@ const ARTest = () => {
                           >
                             <span className="material-symbols-outlined text-xs">download</span>
                             GLB
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openSaveAsModelTemplateModal({ type: 'customModel', id: currentModel.id })}
+                            className="px-2 py-1 bg-indigo-950/60 hover:bg-indigo-900/70 text-indigo-200 border border-indigo-500/40 rounded text-[10px] font-semibold flex items-center gap-1 cursor-pointer transition-colors"
+                            title="Save model as reusable Model Template in Admin"
+                          >
+                            <span className="material-symbols-outlined text-xs">library_add</span>
+                            Template
                           </button>
                         </div>
                       </div>
@@ -17083,8 +17722,8 @@ const ARTest = () => {
                                       return;
                                     }
                                     const rect = e.currentTarget.getBoundingClientRect();
-                                    const menuWidth = 224;
-                                    const menuEstHeight = 360;
+                                    const menuWidth = 232;
+                                    const menuEstHeight = 400;
                                     const openUp = rect.bottom + menuEstHeight > window.innerHeight - 12;
                                     const left = Math.max(8, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8));
                                     const top = openUp ? Math.max(8, rect.top - 6) : rect.bottom + 6;
@@ -17894,8 +18533,8 @@ const ARTest = () => {
                                       return;
                                     }
                                     const rect = e.currentTarget.getBoundingClientRect();
-                                    const menuWidth = 216;
-                                    const menuEstHeight = 310;
+                                    const menuWidth = 228;
+                                    const menuEstHeight = 355;
                                     const openUp = rect.bottom + menuEstHeight > window.innerHeight - 12;
                                     const left = Math.max(8, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8));
                                     const top = openUp ? Math.max(8, rect.top - 6) : rect.bottom + 6;
@@ -20478,6 +21117,14 @@ const ARTest = () => {
                             </button>
                             <button
                               type="button"
+                              onClick={() => openSaveAsModelTemplateModal({ type: 'text3d', id: textItem.id })}
+                              className="p-1 rounded text-purple-400 hover:text-purple-200 hover:bg-purple-950/40 transition-colors"
+                              title="Save 3D Text as Model Template in Admin"
+                            >
+                              <span className="material-symbols-outlined text-sm">library_add</span>
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => handleToggle3DTextVisibility(textItem.id)}
                               className={`p-1 rounded hover:bg-neutral-800 transition-colors ${textItem.visible !== false ? 'text-neutral-300' : 'text-neutral-600'
                                 }`}
@@ -20534,6 +21181,15 @@ const ARTest = () => {
                         >
                           <span className="material-symbols-outlined text-xs">download</span>
                           <span>GLB</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openSaveAsModelTemplateModal({ type: 'text3d', id: selectedText.id })}
+                          className="px-2 py-0.5 rounded bg-purple-950/60 hover:bg-purple-900 border border-purple-500/40 text-purple-200 text-[10px] font-mono font-semibold flex items-center gap-1 cursor-pointer transition-colors"
+                          title="Save 3D Text as Model Template in Admin"
+                        >
+                          <span className="material-symbols-outlined text-xs">library_add</span>
+                          <span>Template</span>
                         </button>
                         <button
                           type="button"
@@ -26835,12 +27491,17 @@ const ARTest = () => {
 
                   {/* Host Target Surface Selector */}
                   <div className="p-3 bg-neutral-900/70 rounded-xl border border-neutral-800 space-y-2">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <label className="text-xs font-bold uppercase tracking-wider text-neutral-200 flex items-center gap-1.5">
                         <span className="material-symbols-outlined text-sm text-emerald-400">grid_on</span>
                         Host Target Surface
                       </label>
-                      <span className="text-[10px] text-neutral-400 font-mono">Area-Weighted</span>
+                      <span
+                        className="text-[9px] text-emerald-300 bg-emerald-500/15 border border-emerald-500/35 px-1.5 py-0.5 rounded font-mono font-semibold"
+                        title="Scatter instances automatically move, rotate, scale, and hide with their Host Target Surface during animations"
+                      >
+                        Follows Host Anim
+                      </span>
                     </div>
 
                     <select
@@ -26870,9 +27531,27 @@ const ARTest = () => {
                           ))}
                         </optgroup>
                       )}
+                      {customModels.length > 0 && (
+                        <optgroup label="External 3D Models">
+                          {customModels.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              3D Model: {m.name || 'Model'}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      {custom3DTexts.length > 0 && (
+                        <optgroup label="3D Text Layers">
+                          {custom3DTexts.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              3D Text: &quot;{t.text || t.name || 'Text'}&quot;
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
                     </select>
                     <p className="text-[10px] text-neutral-500">
-                      Assign this scatter layer to the entire 3D model, or limit to a specific submesh/geometry.
+                      Assign this scatter layer to any surface—animating the Host Target Surface (or its Group) automatically animates attached scatter with it.
                     </p>
                   </div>
 
@@ -28061,6 +28740,15 @@ const ARTest = () => {
                   </button>
                   <button
                     type="button"
+                    onClick={() => openSaveAsModelTemplateModal({ type: 'group', id: selectedGroupId })}
+                    className="font-semibold text-indigo-200 hover:text-white px-2 py-0.5 rounded bg-indigo-900/50 hover:bg-indigo-800/70 border border-indigo-500/40 transition-colors cursor-pointer flex items-center gap-1"
+                    title={`Save group "${sceneGroups.find((g) => g.id === selectedGroupId)?.name || 'Group'}" as a Model Template in Admin`}
+                  >
+                    <span className="material-symbols-outlined text-xs">library_add</span>
+                    <span>Save Template</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => handleDuplicateGroup(selectedGroupId)}
                     className="font-semibold text-cyan-300 hover:text-white px-2 py-0.5 rounded bg-cyan-900/40 hover:bg-cyan-800/60 border border-cyan-500/40 transition-colors cursor-pointer flex items-center gap-1"
                     title={`Duplicate group "${sceneGroups.find((g) => g.id === selectedGroupId)?.name || 'Group'}" (Ctrl+D)`}
@@ -28110,6 +28798,15 @@ const ARTest = () => {
                   >
                     <span className="material-symbols-outlined text-xs">download</span>
                     <span>Export .GLB</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openSaveAsModelTemplateModal({ type: 'multi' })}
+                    className="font-semibold text-indigo-200 hover:text-white px-2 py-0.5 rounded bg-indigo-900/50 hover:bg-indigo-800/70 border border-indigo-500/40 transition-colors cursor-pointer flex items-center gap-1"
+                    title="Save selected objects as a Model Template in Admin"
+                  >
+                    <span className="material-symbols-outlined text-xs">library_add</span>
+                    <span>Save Template</span>
                   </button>
                   <button
                     type="button"
@@ -29350,6 +30047,7 @@ const ARTest = () => {
           isOpen={pasteSvgModalOpen}
           initialSvgCode={pastedSvgInitialCode || editingSvgGeom?.params?.svg || ''}
           initialColor={editingSvgGeom?.color || '#38bdf8'}
+          isEditingExisting={Boolean(editingSvgGeom)}
           onClose={() => {
             setPasteSvgModalOpen(false);
             setEditingSvgGeom(null);
@@ -29512,6 +30210,15 @@ const ARTest = () => {
               >
                 <span className="material-symbols-outlined text-sm text-sky-400">download</span>
                 <span>Export as .GLB</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => openSaveAsModelTemplateModal({ type: 'geometry', id: menuGeom.id })}
+                className="w-full px-3 py-1.5 text-left hover:bg-indigo-950/70 text-indigo-200 flex items-center gap-2.5 transition-colors cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-sm text-purple-400">library_add</span>
+                <span>Save as Model Template</span>
               </button>
 
               <button
@@ -29721,6 +30428,15 @@ const ARTest = () => {
 
               <button
                 type="button"
+                onClick={() => openSaveAsModelTemplateModal({ type: 'group', id: menuGroup.id })}
+                className="w-full px-3 py-1.5 text-left hover:bg-indigo-950/70 text-indigo-200 flex items-center gap-2.5 transition-colors cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-sm text-purple-400">library_add</span>
+                <span>Save as Model Template</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => {
                   setGroupActionMenu(null);
                   handleDuplicateGroup(menuGroup.id);
@@ -29774,6 +30490,24 @@ const ARTest = () => {
           </div>
         );
       })()}
+
+      {/* Save Shape / Group / Object as Admin Model Template Modal */}
+      <SaveAsModelTemplateModal
+        isOpen={Boolean(saveTemplateTarget)}
+        onClose={() => setSaveTemplateTarget(null)}
+        targetInfo={saveTemplateTarget}
+        buildGLBFile={buildTargetGLBForExport}
+        hasActiveAnimations={Boolean(
+          animationManagerRef.current &&
+          animationManagerRef.current.collectExportClips(
+            selectedAnimTargetKey ? [selectedAnimTargetKey] : null
+          ).length > 0
+        )}
+        onSaved={(savedDoc) => {
+          setSaveSuccessMsg(`Added "${savedDoc.cleanName}" to Admin Model Templates (${savedDoc.category}).`);
+          setTimeout(() => setSaveSuccessMsg(''), 5000);
+        }}
+      />
 
       {/* Copy Material Properties To Other Shapes/Objects Modal */}
       {copyMaterialModal && (() => {

@@ -728,6 +728,94 @@ export function generateSurfaceScatterMesh(options = {}) {
   return instancedMesh;
 }
 
+/**
+ * Computes and stores the inverse base transform of a Host Target Surface
+ * in the scatter layer's parent coordinate space (cancels out MindAR tracking / scene parent).
+ */
+export function captureScatterHostBaseInverse(hostObj, layerContainerObj, THREE_LIB = THREE) {
+  if (!hostObj || !layerContainerObj) return null;
+  const parentObj = layerContainerObj.parent || null;
+  hostObj.updateWorldMatrix(true, false);
+  const hostInParent = new THREE_LIB.Matrix4();
+  if (parentObj && typeof parentObj.updateWorldMatrix === 'function') {
+    parentObj.updateWorldMatrix(true, false);
+    const invParent = new THREE_LIB.Matrix4().copy(parentObj.matrixWorld).invert();
+    hostInParent.multiplyMatrices(invParent, hostObj.matrixWorld);
+  } else {
+    hostInParent.copy(hostObj.matrixWorld);
+  }
+  if (Math.abs(hostInParent.determinant()) < 1e-10) return null;
+  return hostInParent.invert();
+}
+
+/**
+ * Syncs a scatter layer's follower group (`scatterRoot` in A-Frame or `hostFollower` in ProductViewer)
+ * so all scattered instances move, rotate, scale, and toggle visibility in exact lockstep with
+ * their Host Target Surface while composing cleanly with the scatter layer's own local offset/animation.
+ */
+export function syncScatterFollowerToHost(followerObj, layerContainerObj, hostObj, invHostBaseInParent, THREE_LIB = THREE) {
+  if (!followerObj || !layerContainerObj || !hostObj || !invHostBaseInParent) return false;
+  if (!hostObj.parent && !hostObj.isScene) return false;
+
+  const parentObj = layerContainerObj.parent || null;
+  hostObj.updateWorldMatrix(true, false);
+  layerContainerObj.updateMatrix();
+
+  const hostCurInParent = new THREE_LIB.Matrix4();
+  if (parentObj && typeof parentObj.updateWorldMatrix === 'function') {
+    parentObj.updateWorldMatrix(true, false);
+    const invParent = new THREE_LIB.Matrix4().copy(parentObj.matrixWorld).invert();
+    hostCurInParent.multiplyMatrices(invParent, hostObj.matrixWorld);
+  } else {
+    hostCurInParent.copy(hostObj.matrixWorld);
+  }
+
+  // hostDelta = hostCurInParent * invHostBaseInParent
+  const hostDelta = new THREE_LIB.Matrix4().multiplyMatrices(hostCurInParent, invHostBaseInParent);
+
+  // Compose cleanly with layerContainerObj's own local transform L:
+  // L * followerLocal = hostDelta * L  =>  followerLocal = inv(L) * hostDelta * L
+  const layerLocal = layerContainerObj.matrix;
+  const followerLocal = new THREE_LIB.Matrix4();
+  if (Math.abs(layerLocal.determinant()) > 1e-10) {
+    const invLayerLocal = new THREE_LIB.Matrix4().copy(layerLocal).invert();
+    followerLocal.multiplyMatrices(invLayerLocal, hostDelta).multiply(layerLocal);
+  } else {
+    followerLocal.copy(hostDelta);
+  }
+
+  followerLocal.decompose(followerObj.position, followerObj.quaternion, followerObj.scale);
+  followerObj.updateMatrixWorld(true);
+
+  // Sync visibility from host surface up to shared parent (so Visibility animation tracks hide scatter too)
+  let hostVisible = true;
+  let curr = hostObj;
+  while (curr && curr !== parentObj && !curr.isScene) {
+    if (curr.visible === false) {
+      hostVisible = false;
+      break;
+    }
+    curr = curr.parent;
+  }
+  followerObj.visible = hostVisible;
+  return true;
+}
+
+/**
+ * Synchronizes every `[surface-scatter]` entity within `scopeEl` (or the active document)
+ * immediately after an animation evaluation/scrub for zero-frame lag.
+ */
+export function syncAllSceneScatterLayers(scopeEl = null) {
+  if (typeof document === 'undefined') return;
+  const root = scopeEl && typeof scopeEl.querySelectorAll === 'function' ? scopeEl : document;
+  root.querySelectorAll('[surface-scatter]').forEach((el) => {
+    const comp = el.components?.['surface-scatter'] || el.components?.['ar-surface-scatter'];
+    if (comp && typeof comp.syncToHostTransform === 'function') {
+      comp.syncToHostTransform();
+    }
+  });
+}
+
 // =========================================================================
 // A-FRAME COMPONENT REGISTRATION: `surface-scatter` & `ar-surface-scatter`
 // =========================================================================
@@ -771,6 +859,8 @@ export function registerSurfaceScatterComponent() {
 
       this.instancedMesh = null;
       this.targetEl = null;
+      this.hostTargetObj = null;
+      this.invHostBaseInParent = null;
       this._updateTimer = null;
 
       // Re-generate listener bound to target model loading
@@ -786,6 +876,8 @@ export function registerSurfaceScatterComponent() {
       if (sceneEl) {
         sceneEl.addEventListener('targetFound', this.onTargetFound);
         sceneEl.addEventListener('ar-geometries-updated', this.onTargetModelLoaded);
+        sceneEl.addEventListener('ar-custom-models-updated', this.onTargetModelLoaded);
+        sceneEl.addEventListener('ar-3d-texts-updated', this.onTargetModelLoaded);
       }
       if (this.el.parentEl) {
         this.el.parentEl.addEventListener('targetFound', this.onTargetFound);
@@ -837,11 +929,24 @@ export function registerSurfaceScatterComponent() {
     resolveTargetObject: function () {
       if (!this.data.target) return null;
 
-      // 1. Check direct querySelector
+      const parentEl = this.el.parentEl;
+      const isScopedAnchor = Boolean(parentEl && parentEl.tagName !== 'A-SCENE');
+
+      // 1. Check scoped querySelector first (ensures AR target anchor vs Preview anchor bind to their own host)
       let el = null;
-      try {
-        el = document.querySelector(this.data.target);
-      } catch {}
+      if (isScopedAnchor && typeof parentEl.querySelector === 'function') {
+        try {
+          el = parentEl.querySelector(this.data.target);
+        } catch { /* ignore invalid selector */ }
+        if (!el && this.data.target === '#ar-model') {
+          el = parentEl.querySelector('#preview-model, a-gltf-model, [id*="model"]');
+        }
+      }
+      if (!el) {
+        try {
+          el = document.querySelector(this.data.target);
+        } catch { /* ignore invalid selector */ }
+      }
 
       if (el) {
         return el.getObject3D('mesh') || el.object3D || null;
@@ -855,27 +960,36 @@ export function registerSurfaceScatterComponent() {
         }
       }
 
-      // 2. Check scene graph by name, uuid, or userData IDs (case-insensitive & whitespace trimmed)
+      // 2. Check scene graph by name, uuid, or userData IDs (scoped parent first, then full scene)
       const sceneEl = this.el.sceneEl;
-      const searchRoot = sceneEl?.object3D || this.el.parentEl?.object3D;
-      if (searchRoot) {
+      const searchRoots = [];
+      if (isScopedAnchor && parentEl?.object3D) searchRoots.push(parentEl.object3D);
+      if (sceneEl?.object3D && sceneEl.object3D !== parentEl?.object3D) searchRoots.push(sceneEl.object3D);
+
+      const targetClean = String(this.data.target).replace(/^[#.]/, '').trim().toLowerCase();
+      for (let r = 0; r < searchRoots.length; r++) {
         let found = null;
-        const targetClean = String(this.data.target).replace(/^[#.]/, '').trim().toLowerCase();
-        searchRoot.traverse((child) => {
+        searchRoots[r].traverse((child) => {
           if (!found) {
             const cName = (child.name || '').trim().toLowerCase();
             const gId = (child.userData?.geometryId || '').trim().toLowerCase();
+            const mId = (child.userData?.modelId || child.userData?.customModelId || '').trim().toLowerCase();
+            const tId = (child.userData?.textId || '').trim().toLowerCase();
             const uName = (child.userData?.name || '').trim().toLowerCase();
             const uId = (child.userData?.id || '').trim().toLowerCase();
             if (
               cName === targetClean ||
               gId === targetClean ||
+              (mId && mId === targetClean) ||
+              (tId && tId === targetClean) ||
               uName === targetClean ||
               uId === targetClean ||
               child.name === this.data.target ||
               child.uuid === this.data.target ||
               child.userData?.geometryId === this.data.target ||
+              child.userData?.modelId === this.data.target ||
               child.userData?.customModelId === this.data.target ||
+              child.userData?.textId === this.data.target ||
               child.userData?.id === this.data.target
             ) {
               found = child;
@@ -898,7 +1012,7 @@ export function registerSurfaceScatterComponent() {
           const el = document.querySelector(proto);
           const mesh = el?.getObject3D('mesh');
           if (mesh) return mesh;
-        } catch {}
+        } catch { /* ignore invalid selector */ }
       }
 
       return proto;
@@ -954,8 +1068,20 @@ export function registerSurfaceScatterComponent() {
 
       if (this.instancedMesh && this.scatterRoot) {
         const layerId = this.data.layerId || (this.el.id ? this.el.id.replace('ar-scatter-layer-', '') : '');
+        // Reset scatterRoot transform back to identity before attaching freshly sampled mesh
+        this.scatterRoot.position.set(0, 0, 0);
+        this.scatterRoot.quaternion.identity();
+        this.scatterRoot.scale.set(1, 1, 1);
+        this.scatterRoot.visible = true;
+
+        // Capture host base transform inverse so scatterRoot tracks host animations & transforms cleanly
+        this.hostTargetObj = targetObj;
+        this.invHostBaseInParent = captureScatterHostBaseInverse(targetObj, this.el.object3D, THREE_LIB);
+
         this.el.object3D.userData.isScatterLayer = true;
         this.el.object3D.userData.scatterLayerId = layerId;
+        this.el.object3D.userData.__scatterHostObj = targetObj;
+        this.el.object3D.userData.__scatterTargetSelector = this.data.target;
         this.scatterRoot.userData.isScatterLayer = true;
         this.scatterRoot.userData.scatterLayerId = layerId;
         this.instancedMesh.userData.isScatterLayer = true;
@@ -967,18 +1093,54 @@ export function registerSurfaceScatterComponent() {
       }
     },
 
+    syncToHostTransform: function () {
+      if (!this.data?.enabled || !this.scatterRoot || !this.instancedMesh) return;
+      if (!this.hostTargetObj || (!this.hostTargetObj.parent && !this.hostTargetObj.isScene)) {
+        // Host mesh was rebuilt/replaced (e.g., shape edited or model swapped): re-resolve & regenerate
+        const nextHost = this.resolveTargetObject();
+        if (nextHost && nextHost !== this.hostTargetObj) {
+          this.scheduleGenerate();
+        }
+        return;
+      }
+      if (!this.invHostBaseInParent) return;
+      const THREE_LIB = window.AFRAME?.THREE || THREE;
+      syncScatterFollowerToHost(
+        this.scatterRoot,
+        this.el.object3D,
+        this.hostTargetObj,
+        this.invHostBaseInParent,
+        THREE_LIB
+      );
+    },
+
+    tick: function () {
+      this.syncToHostTransform();
+    },
+
     cleanupMesh: function () {
+      this.hostTargetObj = null;
+      this.invHostBaseInParent = null;
+      if (this.el?.object3D?.userData) {
+        this.el.object3D.userData.__scatterHostObj = null;
+      }
+      if (this.scatterRoot) {
+        this.scatterRoot.position.set(0, 0, 0);
+        this.scatterRoot.quaternion.identity();
+        this.scatterRoot.scale.set(1, 1, 1);
+        this.scatterRoot.visible = true;
+      }
       if (this.instancedMesh) {
         if (this.instancedMesh.parent) {
           this.instancedMesh.parent.remove(this.instancedMesh);
         }
         if (this.instancedMesh.geometry) {
-          try { this.instancedMesh.geometry.dispose(); } catch {}
+          try { this.instancedMesh.geometry.dispose(); } catch { /* ignore */ }
         }
         if (this.instancedMesh.material) {
           const mats = Array.isArray(this.instancedMesh.material) ? this.instancedMesh.material : [this.instancedMesh.material];
           mats.forEach((m) => {
-            try { m.dispose(); } catch {}
+            try { m.dispose(); } catch { /* ignore */ }
           });
         }
         this.instancedMesh = null;
@@ -987,6 +1149,16 @@ export function registerSurfaceScatterComponent() {
 
     remove: function () {
       if (this._updateTimer) clearTimeout(this._updateTimer);
+      const sceneEl = this.el?.sceneEl;
+      if (sceneEl) {
+        sceneEl.removeEventListener('targetFound', this.onTargetFound);
+        sceneEl.removeEventListener('ar-geometries-updated', this.onTargetModelLoaded);
+        sceneEl.removeEventListener('ar-custom-models-updated', this.onTargetModelLoaded);
+        sceneEl.removeEventListener('ar-3d-texts-updated', this.onTargetModelLoaded);
+      }
+      if (this.el?.parentEl) {
+        this.el.parentEl.removeEventListener('targetFound', this.onTargetFound);
+      }
       this.unbindTarget();
       this.cleanupMesh();
       if (this.scatterRoot) {

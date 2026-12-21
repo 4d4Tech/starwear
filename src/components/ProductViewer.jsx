@@ -12,7 +12,11 @@ import { createPortalObject3D, createParticleSystemObject3D } from '../utils/por
 import { createGeometriesGroup, createCustomModelsGroup } from '../utils/geometryHelper';
 import { createCustomLightsGroup } from '../utils/lightingHelper';
 import { create3DTextsGroup } from '../utils/text3DHelper';
-import { generateSurfaceScatterMesh } from '../utils/surfaceScatter';
+import {
+  generateSurfaceScatterMesh,
+  captureScatterHostBaseInverse,
+  syncScatterFollowerToHost
+} from '../utils/surfaceScatter';
 import { AnimationManager } from '../utils/AnimationManager';
 import { ArmatureManager, bindTargetToArmature, unbindArmature, RigAnimationBridge } from '../rigging';
 
@@ -1148,7 +1152,33 @@ function SceneContent({
           }
         });
       }
-      // 2. Search modelGroup
+      // 2. Search customModelsGroup (External 3D Models)
+      if (!found && customModelsGroup) {
+        customModelsGroup.traverse((child) => {
+          if (!found) {
+            const cName = (child.name || '').toLowerCase();
+            const mId = (child.userData?.modelId || child.userData?.customModelId || '').toLowerCase();
+            const uName = (child.userData?.name || '').toLowerCase();
+            if (cName === targetClean || (mId && mId === targetClean) || uName === targetClean || child.name === targetKey) {
+              found = child;
+            }
+          }
+        });
+      }
+      // 3. Search texts3DGroup (3D Text Layers)
+      if (!found && texts3DGroup) {
+        texts3DGroup.traverse((child) => {
+          if (!found) {
+            const cName = (child.name || '').toLowerCase();
+            const tId = (child.userData?.textId || '').toLowerCase();
+            const uName = (child.userData?.name || '').toLowerCase();
+            if (cName === targetClean || (tId && tId === targetClean) || uName === targetClean || child.name === targetKey) {
+              found = child;
+            }
+          }
+        });
+      }
+      // 4. Search modelGroup
       if (!found && modelGroup) {
         modelGroup.traverse((child) => {
           if (!found) {
@@ -1161,7 +1191,7 @@ function SceneContent({
           }
         });
       }
-      return found || geometriesGroup || modelGroup;
+      return found || geometriesGroup || customModelsGroup || texts3DGroup || modelGroup;
     };
 
     scatterLayers.forEach((layer) => {
@@ -1170,6 +1200,7 @@ function SceneContent({
       if (!targetObj) return;
 
       try {
+        targetObj.updateWorldMatrix(true, true);
         const instancedMesh = generateSurfaceScatterMesh({
           target: targetObj,
           prototype: layer.prototype || 'leaf',
@@ -1199,19 +1230,38 @@ function SceneContent({
           const scaleY = Number(layer.scaleY ?? layer.scale ?? 1);
           const scaleZ = Number(layer.scaleZ ?? layer.scale ?? 1);
 
-          instancedMesh.position.set(posX, posY, posZ);
-          instancedMesh.rotation.set(
+          // 2-level container so Host Target Surface animations compose cleanly with the scatter layer's own transform/clips
+          const layerContainer = new THREE.Group();
+          layerContainer.name = `scatter_layer_container_${layer.id || 'default'}`;
+          layerContainer.position.set(posX, posY, posZ);
+          layerContainer.rotation.set(
             (rotX * Math.PI) / 180,
             (rotY * Math.PI) / 180,
             (rotZ * Math.PI) / 180
           );
-          instancedMesh.scale.set(scaleX, scaleY, scaleZ);
+          layerContainer.scale.set(scaleX, scaleY, scaleZ);
+
+          const hostFollower = new THREE.Group();
+          hostFollower.name = `scatter_host_follower_${layer.id || 'default'}`;
+          hostFollower.add(instancedMesh);
+          layerContainer.add(hostFollower);
+          group.add(layerContainer);
+
+          const invHostBase = captureScatterHostBaseInverse(targetObj, layerContainer, THREE);
+
+          layerContainer.userData = {
+            ...(layerContainer.userData || {}),
+            scatterLayerId: layer.id || 'default',
+            prototype: layer.prototype || 'leaf',
+            __scatterHostObj: targetObj,
+            __scatterHostFollower: hostFollower,
+            __scatterInvHostBase: invHostBase
+          };
           instancedMesh.userData = {
             ...(instancedMesh.userData || {}),
             scatterLayerId: layer.id || 'default',
             prototype: layer.prototype || 'leaf'
           };
-          group.add(instancedMesh);
         }
       } catch (err) {
         console.warn('[ProductViewer] Scatter layer build error:', layer.id, err);
@@ -1232,7 +1282,7 @@ function SceneContent({
         }
       });
     };
-  }, [JSON.stringify(scatterLayers), modelGroup, geometriesGroup]);
+  }, [JSON.stringify(scatterLayers), modelGroup, geometriesGroup, customModelsGroup, texts3DGroup]);
 
   // Ensure model, geometries, and 3D text materials recompile shader programs to receive custom lights illumination
   useEffect(() => {
@@ -1552,8 +1602,29 @@ function SceneContent({
       mgr.play();
     }
 
+    // Sync attached scatter layers to their Host Target Surface on every animation evaluation (play/scrub/reset)
+    const syncPreviewScatterHosts = () => {
+      if (!scatterGroup || !Array.isArray(scatterGroup.children)) return;
+      for (let i = 0; i < scatterGroup.children.length; i++) {
+        const container = scatterGroup.children[i];
+        const ud = container?.userData;
+        if (ud?.__scatterHostFollower && ud.__scatterHostObj && ud.__scatterInvHostBase) {
+          syncScatterFollowerToHost(
+            ud.__scatterHostFollower,
+            container,
+            ud.__scatterHostObj,
+            ud.__scatterInvHostBase,
+            THREE
+          );
+        }
+      }
+    };
+    const unsubPostEval = mgr.onPostEvaluate(syncPreviewScatterHosts);
+    syncPreviewScatterHosts();
+
     return () => {
       cancelledRig = true;
+      if (unsubPostEval) unsubPostEval();
       if (previewArmMgr) {
         previewArmMgr.getAllArmatures().forEach((a) => {
           unbindArmature(previewArmMgr, a.id, { silent: true });
@@ -1638,6 +1709,22 @@ function SceneContent({
               Math.sin(state.clock.elapsedTime * Number(mesh.userData.bobbingSpeed) * 3) *
               Number(mesh.userData.bobbingHeight);
           }
+        }
+      }
+    }
+    // Keep all surface scatter layers locked to their Host Target Surface every frame
+    if (scatterGroup && Array.isArray(scatterGroup.children)) {
+      for (let i = 0; i < scatterGroup.children.length; i++) {
+        const container = scatterGroup.children[i];
+        const ud = container?.userData;
+        if (ud?.__scatterHostFollower && ud.__scatterHostObj && ud.__scatterInvHostBase) {
+          syncScatterFollowerToHost(
+            ud.__scatterHostFollower,
+            container,
+            ud.__scatterHostObj,
+            ud.__scatterInvHostBase,
+            THREE
+          );
         }
       }
     }

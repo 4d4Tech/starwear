@@ -4052,6 +4052,68 @@ export default function Studio4D4() {
       }
 
       addPrimitiveGeometry(type, options = {}) {
+        // Multi-layer grouped SVG composition support: build a grouped THREE.Group of positioned colored layers
+        if (options?.mode === 'grouped' && Array.isArray(options.layers) && options.layers.length > 1) {
+          const svgGroup = new THREE.Group();
+          const groupMaterials = [];
+          options.layers.forEach((layer, idx) => {
+            const layerSvg = layer.svg || layer.params?.svg || layer.svgCode || layer.params?.svgCode || layer.svgPath || layer.params?.svgPath;
+            const lp = {
+              ...(layer || {}),
+              ...(layer.params || {}),
+              ...(layerSvg ? { svg: layerSvg, svgCode: layerSvg, svgPath: layerSvg } : {})
+            };
+            let lGeom;
+            try {
+              lGeom = createPrimitiveThreeGeometry('svg', lp, THREE);
+            } catch (err) {
+              console.warn('[Studio4D4] SVG layer geometry error:', err);
+              return;
+            }
+            if (!lGeom) return;
+            const lOpacity = layer.opacity !== undefined ? Number(layer.opacity) : 1.0;
+            const lMat = new THREE.MeshPhysicalMaterial({
+              color: new THREE.Color(layer.color || options.color || '#526373'),
+              roughness: layer.roughness !== undefined ? Number(layer.roughness) : (options.roughness !== undefined ? Number(options.roughness) : 0.35),
+              metalness: layer.metalness !== undefined ? Number(layer.metalness) : (options.metalness !== undefined ? Number(options.metalness) : 0.15),
+              clearcoat: options.clearcoat !== undefined ? Number(options.clearcoat) : 0.0,
+              wireframe: Boolean(layer.wireframe ?? options.wireframe),
+              flatShading: Boolean(layer.flatShading ?? options.flatShading),
+              opacity: lOpacity,
+              transparent: lOpacity < 1.0,
+              side: THREE.DoubleSide
+            });
+            const lMesh = new THREE.Mesh(lGeom, lMat);
+            lMesh.name = layer.name || `SVG Layer ${idx + 1}`;
+            lMesh.castShadow = true;
+            lMesh.receiveShadow = true;
+            lMesh.position.set(Number(layer.relPosX) || 0, Number(layer.relPosY) || 0, Number(layer.relPosZ) || 0);
+            svgGroup.add(lMesh);
+            groupMaterials.push(lMat);
+          });
+
+          if (svgGroup.children.length > 0) {
+            svgGroup.name = options.groupName || options.name || 'SVG Composition';
+            svgGroup.userData = {
+              isGenerated: true,
+              archetype: 'PRIMITIVE_GEOMETRY',
+              primitiveType: 'svg',
+              params: { ...options },
+              fabricProfile: options.profile || 'cotton',
+              materials: {
+                lit: groupMaterials,
+                unlit: groupMaterials,
+                wireframe: groupMaterials
+              }
+            };
+            this.addSceneObject(svgGroup);
+            this.selectObject(svgGroup);
+            this.focusCameraOnScene(svgGroup);
+            this.updateDiagnostics(`Added grouped 3D SVG "${svgGroup.name}" (${svgGroup.children.length} layers).`);
+            return svgGroup;
+          }
+        }
+
         let geometry;
         const svgContent = options.svg || options.params?.svg || options.svgCode || options.params?.svgCode || options.svgPath || options.params?.svgPath;
         const p = {

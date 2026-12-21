@@ -7,6 +7,7 @@ import { createPrimitiveMesh, createPrimitiveThreeGeometry, createPrimitiveMater
 import { create3DTextMesh, loadTypefaceFont } from './text3DHelper.js';
 import { createDefaultMarkerDataUrl } from './markerHelper.js';
 import { AnimationManager } from './AnimationManager.js';
+import { syncAllSceneScatterLayers } from './surfaceScatter.js';
 
 
 // =========================================================================
@@ -5522,6 +5523,7 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-additional-geometrie
                 if (item.flatShading !== undefined) m.flatShading = Boolean(item.flatShading);
                 if (item.opacity !== undefined) {
                   m.opacity = Number(item.opacity);
+                  m.transparent = Boolean(item.transparent) || m.opacity < 1.0 || Number(item.transmission || 0) > 0;
                 }
                 if (item.transmission !== undefined && m.transmission !== undefined) {
                   m.transmission = Number(item.transmission);
@@ -7599,6 +7601,11 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-custom-models']) {
         }
 
         this.syncSceneTargets = this.syncSceneTargets.bind(this);
+        // Zero-frame-lag sync: keep all surface-scatter layers glued to their Host Target Surface
+        // whenever any animation plays, scrubs, resets, or evaluates!
+        this._unsubPostEval = this.manager.onPostEvaluate(() => {
+          syncAllSceneScatterLayers(this.getScopeEl());
+        });
         this.onModelLoaded = () => {
           this.syncSceneTargets();
         };
@@ -8008,6 +8015,10 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-custom-models']) {
           if (window.__starwearAnimationManagers?.[this.data.instanceId || 'primary'] === this.manager) {
             delete window.__starwearAnimationManagers[this.data.instanceId || 'primary'];
           }
+        }
+        if (this._unsubPostEval) {
+          this._unsubPostEval();
+          this._unsubPostEval = null;
         }
         if (this.manager) {
           this.manager.dispose();

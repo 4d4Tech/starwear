@@ -227,6 +227,13 @@ export async function fetchFirestoreTemplates() {
         description: d.description || '',
         tags: Array.isArray(d.tags) ? d.tags : [],
         isHumanoid: !!d.isHumanoid,
+        templateKind: d.templateKind || null,
+        shapeType: d.shapeType || null,
+        hasSvg: Boolean(d.hasSvg),
+        shapeCount: typeof d.shapeCount === 'number' ? d.shapeCount : null,
+        sceneBlueprint: d.sceneBlueprint || null,
+        blueprintUrl: d.blueprintUrl || null,
+        blueprintStoragePath: d.blueprintStoragePath || null,
         source: 'uploaded',
         createdAt: d.createdAt,
         updated: d.updatedAt || d.createdAt
@@ -319,8 +326,48 @@ export async function fetchTemplatesFromBucket() {
   return sorted;
 }
 
+function stripUndefinedDeep(value) {
+  if (value === undefined) return null;
+  if (value === null || typeof value !== 'object') {
+    if (typeof value === 'number' && !Number.isFinite(value)) return 0;
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefinedDeep(item));
+  }
+  const out = {};
+  Object.entries(value).forEach(([k, v]) => {
+    if (v === undefined || typeof v === 'function') return;
+    out[k] = stripUndefinedDeep(v);
+  });
+  return out;
+}
+
 /**
- * Upload a new 3D model template with category, subcategory, and optional thumbnail.
+ * Resolves the editable shape / SVG / shape-group blueprint for a model template.
+ * Returns the inline Firestore blueprint or fetches the external Storage JSON if large.
+ */
+export async function resolveTemplateBlueprint(template) {
+  if (!template) return null;
+  if (template.sceneBlueprint && typeof template.sceneBlueprint === 'object') {
+    return template.sceneBlueprint;
+  }
+  if (template.blueprintUrl) {
+    try {
+      const res = await fetch(template.blueprintUrl);
+      if (res.ok) {
+        return await res.json();
+      }
+    } catch (err) {
+      console.warn('[meshTemplates] Failed to fetch external template blueprint:', err);
+    }
+  }
+  return null;
+}
+
+/**
+ * Upload a new 3D model template with category, subcategory, optional thumbnail,
+ * and optional editable shape/SVG/group sceneBlueprint.
  * Saves to Firebase Storage and registers in Firestore model_templates.
  */
 export async function uploadModelTemplate({
@@ -332,6 +379,7 @@ export async function uploadModelTemplate({
   description = '',
   tags = [],
   isHumanoid = false,
+  sceneBlueprint = null,
   onProgress = () => {}
 }) {
   if (!file) throw new Error('No 3D model file provided for upload.');
@@ -385,6 +433,37 @@ export async function uploadModelTemplate({
     thumbnailUrl = await getDownloadURL(thumbStorageRef);
   }
 
+  // 2.5. Persist editable shape / SVG / group blueprint (inline in Firestore or Storage JSON if >500KB)
+  let inlineSceneBlueprint = null;
+  let blueprintUrl = null;
+  let blueprintStoragePath = null;
+  let templateKind = null;
+  let shapeType = null;
+  let hasSvg = false;
+  let shapeCount = null;
+
+  if (sceneBlueprint && typeof sceneBlueprint === 'object' && (sceneBlueprint.kind === 'shape' || sceneBlueprint.kind === 'group')) {
+    const cleanBlueprint = stripUndefinedDeep(sceneBlueprint);
+    templateKind = cleanBlueprint.kind;
+    shapeType = cleanBlueprint.shapeType || null;
+    hasSvg = Boolean(cleanBlueprint.hasSvg);
+    shapeCount = typeof cleanBlueprint.shapeCount === 'number'
+      ? cleanBlueprint.shapeCount
+      : (cleanBlueprint.kind === 'shape' ? 1 : (Array.isArray(cleanBlueprint.shapes) ? cleanBlueprint.shapes.length : 0));
+
+    const serialized = JSON.stringify(cleanBlueprint);
+    if (serialized.length <= 500000) {
+      inlineSceneBlueprint = cleanBlueprint;
+    } else {
+      onProgress({ step: 'BLUEPRINT_UPLOAD', progress: 84, message: 'Uploading editable shape blueprint...' });
+      blueprintStoragePath = `model_templates/blueprints/${timestamp}_${templateId}.json`;
+      const bpRef = ref(storage, blueprintStoragePath);
+      const bpBlob = new Blob([serialized], { type: 'application/json' });
+      await uploadBytes(bpRef, bpBlob);
+      blueprintUrl = await getDownloadURL(bpRef);
+    }
+  }
+
   // 3. Save Document in Firestore `model_templates`
   onProgress({ step: 'SAVING_METADATA', progress: 90, message: 'Registering in Studio 4D*4 catalog...' });
   const tagList = Array.isArray(tags)
@@ -409,6 +488,12 @@ export async function uploadModelTemplate({
     description: description.trim(),
     tags: tagList,
     isHumanoid: Boolean(isHumanoid),
+    ...(templateKind ? { templateKind } : {}),
+    ...(shapeType ? { shapeType } : {}),
+    ...(hasSvg ? { hasSvg: true } : {}),
+    ...(shapeCount !== null ? { shapeCount } : {}),
+    ...(inlineSceneBlueprint ? { sceneBlueprint: inlineSceneBlueprint } : {}),
+    ...(blueprintUrl ? { blueprintUrl, blueprintStoragePath } : {}),
     source: 'uploaded',
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString()
@@ -567,6 +652,16 @@ export async function deleteModelTemplate(template) {
       await deleteObject(thumbRef);
     } catch (err) {
       console.warn('Could not delete thumbnail image from storage:', err);
+    }
+  }
+
+  // 3.5. Delete external editable shape blueprint JSON if stored separately
+  if (template.blueprintStoragePath) {
+    try {
+      const bpRef = ref(storage, template.blueprintStoragePath);
+      await deleteObject(bpRef);
+    } catch (err) {
+      console.warn('Could not delete template blueprint from storage:', err);
     }
   }
 

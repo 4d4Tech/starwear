@@ -1,15 +1,21 @@
 /* eslint-disable react/prop-types */
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useMemo } from 'react';
 import * as THREE from 'three';
-import { SVGLoader } from 'three/examples/jsm/loaders/SVGLoader.js';
 import {
   MATERIAL_PRESETS,
   COLOR_SWATCHES,
   INFLATION_PROFILES,
   createPrimitiveThreeGeometry
 } from '../utils/geometryHelper';
+import {
+  COMPLEX_SVG_PRESETS,
+  SVG_GROUPING_MODES,
+  SVG_RELIEF_STYLES,
+  decomposeSvgTo3DLayers
+} from '../utils/svg3DComposer';
 
-export const SAMPLE_SVG_PRESETS = [
+const SAMPLE_SVG_PRESETS = [
+  ...COMPLEX_SVG_PRESETS,
   {
     id: 'star',
     name: '5-Point Star',
@@ -33,12 +39,6 @@ export const SAMPLE_SVG_PRESETS = [
     name: 'Shield Badge',
     icon: 'security',
     code: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">\n  <path d="M50 5 L85 20 C85 60 50 95 50 95 C50 95 15 60 15 20 Z" fill="#38bdf8"/>\n</svg>`
-  },
-  {
-    id: 'diamond',
-    name: 'Diamond',
-    icon: 'diamond',
-    code: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">\n  <polygon points="50,5 92,35 50,95 8,35" fill="#a855f7"/>\n</svg>`
   },
   {
     id: 'crown',
@@ -66,21 +66,37 @@ export default function PasteSvgModal({
   onAddShape,
   appInstance,
   initialSvgCode = '',
-  initialColor = '#38bdf8'
+  initialColor = '#38bdf8',
+  isEditingExisting = false
 }) {
   const [svgCode, setSvgCode] = useState(initialSvgCode || SAMPLE_SVG_PRESETS[0].code);
-  const [shapeName, setShapeName] = useState('SVG Shape');
-  const [extrudeDepth, setExtrudeDepth] = useState(0.18);
+  const [shapeName, setShapeName] = useState(initialSvgCode ? 'SVG Composition' : SAMPLE_SVG_PRESETS[0].name);
+
+  // Multi-Layer 3D Composition Settings
+  const [conversionMode, setConversionMode] = useState(isEditingExisting ? 'single' : 'grouped'); // 'grouped' | 'single'
+  const [groupingMode, setGroupingMode] = useState('smart'); // 'smart' | 'color' | 'element'
+  const [reliefStyle, setReliefStyle] = useState('layered'); // 'layered' | 'plaque' | 'floating' | 'doubleSided' | 'flat'
+  const [layerStepZ, setLayerStepZ] = useState(0.028);
+  const [includeStrokes, setIncludeStrokes] = useState(true);
+  const [skipBackground, setSkipBackground] = useState(false);
+  const [useOriginalColors, setUseOriginalColors] = useState(true);
+  const [autoGroupInScene, setAutoGroupInScene] = useState(true);
+
+  // Per-layer user overrides (visibility & custom color keyed by layer index)
+  const [layerOverrides, setLayerOverrides] = useState({});
+
+  // Extrusion, Bevel & Inflate Parameters
+  const [extrudeDepth, setExtrudeDepth] = useState(0.14);
   const [targetSize, setTargetSize] = useState(1.0);
   const [bevelEnabled, setBevelEnabled] = useState(true);
-  const [bevelThickness, setBevelThickness] = useState(0.02);
-  const [bevelSize, setBevelSize] = useState(0.015);
-  const [bevelSegments, setBevelSegments] = useState(4);
+  const [bevelThickness, setBevelThickness] = useState(0.015);
+  const [bevelSize, setBevelSize] = useState(0.012);
+  const [bevelSegments, setBevelSegments] = useState(3);
   const [shapeInflateEnabled, setShapeInflateEnabled] = useState(false);
-  const [inflateAmount, setInflateAmount] = useState(0.14);
+  const [inflateAmount, setInflateAmount] = useState(0.12);
   const [inflateProfile, setInflateProfile] = useState('elliptic');
   const [inflateSmoothPasses, setInflateSmoothPasses] = useState(2);
-  const [curveSegments, setCurveSegments] = useState(24);
+  const curveSegments = 20;
   const [invertY, setInvertY] = useState(true);
 
   // Material & Appearance
@@ -91,9 +107,9 @@ export default function PasteSvgModal({
   const [isWireframe, setIsWireframe] = useState(false);
   const [isFlatShading, setIsFlatShading] = useState(false);
 
-  // Validation State
-  const [validationInfo, setValidationInfo] = useState({ isValid: false, pathCount: 0, error: null });
   const [copyFeedback, setCopyFeedback] = useState(false);
+  const [autoSpinPreview, setAutoSpinPreview] = useState(true);
+  const svgFileInputRef = useRef(null);
 
   // 3D Canvas Reference
   const previewCanvasRef = useRef(null);
@@ -101,11 +117,16 @@ export default function PasteSvgModal({
     isOrbiting: false,
     lastX: 0,
     lastY: 0,
-    yaw: 0.4,
-    pitch: 0.35,
-    dist: 2.2,
+    yaw: 0.45,
+    pitch: 0.28,
+    dist: 2.15,
     autoRotate: true
   });
+
+  // Sync autoRotate toggle into ref
+  useEffect(() => {
+    orbitStateRef.current.autoRotate = autoSpinPreview;
+  }, [autoSpinPreview]);
 
   // Sync initial code if prop changes
   useEffect(() => {
@@ -114,71 +135,70 @@ export default function PasteSvgModal({
     }
   }, [initialSvgCode]);
 
-  // Validate SVG on Code Change
+  // Reset per-layer overrides whenever raw SVG or grouping changes
   useEffect(() => {
-    const raw = (svgCode || '').trim();
-    if (!raw) {
-      setValidationInfo({ isValid: false, pathCount: 0, error: 'SVG code is empty.' });
-      return;
-    }
+    setLayerOverrides({});
+  }, [svgCode, groupingMode, includeStrokes, skipBackground]);
 
-    try {
-      let clean = raw;
-      const svgTagIdx = clean.toLowerCase().indexOf('<svg');
-      if (svgTagIdx !== -1) {
-        clean = clean.slice(svgTagIdx);
-        const closeIdx = clean.toLowerCase().lastIndexOf('</svg>');
-        if (closeIdx !== -1) {
-          clean = clean.slice(0, closeIdx + 6);
-        }
-      }
-      let xml = clean;
-      if (!clean.toLowerCase().startsWith('<svg')) {
-        if (clean.startsWith('<')) {
-          xml = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">${clean}</svg>`;
-        } else {
-          xml = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000"><path d="${clean}" /></svg>`;
-        }
-      }
+  // Smart Multi-Layer Decomposition
+  const decomposition = useMemo(() => {
+    return decomposeSvgTo3DLayers(svgCode, {
+      targetSize,
+      baseDepth: extrudeDepth,
+      layerStepZ,
+      reliefStyle,
+      groupingMode,
+      includeStrokes,
+      skipBackground,
+      invertY,
+      bevelEnabled,
+      bevelThickness,
+      bevelSize,
+      bevelSegments,
+      curveSegments,
+      fallbackColor: selectedColor
+    });
+  }, [
+    svgCode,
+    targetSize,
+    extrudeDepth,
+    layerStepZ,
+    reliefStyle,
+    groupingMode,
+    includeStrokes,
+    skipBackground,
+    invertY,
+    bevelEnabled,
+    bevelThickness,
+    bevelSize,
+    bevelSegments,
+    curveSegments,
+    selectedColor
+  ]);
 
-      const loader = new SVGLoader();
-      const svgData = loader.parse(xml);
-      if (!svgData || !svgData.paths || svgData.paths.length === 0) {
-        setValidationInfo({ isValid: false, pathCount: 0, error: 'No vector paths or shapes found in code.' });
-        return;
-      }
+  // Effective layers after applying user per-layer overrides (visibility / color / depth)
+  const resolvedLayers = useMemo(() => {
+    return (decomposition.layers || []).map((layer) => {
+      const ovr = layerOverrides[layer.index] || {};
+      const effectiveEnabled = ovr.enabled !== undefined ? ovr.enabled : true;
+      const effectiveColor = ovr.color || (useOriginalColors ? layer.color : selectedColor);
+      const effectiveDepth = ovr.depth !== undefined ? Number(ovr.depth) : layer.depth;
+      return {
+        ...layer,
+        effectiveEnabled,
+        effectiveColor,
+        effectiveDepth
+      };
+    });
+  }, [decomposition.layers, layerOverrides, useOriginalColors, selectedColor]);
 
-      let totalShapes = 0;
-      svgData.paths.forEach((p) => {
-        const sh = SVGLoader.createShapes(p);
-        if (sh && sh.length > 0) totalShapes += sh.length;
-      });
+  const activeEnabledLayers = useMemo(
+    () => resolvedLayers.filter((l) => l.effectiveEnabled),
+    [resolvedLayers]
+  );
 
-      if (totalShapes === 0) {
-        // Check subpaths
-        let subCount = 0;
-        svgData.paths.forEach((p) => {
-          if (p.subPaths && p.subPaths.length > 0) subCount += p.subPaths.length;
-        });
-        if (subCount > 0) {
-          totalShapes = subCount;
-        }
-      }
-
-      if (totalShapes === 0) {
-        setValidationInfo({ isValid: false, pathCount: 0, error: 'Could not resolve closed contours or shapes.' });
-      } else {
-        setValidationInfo({
-          isValid: true,
-          pathCount: svgData.paths.length,
-          shapeCount: totalShapes,
-          error: null
-        });
-      }
-    } catch (err) {
-      setValidationInfo({ isValid: false, pathCount: 0, error: err.message || 'SVG parse error.' });
-    }
-  }, [svgCode]);
+  const isEffectiveGroupedMode =
+    !isEditingExisting && conversionMode === 'grouped' && activeEnabledLayers.length > 1;
 
   // Handle Material Preset Switch
   const handleSelectMaterialPreset = (presetId) => {
@@ -190,7 +210,7 @@ export default function PasteSvgModal({
     }
   };
 
-  // Handle Paste from Clipboard Action
+  // Handle Paste from Clipboard
   const handlePasteFromClipboard = async () => {
     try {
       if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
@@ -211,7 +231,24 @@ export default function PasteSvgModal({
     }
   };
 
-  // Live 3D WebGL Viewport Renderer Effect
+  // Handle .svg File Upload
+  const handleSvgFileUpload = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const content = typeof reader.result === 'string' ? reader.result.trim() : '';
+      if (content) {
+        setSvgCode(content);
+        const cleanFileName = file.name.replace(/\.svg$/i, '').replace(/[_-]+/g, ' ').trim();
+        if (cleanFileName) setShapeName(cleanFileName);
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  // Live Multi-Layer 3D WebGL Viewport Renderer Effect
   useEffect(() => {
     if (!isOpen) return;
     const canvas = previewCanvasRef.current;
@@ -219,10 +256,10 @@ export default function PasteSvgModal({
 
     let renderer = null;
     let animId = null;
-    let currentMesh = null;
+    let previewRoot = null;
 
     try {
-      const width = canvas.clientWidth || 320;
+      const width = canvas.clientWidth || 360;
       const height = canvas.clientHeight || 260;
 
       renderer = new THREE.WebGLRenderer({
@@ -235,71 +272,125 @@ export default function PasteSvgModal({
       renderer.setSize(width, height, false);
       renderer.shadowMap.enabled = true;
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      if (THREE.SRGBColorSpace) {
+        renderer.outputColorSpace = THREE.SRGBColorSpace;
+      }
 
       const scene = new THREE.Scene();
-      const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 50);
+      const camera = new THREE.PerspectiveCamera(40, width / height, 0.05, 50);
 
-      // Environment & Lights
-      const ambientLight = new THREE.AmbientLight(0xffffff, 0.85);
+      // Balanced Studio Lighting
+      const ambientLight = new THREE.AmbientLight(0xffffff, 0.95);
       scene.add(ambientLight);
 
       const mainDirLight = new THREE.DirectionalLight(0xffffff, 2.2);
-      mainDirLight.position.set(3, 5, 4);
+      mainDirLight.position.set(3, 5, 5);
       mainDirLight.castShadow = true;
       scene.add(mainDirLight);
 
-      const rimLight = new THREE.DirectionalLight(0x38bdf8, 1.2);
-      rimLight.position.set(-4, -2, -3);
+      const rimLight = new THREE.DirectionalLight(0x38bdf8, 1.1);
+      rimLight.position.set(-4, -2, -4);
       scene.add(rimLight);
 
-      const fillLight = new THREE.DirectionalLight(0xa855f7, 0.9);
-      fillLight.position.set(0, -4, 3);
+      const fillLight = new THREE.DirectionalLight(0xa855f7, 0.85);
+      fillLight.position.set(-2, 3, 4);
       scene.add(fillLight);
 
-      // Grid Backdrop
+      // Subtle Grid Backdrop
       const grid = new THREE.GridHelper(3, 12, 0x334155, 0x1e293b);
-      grid.position.y = -0.7;
+      grid.position.y = -0.68;
       scene.add(grid);
 
-      // Construct Extruded Mesh from SVG (with Round Bevel + optional Inflate)
-      const geom = createPrimitiveThreeGeometry('svg', {
-        svg: svgCode,
-        depth: extrudeDepth,
-        targetSize: targetSize,
-        bevelEnabled: bevelEnabled,
-        bevelThickness: bevelThickness,
-        bevelSize: bevelSize,
-        bevelSegments: bevelSegments,
-        curveSegments: curveSegments,
-        invertY: invertY,
-        autoScale: true,
-        shapeInflateEnabled: shapeInflateEnabled,
-        inflateAmount: inflateAmount,
-        inflateProfile: inflateProfile,
-        inflateSmoothPasses: inflateSmoothPasses,
-        inflateResolution: 16
-      }, THREE);
+      previewRoot = new THREE.Group();
 
-      if (geom) {
-        const mat = new THREE.MeshPhysicalMaterial({
-          color: new THREE.Color(selectedColor),
-          roughness,
-          metalness,
-          wireframe: isWireframe,
-          flatShading: isFlatShading,
-          side: THREE.DoubleSide
-        });
+      if (decomposition.isValid && activeEnabledLayers.length > 0) {
+        if (conversionMode === 'grouped' && !isEditingExisting) {
+          // Render EVERY enabled layer in its true SVG color, exact XY offset, and stepped 3D Z-relief!
+          activeEnabledLayers.forEach((layer) => {
+            const geom = createPrimitiveThreeGeometry('svg', {
+              svg: layer.canonicalSvg,
+              depth: layer.effectiveDepth,
+              scaleFactor: layer.scaleFactor,
+              autoScale: false,
+              targetSize: null,
+              bevelEnabled: layer.bevelEnabled,
+              bevelThickness: layer.bevelThickness,
+              bevelSize: layer.bevelSize,
+              bevelSegments: layer.bevelSegments,
+              curveSegments,
+              invertY,
+              shapeInflateEnabled,
+              inflateAmount,
+              inflateProfile,
+              inflateSmoothPasses,
+              inflateResolution: 14
+            }, THREE);
 
-        currentMesh = new THREE.Mesh(geom, mat);
-        currentMesh.castShadow = true;
-        currentMesh.receiveShadow = true;
-        scene.add(currentMesh);
+            if (geom) {
+              const mat = new THREE.MeshPhysicalMaterial({
+                color: new THREE.Color(layer.effectiveColor),
+                roughness,
+                metalness,
+                opacity: layer.opacity,
+                transparent: layer.opacity < 0.99,
+                wireframe: isWireframe,
+                flatShading: isFlatShading,
+                side: THREE.DoubleSide
+              });
+              const mesh = new THREE.Mesh(geom, mat);
+              mesh.position.set(layer.relPosX, layer.relPosY, layer.relPosZ);
+              mesh.castShadow = true;
+              mesh.receiveShadow = true;
+              previewRoot.add(mesh);
+            }
+          });
+        } else {
+          // Single Merged Shape preview
+          const geom = createPrimitiveThreeGeometry('svg', {
+            svg: svgCode,
+            depth: extrudeDepth,
+            targetSize,
+            bevelEnabled,
+            bevelThickness,
+            bevelSize,
+            bevelSegments,
+            curveSegments,
+            invertY,
+            autoScale: true,
+            shapeInflateEnabled,
+            inflateAmount,
+            inflateProfile,
+            inflateSmoothPasses,
+            inflateResolution: 16
+          }, THREE);
+
+          if (geom) {
+            const singleColor =
+              useOriginalColors && activeEnabledLayers[0]?.effectiveColor
+                ? activeEnabledLayers[0].effectiveColor
+                : selectedColor;
+            const mat = new THREE.MeshPhysicalMaterial({
+              color: new THREE.Color(singleColor),
+              roughness,
+              metalness,
+              wireframe: isWireframe,
+              flatShading: isFlatShading,
+              side: THREE.DoubleSide
+            });
+            const mesh = new THREE.Mesh(geom, mat);
+            mesh.castShadow = true;
+            mesh.receiveShadow = true;
+            previewRoot.add(mesh);
+          }
+        }
       }
+
+      scene.add(previewRoot);
 
       const st = orbitStateRef.current;
       const updateCamera = () => {
         if (st.autoRotate && !st.isOrbiting) {
-          st.yaw += 0.006;
+          st.yaw += 0.0055;
         }
         const x = st.dist * Math.sin(st.yaw) * Math.cos(st.pitch);
         const y = st.dist * Math.sin(st.pitch);
@@ -319,6 +410,7 @@ export default function PasteSvgModal({
       const onPointerDown = (e) => {
         st.isOrbiting = true;
         st.autoRotate = false;
+        setAutoSpinPreview(false);
         st.lastX = e.clientX;
         st.lastY = e.clientY;
       };
@@ -354,9 +446,14 @@ export default function PasteSvgModal({
         window.removeEventListener('pointerup', onPointerUp);
         canvas.removeEventListener('wheel', onWheel);
 
-        if (currentMesh) {
-          if (currentMesh.geometry) currentMesh.geometry.dispose();
-          if (currentMesh.material) currentMesh.material.dispose();
+        if (previewRoot) {
+          previewRoot.traverse((child) => {
+            if (child.geometry) child.geometry.dispose();
+            if (child.material) {
+              if (Array.isArray(child.material)) child.material.forEach((m) => m.dispose());
+              else child.material.dispose();
+            }
+          });
         }
         renderer.dispose();
       };
@@ -365,6 +462,10 @@ export default function PasteSvgModal({
     }
   }, [
     isOpen,
+    decomposition.isValid,
+    activeEnabledLayers,
+    conversionMode,
+    isEditingExisting,
     svgCode,
     extrudeDepth,
     targetSize,
@@ -378,6 +479,7 @@ export default function PasteSvgModal({
     inflateSmoothPasses,
     curveSegments,
     invertY,
+    useOriginalColors,
     selectedColor,
     roughness,
     metalness,
@@ -387,45 +489,114 @@ export default function PasteSvgModal({
 
   if (!isOpen) return null;
 
-  // Handle Commit to Scene
+  // Handle Commit to Scene (Supports both Grouped Multi-Layer 3D SVG & Single Merged Shape!)
   const handleAddShapeToScene = () => {
-    if (!validationInfo.isValid) return;
+    if (!decomposition.isValid || activeEnabledLayers.length === 0) return;
 
-    const payload = {
-      type: 'svg',
-      name: shapeName.trim() || 'SVG Shape',
-      params: {
-        svg: svgCode.trim(),
-        svgCode: svgCode.trim(),
-        svgPath: svgCode.trim(),
-        depth: Number(extrudeDepth),
-        targetSize: Number(targetSize),
-        autoScale: true,
-        bevelEnabled: Boolean(bevelEnabled),
-        bevelThickness: Number(bevelThickness),
-        bevelSize: Number(bevelSize),
-        bevelSegments: Number(bevelSegments),
-        roundBevelEnabled: Boolean(bevelEnabled),
-        roundBevelRadius: Number(bevelSize),
-        roundBevelSegments: Number(bevelSegments),
-        shapeInflateEnabled: Boolean(shapeInflateEnabled),
-        inflateAmount: Number(inflateAmount),
-        inflateProfile: inflateProfile,
-        inflateSmoothPasses: Number(inflateSmoothPasses),
-        inflateResolution: 16,
-        curveSegments: Number(curveSegments),
-        invertY: Boolean(invertY)
-      },
-      svg: svgCode.trim(),
-      svgCode: svgCode.trim(),
-      svgPath: svgCode.trim(),
-      color: selectedColor,
-      preset: materialPreset,
-      roughness: Number(roughness),
-      metalness: Number(metalness),
-      wireframe: Boolean(isWireframe),
-      flatShading: Boolean(isFlatShading)
+    const baseName = shapeName.trim() || 'SVG Composition';
+
+    const buildSingleFallbackPayload = () => {
+      const singleLayer = activeEnabledLayers.length === 1 ? activeEnabledLayers[0] : null;
+      const singleColor =
+        useOriginalColors && singleLayer?.effectiveColor
+          ? singleLayer.effectiveColor
+          : selectedColor;
+      const singleSvg = singleLayer ? singleLayer.canonicalSvg : svgCode.trim();
+      return {
+        type: 'svg',
+        mode: 'single',
+        name: baseName,
+        params: {
+          svg: singleSvg,
+          svgCode: singleSvg,
+          svgPath: singleSvg,
+          depth: Number(singleLayer ? singleLayer.effectiveDepth : extrudeDepth),
+          ...(singleLayer
+            ? { scaleFactor: singleLayer.scaleFactor, autoScale: false, targetSize: null }
+            : { targetSize: Number(targetSize), autoScale: true }),
+          bevelEnabled: Boolean(singleLayer ? singleLayer.bevelEnabled : bevelEnabled),
+          bevelThickness: Number(singleLayer ? singleLayer.bevelThickness : bevelThickness),
+          bevelSize: Number(singleLayer ? singleLayer.bevelSize : bevelSize),
+          bevelSegments: Number(bevelSegments),
+          roundBevelEnabled: Boolean(bevelEnabled),
+          roundBevelRadius: Number(bevelSize),
+          roundBevelSegments: Number(bevelSegments),
+          shapeInflateEnabled: Boolean(shapeInflateEnabled),
+          inflateAmount: Number(inflateAmount),
+          inflateProfile,
+          inflateSmoothPasses: Number(inflateSmoothPasses),
+          inflateResolution: 16,
+          curveSegments: Number(curveSegments),
+          invertY: Boolean(invertY)
+        },
+        svg: singleSvg,
+        svgCode: singleSvg,
+        svgPath: singleSvg,
+        color: singleColor,
+        opacity: singleLayer ? singleLayer.opacity : 1.0,
+        preset: materialPreset,
+        roughness: Number(roughness),
+        metalness: Number(metalness),
+        wireframe: Boolean(isWireframe),
+        flatShading: Boolean(isFlatShading)
+      };
     };
+
+    let payload;
+    if (isEffectiveGroupedMode) {
+      const fallbackSingle = buildSingleFallbackPayload();
+      payload = {
+        ...fallbackSingle,
+        mode: 'grouped',
+        autoGroup: Boolean(autoGroupInScene),
+        groupName: baseName,
+        reliefStyle,
+        groupingMode,
+        layers: activeEnabledLayers.map((l) => ({
+          type: 'svg',
+          name: `${baseName} — ${l.name}`,
+          shortName: l.name,
+          params: {
+            svg: l.canonicalSvg,
+            svgCode: l.canonicalSvg,
+            svgPath: l.canonicalSvg,
+            depth: Number(l.effectiveDepth),
+            scaleFactor: l.scaleFactor,
+            autoScale: false,
+            targetSize: null,
+            bevelEnabled: Boolean(l.bevelEnabled),
+            bevelThickness: Number(l.bevelThickness),
+            bevelSize: Number(l.bevelSize),
+            bevelSegments: Number(l.bevelSegments),
+            roundBevelEnabled: Boolean(l.bevelEnabled),
+            roundBevelRadius: Number(l.bevelSize),
+            roundBevelSegments: Number(l.bevelSegments),
+            shapeInflateEnabled: Boolean(shapeInflateEnabled),
+            inflateAmount: Number(inflateAmount),
+            inflateProfile,
+            inflateSmoothPasses: Number(inflateSmoothPasses),
+            inflateResolution: 16,
+            curveSegments: Number(curveSegments),
+            invertY: Boolean(invertY)
+          },
+          svg: l.canonicalSvg,
+          svgCode: l.canonicalSvg,
+          svgPath: l.canonicalSvg,
+          color: l.effectiveColor,
+          opacity: l.opacity,
+          preset: materialPreset,
+          roughness: Number(roughness),
+          metalness: Number(metalness),
+          wireframe: Boolean(isWireframe),
+          flatShading: Boolean(isFlatShading),
+          relPosX: l.relPosX,
+          relPosY: l.relPosY,
+          relPosZ: l.relPosZ
+        }))
+      };
+    } else {
+      payload = buildSingleFallbackPayload();
+    }
 
     if (typeof onAddShape === 'function') {
       onAddShape(payload);
@@ -440,8 +611,8 @@ export default function PasteSvgModal({
 
   return (
     <div className="fixed inset-0 z-[160] flex items-center justify-center p-2 sm:p-4 bg-black/85 backdrop-blur-md animate-fade-in text-slate-100 font-sans">
-      <div className="bg-slate-900 border border-slate-700/80 rounded-2xl w-full max-w-5xl max-h-[94vh] flex flex-col shadow-2xl overflow-hidden">
-        
+      <div className="bg-slate-900 border border-slate-700/80 rounded-2xl w-full max-w-6xl max-h-[94vh] flex flex-col shadow-2xl overflow-hidden">
+
         {/* Header */}
         <div className="p-4 sm:p-5 border-b border-slate-800 flex items-center justify-between bg-gradient-to-r from-purple-950/50 via-indigo-950/40 to-slate-900">
           <div className="flex items-center gap-3">
@@ -449,16 +620,16 @@ export default function PasteSvgModal({
               <span className="material-symbols-outlined text-2xl">code_blocks</span>
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <h3 className="font-bold text-base tracking-wide text-white">
-                  Paste SVG to 3D Shape
+                  Paste SVG to 3D Composition
                 </h3>
                 <span className="text-[10px] bg-purple-500/20 text-purple-300 border border-purple-500/30 font-mono px-2 py-0.5 rounded-full font-bold">
-                  VECTOR SYNTHESIZER
+                  MULTI-LAYER 3D SYNTHESIZER
                 </span>
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
-                Paste any 2D SVG markup or vector path to extrude into an interactive 3D physical mesh with custom depth, bevels & materials.
+                Converts complex multi-color, gradient &amp; stroked SVGs into separate grouped 3D relief layers with full color, depth &amp; bevels.
               </p>
             </div>
           </div>
@@ -471,11 +642,11 @@ export default function PasteSvgModal({
           </button>
         </div>
 
-        {/* Quick Sample Presets Bar */}
+        {/* Quick Sample Presets & Upload/Paste Bar */}
         <div className="px-5 py-2.5 bg-slate-950 border-b border-slate-800 flex items-center gap-2 overflow-x-auto no-scrollbar">
           <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 shrink-0 flex items-center gap-1">
             <span className="material-symbols-outlined text-xs text-purple-400">auto_awesome</span>
-            <span>Sample Presets:</span>
+            <span>Presets:</span>
           </span>
           {SAMPLE_SVG_PRESETS.map((preset) => (
             <button
@@ -483,15 +654,38 @@ export default function PasteSvgModal({
               type="button"
               onClick={() => {
                 setSvgCode(preset.code);
-                setShapeName(`SVG ${preset.name}`);
+                setShapeName(preset.name);
               }}
-              className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white transition-all flex items-center gap-1.5 shrink-0 cursor-pointer"
+              className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition-all flex items-center gap-1.5 shrink-0 cursor-pointer ${
+                preset.isComplex
+                  ? 'bg-indigo-950/60 hover:bg-indigo-900/70 border-indigo-500/40 text-indigo-200 hover:text-white'
+                  : 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-300 hover:text-white'
+              }`}
+              title={preset.isComplex ? `Multi-layer 3D SVG sample: ${preset.name}` : `Single-shape SVG sample: ${preset.name}`}
             >
-              <span className="material-symbols-outlined text-sm text-purple-400">{preset.icon}</span>
+              <span className={`material-symbols-outlined text-sm ${preset.isComplex ? 'text-amber-400' : 'text-purple-400'}`}>
+                {preset.icon}
+              </span>
               <span>{preset.name}</span>
             </button>
           ))}
-          <div className="ml-auto shrink-0 flex items-center gap-2">
+          <div className="ml-auto shrink-0 flex items-center gap-1.5">
+            <input
+              ref={svgFileInputRef}
+              type="file"
+              accept=".svg,image/svg+xml"
+              onChange={handleSvgFileUpload}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => svgFileInputRef.current?.click()}
+              className="px-2.5 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer border bg-slate-900 hover:bg-slate-800 text-sky-300 border-sky-500/35 hover:text-white"
+              title="Upload an .svg file from your computer"
+            >
+              <span className="material-symbols-outlined text-sm">upload_file</span>
+              <span>Upload .SVG</span>
+            </button>
             <button
               type="button"
               onClick={handlePasteFromClipboard}
@@ -504,29 +698,31 @@ export default function PasteSvgModal({
               <span className="material-symbols-outlined text-sm">
                 {copyFeedback ? 'check' : 'content_paste'}
               </span>
-              <span>{copyFeedback ? 'Pasted!' : 'Paste from Clipboard'}</span>
+              <span>{copyFeedback ? 'Pasted!' : 'Paste'}</span>
             </button>
           </div>
         </div>
 
-        {/* Main Grid: Code Input & 2D Preview (Left 6 Cols) | 3D Preview & Tuning (Right 6 Cols) */}
+        {/* Main Grid: Code Input, 2D Preview & Layer Inspector (Left 6 Cols) | Live 3D Preview & Tuning (Right 6 Cols) */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-5 grid grid-cols-1 lg:grid-cols-12 gap-5 studio-scroll">
-          
-          {/* Left: SVG Code Textarea & 2D Preview */}
-          <div className="lg:col-span-6 flex flex-col space-y-4">
-            
+
+          {/* Left Column */}
+          <div className="lg:col-span-6 flex flex-col space-y-3.5">
+
             {/* Code Input Box */}
-            <div className="flex flex-col space-y-2 flex-1">
-              <div className="flex items-center justify-between">
+            <div className="flex flex-col space-y-1.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
                 <label className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
                   <span className="material-symbols-outlined text-sm text-purple-400">code</span>
-                  <span>SVG Vector Code / Path</span>
+                  <span>SVG Vector Code</span>
                 </label>
-                <div className="flex items-center gap-2">
-                  {validationInfo.isValid ? (
+                <div className="flex items-center gap-1.5">
+                  {decomposition.isValid ? (
                     <span className="text-[10px] font-mono px-2 py-0.5 rounded-full font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
                       <span className="material-symbols-outlined text-xs">check_circle</span>
-                      <span>Valid ({validationInfo.shapeCount} Shape{validationInfo.shapeCount > 1 ? 's' : ''})</span>
+                      <span>
+                        {activeEnabledLayers.length} {activeEnabledLayers.length === 1 ? 'Layer' : 'Layers'} • {decomposition.totalShapes} {decomposition.totalShapes === 1 ? 'Shape' : 'Shapes'}
+                      </span>
                     </span>
                   ) : (
                     <span className="text-[10px] font-mono px-2 py-0.5 rounded-full font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30 flex items-center gap-1">
@@ -540,25 +736,25 @@ export default function PasteSvgModal({
               <textarea
                 value={svgCode}
                 onChange={(e) => setSvgCode(e.target.value)}
-                placeholder="Paste raw SVG markup here... e.g. <svg ...><path d='...' /></svg> or just <path d='...' /> or plain path coordinates"
-                className="w-full h-48 sm:h-56 p-3 bg-slate-950/90 border border-slate-700/80 rounded-xl font-mono text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500 resize-none transition-all leading-relaxed"
+                placeholder="Paste any SVG markup (<svg>...</svg>), Illustrator/Figma export, <path d='...' />, or raw path data..."
+                className="w-full h-36 sm:h-40 p-3 bg-slate-950/90 border border-slate-700/80 rounded-xl font-mono text-[11px] text-slate-200 placeholder-slate-500 focus:outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500 resize-none transition-all leading-relaxed"
                 spellCheck={false}
               />
 
-              {validationInfo.error && (
-                <div className="p-2.5 bg-rose-950/30 border border-rose-500/30 rounded-lg text-rose-300 text-xs flex items-center gap-2">
+              {decomposition.error && (
+                <div className="p-2 bg-rose-950/30 border border-rose-500/30 rounded-lg text-rose-300 text-xs flex items-center gap-2">
                   <span className="material-symbols-outlined text-sm shrink-0">error</span>
-                  <span className="truncate">{validationInfo.error}</span>
+                  <span className="truncate">{decomposition.error}</span>
                 </div>
               )}
             </div>
 
-            {/* 2D Silhouette Preview Panel */}
+            {/* 2D SVG Reference Preview */}
             <div className="p-3 bg-slate-950/60 border border-slate-800 rounded-xl flex flex-col space-y-2">
               <div className="flex items-center justify-between text-xs text-slate-400">
                 <span className="font-semibold text-slate-300 flex items-center gap-1">
-                  <span className="material-symbols-outlined text-sm text-sky-400">visibility</span>
-                  <span>2D Silhouette Preview</span>
+                  <span className="material-symbols-outlined text-sm text-sky-400">image</span>
+                  <span>2D Original SVG</span>
                 </span>
                 <label className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
                   <input
@@ -571,8 +767,7 @@ export default function PasteSvgModal({
                 </label>
               </div>
 
-              <div className="w-full h-32 sm:h-36 rounded-lg bg-slate-900/90 border border-slate-800/80 flex items-center justify-center p-3 overflow-hidden relative">
-                {/* Subtle Grid Backdrop */}
+              <div className="w-full h-28 rounded-lg bg-slate-900/90 border border-slate-800/80 flex items-center justify-center p-2.5 overflow-hidden relative">
                 <div
                   className="absolute inset-0 opacity-15 pointer-events-none"
                   style={{
@@ -580,9 +775,9 @@ export default function PasteSvgModal({
                     backgroundSize: '16px 16px'
                   }}
                 />
-                {validationInfo.isValid ? (
+                {decomposition.isValid ? (
                   <div
-                    className="max-w-full max-h-full flex items-center justify-center relative z-10 transition-transform"
+                    className="w-full h-full flex items-center justify-center relative z-10 [&_svg]:max-w-full [&_svg]:max-h-full [&_svg]:w-auto [&_svg]:h-auto"
                     style={{ transform: invertY ? 'none' : 'scaleY(-1)' }}
                     dangerouslySetInnerHTML={{ __html: svgCode }}
                   />
@@ -595,70 +790,321 @@ export default function PasteSvgModal({
               </div>
             </div>
 
-            {/* Shape Name Input */}
+            {/* Interactive 3D Composition Layers Breakdown */}
+            {decomposition.isValid && resolvedLayers.length > 0 && (
+              <div className="p-3 bg-slate-950/75 border border-indigo-500/30 rounded-xl space-y-2 flex-1 flex flex-col min-h-0">
+                <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-1.5">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-200 flex items-center gap-1.5">
+                    <span className="material-symbols-outlined text-sm text-indigo-400">layers</span>
+                    <span>3D Composition Layers ({activeEnabledLayers.length}/{resolvedLayers.length})</span>
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {Object.keys(layerOverrides).length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setLayerOverrides({})}
+                        className="text-[10px] text-amber-300 hover:text-white font-mono cursor-pointer"
+                        title="Reset all layer visibility & color overrides"
+                      >
+                        Reset
+                      </button>
+                    )}
+                    <span className="text-[9px] text-slate-400 font-mono">Back → Front</span>
+                  </div>
+                </div>
+
+                <div className="space-y-1 max-h-44 overflow-y-auto pr-1 studio-scroll">
+                  {resolvedLayers.map((layer) => (
+                    <div
+                      key={layer.id}
+                      className={`px-2 py-1.5 rounded-lg border flex items-center justify-between gap-2 text-xs transition-all ${
+                        layer.effectiveEnabled
+                          ? 'bg-slate-900/90 border-slate-800 hover:border-slate-700'
+                          : 'bg-slate-950/50 border-slate-900 opacity-50'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                        <input
+                          type="checkbox"
+                          checked={layer.effectiveEnabled}
+                          onChange={(e) =>
+                            setLayerOverrides((prev) => ({
+                              ...prev,
+                              [layer.index]: { ...(prev[layer.index] || {}), enabled: e.target.checked }
+                            }))
+                          }
+                          className="rounded border-slate-700 text-indigo-500 focus:ring-0 cursor-pointer shrink-0"
+                          title={layer.effectiveEnabled ? 'Hide this 3D layer' : 'Include this 3D layer'}
+                        />
+                        <input
+                          type="color"
+                          value={layer.effectiveColor}
+                          onChange={(e) =>
+                            setLayerOverrides((prev) => ({
+                              ...prev,
+                              [layer.index]: { ...(prev[layer.index] || {}), color: e.target.value }
+                            }))
+                          }
+                          className="w-5 h-5 rounded border border-slate-600 bg-transparent cursor-pointer p-0 shrink-0"
+                          title={`Change color of ${layer.name}`}
+                        />
+                        <span className="text-[9px] font-mono text-slate-500 shrink-0">L{layer.index + 1}</span>
+                        <span className="text-[11px] font-medium text-slate-200 truncate">{layer.name}</span>
+                        {layer.kind === 'stroke' && (
+                          <span className="text-[9px] px-1 py-0.2 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 font-mono shrink-0">
+                            STROKE
+                          </span>
+                        )}
+                        {layer.isBackground && (
+                          <span className="text-[9px] px-1 py-0.2 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-mono shrink-0">
+                            BG
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0 font-mono text-[10px] text-slate-400">
+                        <span title="Layer Z-position">Z:{layer.relPosZ >= 0 ? '+' : ''}{layer.relPosZ.toFixed(2)}</span>
+                        <span className="text-slate-600">|</span>
+                        <span title="Layer thickness">{layer.effectiveDepth.toFixed(2)}m</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* 3D Object / Group Name Input */}
             <div>
               <label className="text-xs font-semibold text-slate-300 block mb-1">
-                3D Object Name
+                {isEffectiveGroupedMode ? '3D Group / Composition Name' : '3D Object Name'}
               </label>
               <input
                 type="text"
                 value={shapeName}
                 onChange={(e) => setShapeName(e.target.value)}
-                placeholder="SVG Shape Name"
+                placeholder="SVG Composition Name"
                 className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-purple-500"
               />
             </div>
 
           </div>
 
-          {/* Right: 3D Live WebGL Interactive Preview & Tuning Controls */}
-          <div className="lg:col-span-6 flex flex-col space-y-4">
-            
+          {/* Right Column: Live 3D Preview + Composition & Extrusion Controls */}
+          <div className="lg:col-span-6 flex flex-col space-y-3.5">
+
             {/* 3D WebGL Viewport Container */}
-            <div className="flex flex-col space-y-2">
+            <div className="flex flex-col space-y-1.5">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
                   <span className="material-symbols-outlined text-sm text-sky-400">view_in_ar</span>
-                  <span>Live 3D Extrusion Viewport</span>
+                  <span>Live 3D Composition Preview</span>
                 </span>
-                <span className="text-[10px] text-slate-400 font-mono">
-                  Drag to rotate • Wheel to zoom
-                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setAutoSpinPreview((v) => !v)}
+                    className={`px-2 py-0.5 rounded text-[10px] font-mono border cursor-pointer transition-colors ${
+                      autoSpinPreview
+                        ? 'bg-sky-500/20 text-sky-300 border-sky-500/40'
+                        : 'bg-slate-900 text-slate-400 border-slate-700 hover:text-white'
+                    }`}
+                  >
+                    {autoSpinPreview ? 'Turntable ON' : 'Turntable OFF'}
+                  </button>
+                  <span className="text-[10px] text-slate-400 font-mono hidden sm:inline">
+                    Drag to orbit • Wheel to zoom
+                  </span>
+                </div>
               </div>
 
-              <div className="w-full h-48 sm:h-56 rounded-xl bg-gradient-to-b from-slate-950 to-slate-900 border border-slate-700/80 relative overflow-hidden shadow-inner group">
+              <div className="w-full h-52 sm:h-60 rounded-xl bg-gradient-to-b from-slate-950 to-slate-900 border border-slate-700/80 relative overflow-hidden shadow-inner">
                 <canvas
                   ref={previewCanvasRef}
                   className="w-full h-full cursor-grab active:cursor-grabbing block"
                 />
-                
-                {/* Viewport Overlay Badge */}
-                <div className="absolute top-2 left-2 pointer-events-none">
-                  <span className="text-[10px] bg-slate-950/80 backdrop-blur-md border border-slate-700/60 text-sky-300 px-2 py-0.5 rounded-full font-mono font-bold">
-                    Three.js WebGL PBR
+
+                {/* Viewport Overlay Badges */}
+                <div className="absolute top-2 left-2 pointer-events-none flex items-center gap-1.5">
+                  <span className="text-[10px] bg-slate-950/85 backdrop-blur-md border border-slate-700/60 text-sky-300 px-2 py-0.5 rounded-full font-mono font-bold">
+                    {isEffectiveGroupedMode ? `Multi-Layer (${activeEnabledLayers.length} Parts)` : 'Single 3D Mesh'}
                   </span>
+                  {isEffectiveGroupedMode && (
+                    <span className="text-[10px] bg-amber-950/85 backdrop-blur-md border border-amber-500/40 text-amber-300 px-2 py-0.5 rounded-full font-mono font-bold">
+                      {SVG_RELIEF_STYLES.find((r) => r.id === reliefStyle)?.label || 'Layered'}
+                    </span>
+                  )}
                 </div>
               </div>
             </div>
 
-            {/* Geometry Extrusion Sliders */}
+            {/* Smart 3D Composition & Relief Mode Card */}
+            {!isEditingExisting && (
+              <div className="p-3.5 bg-indigo-950/20 border border-indigo-500/35 rounded-xl space-y-3">
+                <div className="flex items-center justify-between gap-2 border-b border-indigo-500/20 pb-2">
+                  <span className="text-xs font-bold uppercase tracking-wider text-indigo-200 flex items-center gap-1.5">
+                    <span className="material-symbols-outlined text-sm text-indigo-400">auto_awesome_mosaic</span>
+                    <span>3D Interpretation &amp; Layering</span>
+                  </span>
+
+                  {/* Grouped Layers vs Single Mesh Switch */}
+                  <div className="flex items-center rounded-lg bg-slate-950 border border-slate-800 p-0.5 text-[10px] font-bold">
+                    <button
+                      type="button"
+                      onClick={() => setConversionMode('grouped')}
+                      className={`px-2 py-0.5 rounded-md cursor-pointer transition-colors ${
+                        conversionMode === 'grouped'
+                          ? 'bg-indigo-600 text-white'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Grouped Parts
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConversionMode('single')}
+                      className={`px-2 py-0.5 rounded-md cursor-pointer transition-colors ${
+                        conversionMode === 'single'
+                          ? 'bg-purple-600 text-white'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Single Mesh
+                    </button>
+                  </div>
+                </div>
+
+                {conversionMode === 'grouped' && (
+                  <>
+                    {/* Layer Grouping Strategy */}
+                    <div className="space-y-1">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        Element Decomposition
+                      </span>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {SVG_GROUPING_MODES.map((gm) => (
+                          <button
+                            key={gm.id}
+                            type="button"
+                            onClick={() => setGroupingMode(gm.id)}
+                            title={gm.description}
+                            className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold border flex items-center justify-center gap-1 cursor-pointer transition-all ${
+                              groupingMode === gm.id
+                                ? 'bg-indigo-600/30 border-indigo-400 text-white'
+                                : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-white hover:border-slate-700'
+                            }`}
+                          >
+                            <span className="material-symbols-outlined text-xs text-indigo-300">{gm.icon}</span>
+                            <span className="truncate">{gm.label}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* 3D Relief Style */}
+                    <div className="space-y-1">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        3D Depth &amp; Relief Style
+                      </span>
+                      <div className="grid grid-cols-5 gap-1">
+                        {SVG_RELIEF_STYLES.map((rs) => (
+                          <button
+                            key={rs.id}
+                            type="button"
+                            onClick={() => setReliefStyle(rs.id)}
+                            title={rs.description}
+                            className={`py-1.5 px-1 rounded-lg text-[10px] font-semibold border flex flex-col items-center gap-0.5 cursor-pointer transition-all ${
+                              reliefStyle === rs.id
+                                ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                                : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-white hover:border-slate-700'
+                            }`}
+                          >
+                            <span className="material-symbols-outlined text-xs">{rs.icon}</span>
+                            <span className="truncate max-w-full">{rs.label.split(' ')[0]}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Layer Z Step Slider */}
+                    {reliefStyle !== 'flat' && (
+                      <div className="text-xs">
+                        <div className="flex justify-between text-slate-300 mb-1">
+                          <span>Layer Relief Step (Z Spacing):</span>
+                          <span className="font-mono text-amber-300 font-bold">{(layerStepZ * 100).toFixed(1)}cm</span>
+                        </div>
+                        <input
+                          type="range"
+                          min="0.005"
+                          max="0.14"
+                          step="0.003"
+                          value={layerStepZ}
+                          onChange={(e) => setLayerStepZ(parseFloat(e.target.value))}
+                          className="w-full accent-amber-500 cursor-pointer"
+                        />
+                      </div>
+                    )}
+
+                    {/* Smart SVG Interpretation Toggles */}
+                    <div className="grid grid-cols-2 gap-2 pt-1 border-t border-indigo-500/20 text-[11px] text-slate-300">
+                      <label className="flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={useOriginalColors}
+                          onChange={(e) => setUseOriginalColors(e.target.checked)}
+                          className="rounded border-slate-700 text-indigo-500 focus:ring-0 cursor-pointer"
+                        />
+                        <span>Preserve SVG Colors</span>
+                      </label>
+                      <label className="flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={includeStrokes}
+                          onChange={(e) => setIncludeStrokes(e.target.checked)}
+                          className="rounded border-slate-700 text-sky-500 focus:ring-0 cursor-pointer"
+                        />
+                        <span>Extrude Strokes / Outlines</span>
+                      </label>
+                      <label className="flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={autoGroupInScene}
+                          onChange={(e) => setAutoGroupInScene(e.target.checked)}
+                          className="rounded border-slate-700 text-amber-500 focus:ring-0 cursor-pointer"
+                        />
+                        <span>Wrap in Scene Group</span>
+                      </label>
+                      <label className={`flex items-center gap-1.5 cursor-pointer ${decomposition.hasBackgroundRect ? 'text-amber-300 font-semibold' : ''}`}>
+                        <input
+                          type="checkbox"
+                          checked={skipBackground}
+                          onChange={(e) => setSkipBackground(e.target.checked)}
+                          className="rounded border-slate-700 text-amber-500 focus:ring-0 cursor-pointer"
+                        />
+                        <span>Skip Canvas Background</span>
+                      </label>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            {/* Geometry Extrusion, Bevel & Inflate Controls */}
             <div className="p-3.5 bg-slate-950/70 border border-slate-800 rounded-xl space-y-3">
               <div className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5 border-b border-slate-800 pb-2">
                 <span className="material-symbols-outlined text-sm text-purple-400">tune</span>
-                <span>3D Extrusion Parameters</span>
+                <span>Extrusion, Bevel &amp; Volume</span>
               </div>
 
               <div className="grid grid-cols-2 gap-3 text-xs">
-                {/* Extrusion Depth */}
                 <div>
                   <div className="flex justify-between text-slate-300 mb-1">
-                    <span>Depth:</span>
+                    <span>Base Depth:</span>
                     <span className="font-mono text-purple-300 font-bold">{extrudeDepth.toFixed(2)}m</span>
                   </div>
                   <input
                     type="range"
                     min="0.02"
-                    max="1.5"
+                    max="1.0"
                     step="0.02"
                     value={extrudeDepth}
                     onChange={(e) => setExtrudeDepth(parseFloat(e.target.value))}
@@ -666,10 +1112,9 @@ export default function PasteSvgModal({
                   />
                 </div>
 
-                {/* Target Scale */}
                 <div>
                   <div className="flex justify-between text-slate-300 mb-1">
-                    <span>Scale / Fit:</span>
+                    <span>Overall Size:</span>
                     <span className="font-mono text-purple-300 font-bold">{targetSize.toFixed(1)}m</span>
                   </div>
                   <input
@@ -686,7 +1131,7 @@ export default function PasteSvgModal({
 
               {/* Bevel Settings */}
               <div className="pt-1 border-t border-slate-800/80">
-                <div className="flex items-center justify-between mb-2">
+                <div className="flex items-center justify-between mb-1.5">
                   <label className="flex items-center gap-1.5 text-xs text-slate-200 font-semibold cursor-pointer">
                     <input
                       type="checkbox"
@@ -698,48 +1143,46 @@ export default function PasteSvgModal({
                   </label>
                   {bevelEnabled && (
                     <span className="text-[10px] text-slate-400 font-mono">
-                      Radius: {(bevelSize * 100).toFixed(1)}cm • {bevelSegments} segs
+                      {(bevelSize * 100).toFixed(1)}cm • {bevelSegments} segs
                     </span>
                   )}
                 </div>
 
                 {bevelEnabled && (
-                  <div className="space-y-2 text-xs">
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <div className="flex justify-between text-slate-400 mb-1">
-                          <span>Bevel Thickness:</span>
-                          <span className="font-mono text-slate-300">{bevelThickness.toFixed(3)}</span>
-                        </div>
-                        <input
-                          type="range"
-                          min="0.005"
-                          max="0.12"
-                          step="0.005"
-                          value={bevelThickness}
-                          onChange={(e) => setBevelThickness(parseFloat(e.target.value))}
-                          className="w-full accent-purple-500 cursor-pointer"
-                        />
+                  <div className="grid grid-cols-3 gap-2 text-[11px]">
+                    <div>
+                      <div className="flex justify-between text-slate-400 mb-0.5">
+                        <span>Thickness</span>
+                        <span className="font-mono text-slate-300">{bevelThickness.toFixed(3)}</span>
                       </div>
-                      <div>
-                        <div className="flex justify-between text-slate-400 mb-1">
-                          <span>Bevel Radius:</span>
-                          <span className="font-mono text-slate-300">{bevelSize.toFixed(3)}</span>
-                        </div>
-                        <input
-                          type="range"
-                          min="0.005"
-                          max="0.12"
-                          step="0.005"
-                          value={bevelSize}
-                          onChange={(e) => setBevelSize(parseFloat(e.target.value))}
-                          className="w-full accent-purple-500 cursor-pointer"
-                        />
-                      </div>
+                      <input
+                        type="range"
+                        min="0.003"
+                        max="0.08"
+                        step="0.003"
+                        value={bevelThickness}
+                        onChange={(e) => setBevelThickness(parseFloat(e.target.value))}
+                        className="w-full accent-purple-500 cursor-pointer"
+                      />
                     </div>
                     <div>
-                      <div className="flex justify-between text-slate-400 mb-1">
-                        <span>Bevel Smoothness (Segments):</span>
+                      <div className="flex justify-between text-slate-400 mb-0.5">
+                        <span>Radius</span>
+                        <span className="font-mono text-slate-300">{bevelSize.toFixed(3)}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0.002"
+                        max="0.08"
+                        step="0.002"
+                        value={bevelSize}
+                        onChange={(e) => setBevelSize(parseFloat(e.target.value))}
+                        className="w-full accent-purple-500 cursor-pointer"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex justify-between text-slate-400 mb-0.5">
+                        <span>Smooth</span>
                         <span className="font-mono text-slate-300">{bevelSegments}</span>
                       </div>
                       <input
@@ -766,7 +1209,7 @@ export default function PasteSvgModal({
                       onChange={(e) => setShapeInflateEnabled(e.target.checked)}
                       className="rounded border-slate-700 text-teal-500 focus:ring-0 cursor-pointer"
                     />
-                    <span>Inflate SVG Volume</span>
+                    <span>Inflate 3D Volume (Pillow / Puff)</span>
                   </label>
                   {shapeInflateEnabled && (
                     <span className="text-[10px] text-teal-400 font-mono">
@@ -802,8 +1245,8 @@ export default function PasteSvgModal({
                         </div>
                         <input
                           type="range"
-                          min="-0.2"
-                          max="0.6"
+                          min="-0.15"
+                          max="0.45"
                           step="0.02"
                           value={inflateAmount}
                           onChange={(e) => setInflateAmount(parseFloat(e.target.value))}
@@ -831,14 +1274,18 @@ export default function PasteSvgModal({
               </div>
             </div>
 
-            {/* Material & Appearance Controls */}
-            <div className="p-3.5 bg-slate-950/70 border border-slate-800 rounded-xl space-y-3">
-              <div className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5 border-b border-slate-800 pb-2">
-                <span className="material-symbols-outlined text-sm text-sky-400">palette</span>
-                <span>Material & Surface Presets</span>
+            {/* Material & Surface Presets */}
+            <div className="p-3.5 bg-slate-950/70 border border-slate-800 rounded-xl space-y-2.5">
+              <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+                  <span className="material-symbols-outlined text-sm text-sky-400">palette</span>
+                  <span>Material Finish &amp; Color</span>
+                </span>
+                <span className="text-[10px] text-slate-400 font-mono">
+                  {useOriginalColors ? 'Using SVG Palette' : 'Unified Tint'}
+                </span>
               </div>
 
-              {/* Material Preset Buttons */}
               <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
                 {MATERIAL_PRESETS.map((preset) => (
                   <button
@@ -856,33 +1303,33 @@ export default function PasteSvgModal({
                 ))}
               </div>
 
-              {/* Color Swatches */}
-              <div className="flex items-center gap-2 flex-wrap">
-                <input
-                  type="color"
-                  value={selectedColor}
-                  onChange={(e) => setSelectedColor(e.target.value)}
-                  className="w-7 h-7 rounded-lg border border-slate-700 bg-transparent cursor-pointer p-0.5"
-                  title="Custom color picker"
-                />
-                {COLOR_SWATCHES.map((swatch) => (
-                  <button
-                    key={swatch.hex}
-                    type="button"
-                    onClick={() => setSelectedColor(swatch.hex)}
-                    style={{ backgroundColor: swatch.hex }}
-                    className={`w-6 h-6 rounded-full border transition-transform cursor-pointer ${
-                      selectedColor.toLowerCase() === swatch.hex.toLowerCase()
-                        ? 'ring-2 ring-purple-400 scale-110 border-white'
-                        : 'border-slate-700 hover:scale-105'
-                    }`}
-                    title={swatch.name}
+              {!useOriginalColors && (
+                <div className="flex items-center gap-2 flex-wrap pt-1">
+                  <input
+                    type="color"
+                    value={selectedColor}
+                    onChange={(e) => setSelectedColor(e.target.value)}
+                    className="w-7 h-7 rounded-lg border border-slate-700 bg-transparent cursor-pointer p-0.5"
+                    title="Custom unified color"
                   />
-                ))}
-              </div>
+                  {COLOR_SWATCHES.map((swatch) => (
+                    <button
+                      key={swatch.hex}
+                      type="button"
+                      onClick={() => setSelectedColor(swatch.hex)}
+                      style={{ backgroundColor: swatch.hex }}
+                      className={`w-6 h-6 rounded-full border transition-transform cursor-pointer ${
+                        selectedColor.toLowerCase() === swatch.hex.toLowerCase()
+                          ? 'ring-2 ring-purple-400 scale-110 border-white'
+                          : 'border-slate-700 hover:scale-105'
+                      }`}
+                      title={swatch.name}
+                    />
+                  ))}
+                </div>
+              )}
 
-              {/* Shading Toggles */}
-              <div className="flex items-center gap-4 text-xs text-slate-300 pt-1">
+              <div className="flex items-center gap-4 text-xs text-slate-300 pt-0.5">
                 <label className="flex items-center gap-1.5 cursor-pointer">
                   <input
                     type="checkbox"
@@ -909,17 +1356,21 @@ export default function PasteSvgModal({
         </div>
 
         {/* Footer Actions */}
-        <div className="p-4 sm:p-5 border-t border-slate-800 flex items-center justify-between bg-slate-950">
+        <div className="p-4 sm:p-5 border-t border-slate-800 flex items-center justify-between bg-slate-950 gap-3">
           <div className="text-xs text-slate-400 hidden sm:block">
-            {validationInfo.isValid ? (
-              <span className="text-emerald-400 flex items-center gap-1 font-semibold">
-                <span className="material-symbols-outlined text-sm">check</span>
-                <span>Ready to extrude into 3D scene</span>
+            {decomposition.isValid && activeEnabledLayers.length > 0 ? (
+              <span className="text-emerald-400 flex items-center gap-1.5 font-semibold">
+                <span className="material-symbols-outlined text-sm">check_circle</span>
+                <span>
+                  {isEffectiveGroupedMode
+                    ? `Ready: ${activeEnabledLayers.length} separate colored 3D layers${autoGroupInScene ? ' wrapped in a Scene Group' : ''}`
+                    : 'Ready to extrude into 3D scene'}
+                </span>
               </span>
             ) : (
               <span className="text-amber-400 flex items-center gap-1">
                 <span className="material-symbols-outlined text-sm">info</span>
-                <span>Paste valid SVG code to enable adding to scene</span>
+                <span>Paste valid SVG code with at least 1 enabled layer</span>
               </span>
             )}
           </div>
@@ -934,16 +1385,22 @@ export default function PasteSvgModal({
             </button>
             <button
               type="button"
-              disabled={!validationInfo.isValid}
+              disabled={!decomposition.isValid || activeEnabledLayers.length === 0}
               onClick={handleAddShapeToScene}
               className={`flex-1 sm:flex-none py-2.5 px-6 rounded-xl text-white text-xs font-bold shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-98 ${
-                validationInfo.isValid
+                decomposition.isValid && activeEnabledLayers.length > 0
                   ? 'bg-gradient-to-r from-purple-600 via-indigo-600 to-sky-600 hover:opacity-95 shadow-purple-500/25'
                   : 'bg-slate-800 text-slate-500 cursor-not-allowed border border-slate-700'
               }`}
             >
-              <span className="material-symbols-outlined text-base">add_circle</span>
-              <span>Add 3D SVG Shape to Scene</span>
+              <span className="material-symbols-outlined text-base">
+                {isEffectiveGroupedMode ? 'workspaces' : 'add_circle'}
+              </span>
+              <span>
+                {isEffectiveGroupedMode
+                  ? `Add 3D SVG Group (${activeEnabledLayers.length} Parts)`
+                  : 'Add 3D SVG Shape to Scene'}
+              </span>
             </button>
           </div>
         </div>

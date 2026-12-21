@@ -452,6 +452,7 @@ export class AnimationManager {
 
     this._pingPongDir = 1;
     this._listeners = new Set();
+    this._postEvaluateListeners = new Set();
     this._lastNotifyMs = 0;
     this._revision = 0;
   }
@@ -466,6 +467,25 @@ export class AnimationManager {
       return () => this._listeners.delete(fn);
     }
     return () => {};
+  }
+
+  onPostEvaluate(fn) {
+    if (typeof fn === 'function') {
+      this._postEvaluateListeners.add(fn);
+      return () => this._postEvaluateListeners.delete(fn);
+    }
+    return () => {};
+  }
+
+  _emitPostEvaluate() {
+    if (!this._postEvaluateListeners || this._postEvaluateListeners.size === 0) return;
+    this._postEvaluateListeners.forEach((fn) => {
+      try {
+        fn(this);
+      } catch (err) {
+        console.warn('[AnimationManager] postEvaluate listener error:', err);
+      }
+    });
   }
 
   _notify(force = true) {
@@ -1107,6 +1127,7 @@ export class AnimationManager {
         entry.memberKeys.forEach((mKey) => this.restoreRestPose(mKey));
       }
     }
+    this._emitPostEvaluate();
   }
 
   // ============================================================================
@@ -2518,6 +2539,12 @@ export class AnimationManager {
     const targetInScopeMat = new THREE.Matrix4();
     const finalMat = new THREE.Matrix4();
 
+    const memberObjectsInGroup = new Set();
+    for (let i = 0; i < memberKeys.length; i++) {
+      const me = this.targets.get(memberKeys[i]);
+      if (me?.object) memberObjectsInGroup.add(me.object);
+    }
+
     for (let i = 0; i < memberKeys.length; i++) {
       const mEntry = this.targets.get(memberKeys[i]);
       if (!mEntry || !mEntry.object) continue;
@@ -2526,7 +2553,21 @@ export class AnimationManager {
       }
 
       const mObj = mEntry.object;
-      if (hasTransformTrack) {
+      // Avoid double-transforming a scatter layer when its Host Target Surface is already in this same group
+      // (the scatter layer's host-follower automatically rides along with the host's animated matrix!)
+      let scatterHostAlreadyInGroup = false;
+      if (mEntry.type === 'scatterLayer' && mObj.userData?.__scatterHostObj) {
+        let hCurr = mObj.userData.__scatterHostObj;
+        while (hCurr) {
+          if (memberObjectsInGroup.has(hCurr)) {
+            scatterHostAlreadyInGroup = true;
+            break;
+          }
+          hCurr = hCurr.parent;
+        }
+      }
+
+      if (hasTransformTrack && !scatterHostAlreadyInGroup) {
         const memberHasOwnAnim = mEntry.clips.some((c) => c.enabled && c.action && c._runtimeClip?.tracks?.length > 0);
         if (memberHasOwnAnim) {
           // Compose on top of member's own animated pose (already evaluated in Pass 1!)
@@ -2766,6 +2807,7 @@ export class AnimationManager {
       if (syncActions) this._syncTargetActions(g);
       this._evaluateTargetAtTime(g, timeSec);
     }
+    this._emitPostEvaluate();
   }
 
   play() {
@@ -2999,6 +3041,7 @@ export class AnimationManager {
       evalEntry(groupEntries[i]);
     }
 
+    this._emitPostEvaluate();
     this._notify(false);
   }
 
@@ -3395,5 +3438,6 @@ export class AnimationManager {
     }
     this.pendingConfigs.clear();
     this._listeners.clear();
+    this._postEvaluateListeners.clear();
   }
 }
