@@ -34,16 +34,19 @@ export default function Collections() {
   const [partnerLoading, setPartnerLoading] = useState(true);
   const [partnerError, setPartnerError] = useState('');
 
-  // Unified switcher & filters
+  // Unified switcher, search & filters
   const [activeTab, setActiveTab] = useState('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState('NEWEST');
   const [activeApparelFilter, setActiveApparelFilter] = useState('ALL');
   const [activePartnerCategory, setActivePartnerCategory] = useState('all');
 
   // Shared single 3D Quick-Inspect modal state (at most one ProductViewer mounted)
-  const [previewItem, setPreviewItem] = useState(null);
+  // Shape: { kind: 'partner' | 'apparel', id, title, categoryLabel, modelUrl, videoUrl, config, posterUrl, detailTo, ctaLabel, priceSummary }
+  const [previewEntry, setPreviewEntry] = useState(null);
   const [cartToast, setCartToast] = useState('');
 
+  const heroRef = useRef(null);
   const catalogAnchorRef = useRef(null);
   const previewDialogRef = useRef(null);
   const tabRefs = useRef([]);
@@ -115,19 +118,19 @@ export default function Collections() {
     };
   }, []);
 
-  // Open/close native <dialog> via showModal() whenever previewItem changes
+  // Open/close native <dialog> via showModal() whenever previewEntry changes
   useEffect(() => {
     const dialog = previewDialogRef.current;
     if (!dialog) return;
 
-    if (previewItem) {
+    if (previewEntry) {
       if (!dialog.open) {
         dialog.showModal();
       }
     } else if (dialog.open) {
       dialog.close();
     }
-  }, [previewItem]);
+  }, [previewEntry]);
 
   // Progressive fallback for light-dismiss (`closedby="any"`) on browsers without native closedBy
   useEffect(() => {
@@ -164,17 +167,80 @@ export default function Collections() {
     };
   }, []);
 
+  // Smooth zero-rerender pointer spotlight inside hero banner
+  const handleHeroPointerMove = (e) => {
+    const el = heroRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const xPct = Math.round(((e.clientX - rect.left) / rect.width) * 100);
+    const yPct = Math.round(((e.clientY - rect.top) / rect.height) * 100);
+    el.style.setProperty('--mx', `${xPct}%`);
+    el.style.setProperty('--my', `${yPct}%`);
+  };
+
+  const openPartnerPreview = (item) => {
+    const standardCents = item.pricing?.standardLicenseCents || 4900;
+    const commercialCents = item.pricing?.commercialLicenseCents || 14900;
+    const currency = item.pricing?.currency || 'USD';
+    setPreviewEntry({
+      kind: 'partner',
+      id: item.id,
+      assetId: item.sourceBatchId || item.id,
+      title: item.title,
+      categoryLabel: `${getCategoryLabel(item.category)} • Partner AR Experience`,
+      modelUrl:
+        item.previewModelUrl ||
+        item.arConfigSnapshot?.gltf_url ||
+        item.arConfigSnapshot?.modelUrl ||
+        '',
+      videoUrl: item.arConfigSnapshot?.video_url || item.arConfigSnapshot?.videoUrl || '',
+      config: item.arConfigSnapshot || {},
+      posterUrl: item.thumbnailUrl || item.markerImageUrl || '',
+      detailTo: `/portal/collections/${item.id}`,
+      ctaLabel: 'View & License',
+      priceSummary: `Standard ${formatCents(standardCents, currency)} / Commercial ${formatCents(
+        commercialCents,
+        currency
+      )}`
+    });
+  };
+
+  const openApparelPreview = (product) => {
+    const price = product.price !== undefined ? Number(product.price) : 99.0;
+    setPreviewEntry({
+      kind: 'apparel',
+      id: product.id,
+      assetId: product.id,
+      title: product.name || product.id,
+      categoryLabel: `${product.category || 'Phygital Apparel'} • 3D Spatial Drop`,
+      modelUrl:
+        product.glb_url ||
+        product.gltf_url ||
+        product.model_url ||
+        product.modelUrl ||
+        product.gltf_file_path ||
+        '',
+      videoUrl: product.video_url || product.videoUrl || product.video_file_path || '',
+      config: product.ar_config || product.config || {},
+      posterUrl: product.thumbnailUrl || product.thumbnail_url || product.imageUrl || product.image || '',
+      detailTo: `/product/${product.id}`,
+      ctaLabel: 'Open Full Piece',
+      priceSummary: `$${price.toFixed(2)} • Instant WebAR Ready`
+    });
+  };
+
   const handleClosePreview = () => {
     const dialog = previewDialogRef.current;
     if (dialog && dialog.open) {
       dialog.close();
     } else {
-      setPreviewItem(null);
+      setPreviewEntry(null);
     }
   };
 
   const handleDialogNativeClose = () => {
-    setPreviewItem(null);
+    setPreviewEntry(null);
   };
 
   const handleExplorePhygital = () => {
@@ -277,12 +343,18 @@ export default function Collections() {
     }
   };
 
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+
   // Filter & sort Phygital Apparel
   const sortedApparel = useMemo(() => {
     const filtered = products.filter((p) => {
-      if (activeApparelFilter === 'WEBAR') return Boolean(p.mind_file_path);
-      if (activeApparelFilter === 'VIDEO') {
-        return Boolean(p.video_url || p.videoUrl || p.video_file_path);
+      if (activeApparelFilter === 'WEBAR' && !p.mind_file_path) return false;
+      if (activeApparelFilter === 'VIDEO' && !(p.video_url || p.videoUrl || p.video_file_path)) {
+        return false;
+      }
+      if (normalizedQuery) {
+        const haystack = `${p.name || ''} ${p.id || ''} ${p.category || ''} ${p.description || ''}`.toLowerCase();
+        if (!haystack.includes(normalizedQuery)) return false;
       }
       return true;
     });
@@ -294,13 +366,20 @@ export default function Collections() {
       if (sortBy === 'PRICE_HIGH') return priceB - priceA;
       return 0;
     });
-  }, [products, activeApparelFilter, sortBy]);
+  }, [products, activeApparelFilter, normalizedQuery, sortBy]);
 
   // Filter & sort AR Partner Catalog
   const sortedPartnerItems = useMemo(() => {
     const filtered = partnerItems.filter((item) => {
-      if (activePartnerCategory === 'all') return true;
-      return item.category === activePartnerCategory;
+      if (activePartnerCategory !== 'all' && item.category !== activePartnerCategory) {
+        return false;
+      }
+      if (normalizedQuery) {
+        const tagStr = Array.isArray(item.tags) ? item.tags.join(' ') : '';
+        const haystack = `${item.title || ''} ${item.description || ''} ${item.category || ''} ${tagStr}`.toLowerCase();
+        if (!haystack.includes(normalizedQuery)) return false;
+      }
+      return true;
     });
 
     return [...filtered].sort((a, b) => {
@@ -310,12 +389,66 @@ export default function Collections() {
       if (sortBy === 'PRICE_HIGH') return priceB - priceA;
       return 0;
     });
-  }, [partnerItems, activePartnerCategory, sortBy]);
+  }, [partnerItems, activePartnerCategory, normalizedQuery, sortBy]);
+
+  // Pick a spotlight piece for the Hero Pedestal (static thumbnail + one-tap 3D modal)
+  const spotlightPiece = useMemo(() => {
+    const featuredPartner = partnerItems.find((i) => i.featured) || partnerItems[0];
+    if (featuredPartner) {
+      return {
+        kind: 'partner',
+        raw: featuredPartner,
+        title: featuredPartner.title,
+        subtitle: `${getCategoryLabel(featuredPartner.category)} • From ${formatCents(
+          featuredPartner.pricing?.standardLicenseCents || 4900,
+          featuredPartner.pricing?.currency || 'USD'
+        )}`,
+        thumbnailUrl: featuredPartner.thumbnailUrl,
+        modelUrl:
+          featuredPartner.previewModelUrl ||
+          featuredPartner.arConfigSnapshot?.gltf_url ||
+          featuredPartner.arConfigSnapshot?.modelUrl ||
+          '',
+        fallbackImageUrl: featuredPartner.thumbnailUrl || featuredPartner.markerImageUrl || '',
+        lightingConfig: featuredPartner.arConfigSnapshot || null,
+        category: featuredPartner.category || 'experiential'
+      };
+    }
+
+    const featuredApparel =
+      products.find((p) => p.thumbnailUrl || p.thumbnail_url || p.mind_file_path) || products[0];
+    if (featuredApparel) {
+      const price = featuredApparel.price !== undefined ? Number(featuredApparel.price) : 99.0;
+      return {
+        kind: 'apparel',
+        raw: featuredApparel,
+        title: featuredApparel.name || featuredApparel.id,
+        subtitle: `Phygital Drop • $${price.toFixed(2)}`,
+        thumbnailUrl: featuredApparel.thumbnailUrl || featuredApparel.thumbnail_url,
+        modelUrl:
+          featuredApparel.glb_url ||
+          featuredApparel.model_url ||
+          featuredApparel.modelUrl ||
+          featuredApparel.gltf_file_path ||
+          '',
+        fallbackImageUrl:
+          featuredApparel.thumbnailUrl ||
+          featuredApparel.thumbnail_url ||
+          featuredApparel.imageUrl ||
+          featuredApparel.image ||
+          '',
+        lightingConfig: featuredApparel.ar_config || featuredApparel.config || null,
+        category: featuredApparel.category || 'Apparel'
+      };
+    }
+
+    return null;
+  }, [partnerItems, products]);
 
   const tabCounts = {
-    all: products.length + partnerItems.length,
-    apparel: products.length,
-    partner: partnerItems.length
+    all: sortedApparel.length + sortedPartnerItems.length,
+    apparel: sortedApparel.length,
+    partner: sortedPartnerItems.length
   };
 
   const showApparelBand = activeTab === 'all' || activeTab === 'apparel';
@@ -326,6 +459,7 @@ export default function Collections() {
 
   return (
     <div className="swc-page">
+      <div className="swc-atmosphere" aria-hidden="true" />
       <Header />
 
       {cartToast && (
@@ -337,24 +471,29 @@ export default function Collections() {
 
       <main className="swc-main">
         {/* ================================================================
-            SECTION 1: DUAL-AUDIENCE HERO ("Wear It" + "License It")
+            SECTION 1: IMMERSIVE POINTER-LIT SPATIAL HERO + SPOTLIGHT PEDESTAL
             ================================================================ */}
-        <section className="swc-hero" aria-label="Star weAR Spatial Collections Overview">
+        <section
+          ref={heroRef}
+          onPointerMove={handleHeroPointerMove}
+          className="swc-hero"
+          aria-label="Star weAR Spatial Collections Overview"
+        >
           <div className="swc-hero-inner">
             <div>
               <div className="swc-eyebrow">
-                <span className="material-symbols-outlined text-sm">view_in_ar</span>
+                <span className="swc-eyebrow-dot" aria-hidden="true" />
                 <span>Spatial Streetwear &amp; Brand AR Ecosystem</span>
               </div>
 
               <h1 className="swc-hero-title">
-                Wear the Art.{' '}
+                Wear the Art.
                 <span className="swc-hero-title-accent">License the Space.</span>
               </h1>
 
               <p className="swc-hero-subcopy">
                 Star weAR brings clothing, visual art, and brand identity into living 3D space.
-                Discover limited phygital apparel designed to spark connection the moment a camera
+                Step into limited phygital apparel designed to spark connection the moment a camera
                 meets fabric—or license interactive AR experiences directly for your own brand,
                 merchandise, and creative releases.
               </p>
@@ -384,26 +523,75 @@ export default function Collections() {
               </div>
             </div>
 
-            <div className="swc-hero-stat-panel" aria-label="Collection Highlights">
-              <div className="swc-hero-stat">
-                <span className="swc-hero-stat-value">
-                  {apparelLoading ? '—' : products.length}
-                </span>
-                <span className="swc-hero-stat-label">Phygital Pieces</span>
+            {/* Right: Floating Spatial Spotlight Pedestal (Static Thumbnail + 1-Tap 3D Modal) */}
+            <div className="swc-hero-spotlight" aria-label="Featured Spatial Drop">
+              <div className="swc-spotlight-stage">
+                <div className="swc-orbital-ring" aria-hidden="true" />
+                <div className="swc-spotlight-hud-top">
+                  <span className="swc-hud-chip">
+                    <span className="swc-eyebrow-dot" aria-hidden="true" />
+                    <span>Featured Drop</span>
+                  </span>
+                  <span className="swc-hud-chip">3D + WebAR</span>
+                </div>
+
+                {spotlightPiece ? (
+                  <div className="swc-spotlight-media-float">
+                    <Model3DThumbnail
+                      thumbnailUrl={spotlightPiece.thumbnailUrl}
+                      modelUrl={spotlightPiece.modelUrl}
+                      fallbackImageUrl={spotlightPiece.fallbackImageUrl}
+                      lightingConfig={spotlightPiece.lightingConfig}
+                      category={spotlightPiece.category}
+                      cleanName={spotlightPiece.title}
+                      className="w-full h-full"
+                      badge={false}
+                    />
+                  </div>
+                ) : (
+                  <div className="swc-shimmer w-full h-full" />
+                )}
               </div>
-              <div className="swc-hero-stat">
-                <span className="swc-hero-stat-value">
-                  {partnerLoading ? '—' : partnerItems.length}
-                </span>
-                <span className="swc-hero-stat-label">Licensable AR Drops</span>
-              </div>
-              <div className="swc-hero-stat">
-                <span className="swc-hero-stat-value">0 Apps</span>
-                <span className="swc-hero-stat-label">Instant Mobile WebAR</span>
-              </div>
-              <div className="swc-hero-stat">
-                <span className="swc-hero-stat-value">3D + AR</span>
-                <span className="swc-hero-stat-label">Live Camera Ready</span>
+
+              {spotlightPiece && (
+                <div className="swc-spotlight-meta">
+                  <div style={{ minWidth: 0 }}>
+                    <h2 className="swc-spotlight-name">{spotlightPiece.title}</h2>
+                    <p className="swc-spotlight-sub">{spotlightPiece.subtitle}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      spotlightPiece.kind === 'partner'
+                        ? openPartnerPreview(spotlightPiece.raw)
+                        : openApparelPreview(spotlightPiece.raw)
+                    }
+                    className="swc-spotlight-inspect-btn"
+                    aria-label={`Inspect ${spotlightPiece.title} in 3D`}
+                  >
+                    <span className="material-symbols-outlined text-base">3d_rotation</span>
+                    <span>Inspect 3D</span>
+                  </button>
+                </div>
+              )}
+
+              <div className="swc-hero-stat-row" aria-label="Live exhibition counts">
+                <div className="swc-hero-stat">
+                  <span className="swc-hero-stat-value">
+                    {apparelLoading ? '—' : products.length}
+                  </span>
+                  <span className="swc-hero-stat-label">Phygital Pieces</span>
+                </div>
+                <div className="swc-hero-stat">
+                  <span className="swc-hero-stat-value">
+                    {partnerLoading ? '—' : partnerItems.length}
+                  </span>
+                  <span className="swc-hero-stat-label">AR Partner Drops</span>
+                </div>
+                <div className="swc-hero-stat">
+                  <span className="swc-hero-stat-value">0 Apps</span>
+                  <span className="swc-hero-stat-label">Instant WebAR</span>
+                </div>
               </div>
             </div>
           </div>
@@ -426,7 +614,7 @@ export default function Collections() {
         </section>
 
         {/* ================================================================
-            SECTION 2: UNIFIED COLLECTION SWITCHER
+            SECTION 2: STICKY FROSTED-GLASS UNIFIED COLLECTION SWITCHER
             ================================================================ */}
         <section
           id="collections-catalog"
@@ -466,26 +654,35 @@ export default function Collections() {
             </div>
 
             <div className="swc-controls-row">
-              <label htmlFor="swc-sort-select" className="swc-sort-label">
-                Sort By
-              </label>
+              <div className="swc-search-wrap">
+                <span className="material-symbols-outlined swc-search-icon" aria-hidden="true">
+                  search
+                </span>
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search pieces or AR scenes..."
+                  aria-label="Search collections"
+                  className="swc-search-input"
+                />
+              </div>
+
               <select
                 id="swc-sort-select"
+                aria-label="Sort collections"
                 value={sortBy}
                 onChange={(e) => setSortBy(e.target.value)}
                 className="swc-sort-select"
               >
-                <option value="NEWEST">Newest</option>
+                <option value="NEWEST">Sort: Newest</option>
                 <option value="PRICE_LOW">Price: Low to High</option>
                 <option value="PRICE_HIGH">Price: High to Low</option>
               </select>
             </div>
           </div>
 
-          <div
-            role="tabpanel"
-            aria-labelledby={`swc-tab-${activeTab}`}
-          >
+          <div role="tabpanel" aria-labelledby={`swc-tab-${activeTab}`}>
             {/* ------------------------------------------------------------
                 BAND A: PHYGITAL APPAREL (Existing Storefront Collections)
                 ------------------------------------------------------------ */}
@@ -493,7 +690,10 @@ export default function Collections() {
               <div className="swc-band" aria-label="Phygital Apparel Collections">
                 <div className="swc-band-header">
                   <div>
-                    <span className="swc-band-kicker">Wearable Drops • Consumer Storefront</span>
+                    <span className="swc-band-kicker">
+                      <span className="material-symbols-outlined text-sm">checkroom</span>
+                      <span>Wearable Drops • Consumer Storefront</span>
+                    </span>
                     <h2 className="swc-band-title">Phygital Apparel</h2>
                     <p className="swc-band-desc">
                       Limited-edition garments paired with interactive 3D visuals and instant
@@ -573,16 +773,30 @@ export default function Collections() {
                   </div>
                 ) : sortedApparel.length === 0 ? (
                   <div className="swc-empty-card">
-                    <span className="material-symbols-outlined text-4xl">inventory_2</span>
+                    <span className="material-symbols-outlined text-4xl" style={{ color: '#a5b4fc' }}>
+                      inventory_2
+                    </span>
                     <h3 className="swc-empty-title">No Phygital Drops Found</h3>
                     <p className="swc-empty-copy">
-                      New limited-edition wearable collections are currently in production. Explore
-                      the full shop or check back shortly.
+                      {normalizedQuery
+                        ? 'No wearable pieces match that search yet. Try clearing your filter or browsing the full shop.'
+                        : 'New limited-edition wearable collections are currently in production. Explore the full shop or check back shortly.'}
                     </p>
-                    <Link to="/shop" className="swc-btn-primary">
-                      <span className="material-symbols-outlined text-base">shopping_bag</span>
-                      <span>Explore Shop</span>
-                    </Link>
+                    <div className="swc-hero-actions">
+                      {normalizedQuery && (
+                        <button
+                          type="button"
+                          onClick={() => setSearchQuery('')}
+                          className="swc-btn-outline"
+                        >
+                          Clear Search
+                        </button>
+                      )}
+                      <Link to="/shop" className="swc-btn-primary">
+                        <span className="material-symbols-outlined text-base">shopping_bag</span>
+                        <span>Explore Shop</span>
+                      </Link>
+                    </div>
                   </div>
                 ) : (
                   <div className="swc-grid">
@@ -594,9 +808,10 @@ export default function Collections() {
                       const hasMind = Boolean(product.mind_file_path);
 
                       return (
-                        <article key={product.id} className="swc-apparel-card">
-                          <Link to={`/product/${product.id}`} className="swc-card-link">
-                            <div className="swc-media-frame">
+                        <article key={product.id} className="swc-apparel-card swc-reveal-card">
+                          <div className="swc-media-frame">
+                            <div className="swc-reticle" aria-hidden="true" />
+                            <Link to={`/product/${product.id}`} className="swc-media-link">
                               <Model3DThumbnail
                                 thumbnailUrl={product.thumbnailUrl || product.thumbnail_url}
                                 modelUrl={
@@ -615,61 +830,80 @@ export default function Collections() {
                                 category={product.category}
                                 cleanName={product.name || product.id}
                                 className="w-full h-full"
-                                badge="3D ASSET"
+                                badge="3D PIECE"
                               />
 
                               <div className="swc-media-overlay">
                                 <span className="swc-inspect-pill">
-                                  <span>Inspect in 3D</span>
+                                  <span>Inspect Piece</span>
                                   <span className="material-symbols-outlined text-sm">
                                     arrow_forward
                                   </span>
                                 </span>
                               </div>
+                            </Link>
 
-                              <div className="swc-badge-stack">
-                                {hasMind && (
-                                  <span className="swc-badge swc-badge--ar">AR Ready</span>
-                                )}
-                                {hasVideo && (
-                                  <span className="swc-badge swc-badge--video">Video</span>
-                                )}
-                              </div>
+                            <div className="swc-badge-stack">
+                              {hasMind && (
+                                <span className="swc-badge swc-badge--ar">AR Ready</span>
+                              )}
+                              {hasVideo && (
+                                <span className="swc-badge swc-badge--video">Video</span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="swc-card-body">
+                            <div className="swc-card-meta-row">
+                              <span className="swc-card-meta">ID: {product.id}</span>
+                              <span className="swc-card-meta">
+                                {product.category || 'Phygital'}
+                              </span>
                             </div>
 
-                            <div className="swc-card-body">
-                              <span className="swc-card-meta">ID: {product.id}</span>
+                            <Link to={`/product/${product.id}`} className="swc-card-title-link">
                               <h3 className="swc-card-title">{product.name || product.id}</h3>
+                            </Link>
 
-                              <div className="swc-card-footer">
-                                <p className="swc-price">${price.toFixed(2)}</p>
-                                <div className="swc-card-actions-inline">
+                            <div className="swc-card-footer">
+                              <p className="swc-price">${price.toFixed(2)}</p>
+                              <div className="swc-card-actions-inline">
+                                <button
+                                  type="button"
+                                  onClick={() => openApparelPreview(product)}
+                                  className="swc-quick-3d-btn"
+                                  title={`Quick-inspect ${product.name || product.id} in 3D`}
+                                  aria-label={`Quick-inspect ${product.name || product.id} in 3D`}
+                                >
+                                  <span className="material-symbols-outlined text-base">
+                                    3d_rotation
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => handleAddToCart(e, product)}
+                                  className="swc-vault-btn"
+                                >
+                                  + Vault
+                                </button>
+                                {isSandboxMode && (
                                   <button
                                     type="button"
-                                    onClick={(e) => handleAddToCart(e, product)}
-                                    className="swc-vault-btn"
+                                    onClick={(e) => handleSandboxBuy(e, product)}
+                                    className="swc-sandbox-btn"
+                                    title={`Send a ${
+                                      activeGateway === 'stripe' ? 'Stripe' : 'PayPal'
+                                    } Sandbox purchase for ${product.name || product.id}`}
                                   >
-                                    + Vault
+                                    <span className="material-symbols-outlined text-xs">
+                                      shopping_cart_checkout
+                                    </span>
+                                    <span>Sandbox</span>
                                   </button>
-                                  {isSandboxMode && (
-                                    <button
-                                      type="button"
-                                      onClick={(e) => handleSandboxBuy(e, product)}
-                                      className="swc-sandbox-btn"
-                                      title={`Send a ${
-                                        activeGateway === 'stripe' ? 'Stripe' : 'PayPal'
-                                      } Sandbox purchase for ${product.name || product.id}`}
-                                    >
-                                      <span className="material-symbols-outlined text-xs">
-                                        shopping_cart_checkout
-                                      </span>
-                                      <span>Sandbox Buy</span>
-                                    </button>
-                                  )}
-                                </div>
+                                )}
                               </div>
                             </div>
-                          </Link>
+                          </div>
                         </article>
                       );
                     })}
@@ -685,7 +919,10 @@ export default function Collections() {
               <div className="swc-band" aria-label="AR Partner Catalog">
                 <div className="swc-band-header">
                   <div>
-                    <span className="swc-band-kicker">B2B Licensing • Partner Portal</span>
+                    <span className="swc-band-kicker">
+                      <span className="material-symbols-outlined text-sm">view_in_ar</span>
+                      <span>B2B Licensing • Partner Portal</span>
+                    </span>
                     <h2 className="swc-band-title">AR Partner Catalog</h2>
                     <p className="swc-band-desc">
                       Ready-to-launch interactive 3D and WebAR scenes built for apparel labels,
@@ -735,7 +972,7 @@ export default function Collections() {
                 {partnerLoading ? (
                   <div className="swc-grid" aria-label="Loading AR partner catalog">
                     {[1, 2, 3].map((n) => (
-                      <div key={n} className="swc-skeleton-card swc-skeleton-card--dark">
+                      <div key={n} className="swc-skeleton-card">
                         <div className="swc-shimmer swc-shimmer-media" />
                         <div className="swc-shimmer swc-shimmer-line" />
                         <div className="swc-shimmer swc-shimmer-line swc-shimmer-line--short" />
@@ -743,7 +980,7 @@ export default function Collections() {
                     ))}
                   </div>
                 ) : sortedPartnerItems.length === 0 ? (
-                  <div className="swc-empty-card swc-empty-card--dark">
+                  <div className="swc-empty-card">
                     <span
                       className="material-symbols-outlined text-4xl"
                       style={{ color: '#67e8f9' }}
@@ -753,12 +990,12 @@ export default function Collections() {
                     <h3 className="swc-empty-title">
                       {partnerItems.length === 0
                         ? 'New Licensable AR Collections Dropping Soon'
-                        : 'No AR Experiences in This Category Yet'}
+                        : 'No Matching AR Experiences Yet'}
                     </h3>
                     <p className="swc-empty-copy">
                       {partnerItems.length === 0
                         ? 'Our creative studio is curating the next wave of interactive 3D and WebAR experiences for apparel brands, studios, and artists. Open a partner account today to get early access.'
-                        : 'Try selecting another category or view all published experiences inside the Partner Portal.'}
+                        : 'Try adjusting your search or category filter to explore all published experiences in the Partner Portal.'}
                     </p>
                     <div className="swc-hero-actions">
                       {partnerItems.length === 0 ? (
@@ -774,7 +1011,10 @@ export default function Collections() {
                       ) : (
                         <button
                           type="button"
-                          onClick={() => setActivePartnerCategory('all')}
+                          onClick={() => {
+                            setActivePartnerCategory('all');
+                            setSearchQuery('');
+                          }}
                           className="swc-btn-partner"
                         >
                           Show All Categories
@@ -793,8 +1033,9 @@ export default function Collections() {
                       const currency = item.pricing?.currency || 'USD';
 
                       return (
-                        <article key={item.id} className="swc-partner-card">
+                        <article key={item.id} className="swc-partner-card swc-reveal-card">
                           <div className="swc-media-frame swc-media-frame--partner">
+                            <div className="swc-reticle" aria-hidden="true" />
                             <Model3DThumbnail
                               thumbnailUrl={item.thumbnailUrl}
                               modelUrl={
@@ -846,7 +1087,7 @@ export default function Collections() {
                             <div className="swc-partner-actions">
                               <button
                                 type="button"
-                                onClick={() => setPreviewItem(item)}
+                                onClick={() => openPartnerPreview(item)}
                                 className="swc-preview-btn"
                                 aria-label={`Preview ${item.title} in 3D`}
                               >
@@ -878,7 +1119,7 @@ export default function Collections() {
         </section>
 
         {/* ================================================================
-            SECTION 3: "EXTEND AR TO YOUR BRAND" PARTNER SHOWCASE STRIP
+            SECTION 3: "EXTEND AR TO YOUR BRAND" SPATIAL SHOWCASE STRIP
             ================================================================ */}
         <section
           className="swc-partner-showcase"
@@ -913,7 +1154,7 @@ export default function Collections() {
           </div>
 
           <div className="swc-steps-grid">
-            <div className="swc-step-card">
+            <div className="swc-step-card swc-reveal-card">
               <div className="swc-step-top">
                 <span className="swc-step-num">STEP 01</span>
                 <span className="swc-step-icon">
@@ -927,7 +1168,7 @@ export default function Collections() {
               </p>
             </div>
 
-            <div className="swc-step-card">
+            <div className="swc-step-card swc-reveal-card">
               <div className="swc-step-top">
                 <span className="swc-step-num">STEP 02</span>
                 <span className="swc-step-icon">
@@ -944,7 +1185,7 @@ export default function Collections() {
               </p>
             </div>
 
-            <div className="swc-step-card">
+            <div className="swc-step-card swc-reveal-card">
               <div className="swc-step-top">
                 <span className="swc-step-num">STEP 03</span>
                 <span className="swc-step-icon">
@@ -996,12 +1237,10 @@ export default function Collections() {
         <div className="swc-dialog-header">
           <div className="swc-dialog-title-wrap">
             <span className="swc-dialog-kicker">
-              {previewItem
-                ? `${getCategoryLabel(previewItem.category)} • Interactive 3D Quick-Inspect`
-                : 'Interactive 3D Quick-Inspect'}
+              {previewEntry?.categoryLabel || 'Interactive 3D Quick-Inspect'}
             </span>
             <h1 id={dialogTitleId} className="swc-dialog-title">
-              {previewItem?.title || '3D Experience Preview'}
+              {previewEntry?.title || '3D Experience Preview'}
             </h1>
           </div>
           <button
@@ -1016,40 +1255,24 @@ export default function Collections() {
         </div>
 
         <div className="swc-dialog-stage">
-          {previewItem && (
-            <WebGLErrorBoundary key={previewItem.id}>
+          {previewEntry && (
+            <WebGLErrorBoundary key={`${previewEntry.kind}-${previewEntry.id}`}>
               <ProductViewer
-                modelUrl={
-                  previewItem.previewModelUrl ||
-                  previewItem.arConfigSnapshot?.gltf_url ||
-                  previewItem.arConfigSnapshot?.modelUrl ||
-                  ''
-                }
-                config={previewItem.arConfigSnapshot || {}}
-                assetName={previewItem.title}
-                assetId={previewItem.sourceBatchId || previewItem.id}
+                modelUrl={previewEntry.modelUrl}
+                videoUrl={previewEntry.videoUrl}
+                config={previewEntry.config}
+                assetName={previewEntry.title}
+                assetId={previewEntry.assetId}
+                posterUrl={previewEntry.posterUrl}
               />
             </WebGLErrorBoundary>
           )}
         </div>
 
-        {previewItem && (
+        {previewEntry && (
           <div className="swc-dialog-footer">
             <p className="swc-dialog-hint">
-              Drag to orbit • Scroll to zoom • Standard{' '}
-              <strong>
-                {formatCents(
-                  previewItem.pricing?.standardLicenseCents || 4900,
-                  previewItem.pricing?.currency || 'USD'
-                )}
-              </strong>{' '}
-              / Commercial{' '}
-              <strong>
-                {formatCents(
-                  previewItem.pricing?.commercialLicenseCents || 14900,
-                  previewItem.pricing?.currency || 'USD'
-                )}
-              </strong>
+              Drag to orbit • Scroll to zoom • <strong>{previewEntry.priceSummary}</strong>
             </p>
             <div className="swc-controls-row">
               <button
@@ -1060,11 +1283,11 @@ export default function Collections() {
                 Close
               </button>
               <Link
-                to={`/portal/collections/${previewItem.id}`}
+                to={previewEntry.detailTo}
                 onClick={handleClosePreview}
                 className="swc-btn-partner"
               >
-                <span>View &amp; License</span>
+                <span>{previewEntry.ctaLabel}</span>
                 <span className="material-symbols-outlined text-sm">arrow_forward</span>
               </Link>
             </div>
