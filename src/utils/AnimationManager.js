@@ -2990,6 +2990,8 @@ export class AnimationManager {
     // master clock `this.currentTime` so multi-object & group animations stay 100% locked in sync!
     const evalEntry = (entry) => {
       if (!entry.object) return;
+      // Skip targets exclusively governed by the Interactive Trigger Engine (AnimationBridge)
+      if (entry.__interactionControlled) return;
       if (typeof window !== 'undefined' && window.__isGizmoDragging) {
         if (window.__activeGizmoTarget === entry.object) return;
         if (entry.isGroupTarget && window.__activeGizmoTarget?.userData?.groupId === entry.groupId) return;

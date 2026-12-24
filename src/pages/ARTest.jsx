@@ -73,6 +73,33 @@ import {
 import { generateNormalMap, convertImageFileToNormalMap } from '../utils/normalMapGenerator';
 import SaveAsInventoryModal, { MarkerLibrarySelector } from '../components/SaveAsInventoryModal';
 import SaveAsModelTemplateModal from '../components/SaveAsModelTemplateModal';
+import PerformanceHudOverlay from '../components/PerformanceHudOverlay';
+import AssetOptimizerPanel from '../components/AssetOptimizerPanel';
+import InteractionBuilderPanel from '../components/InteractionBuilderPanel';
+import {
+  SceneMetricsCollector,
+  AssetOptimizerSession,
+  compressGlbPayload,
+  createEmptyMetrics
+} from '../optimizer';
+import {
+  InteractionRuntime,
+  DEFAULT_STATE_ID,
+  isGroupTargetKey,
+  getGroupIdFromKey,
+  createEmptyInteractionGraph,
+  createObjectState,
+  createTriggerRule,
+  createAction,
+  createCameraBookmark,
+  sanitizeInteractionGraph,
+  captureObjectStateProperties,
+  captureGroupStateProperties,
+  diffStateProperties,
+  diffGroupStateProperties,
+  applyObjectStatePropertiesImmediate,
+  applyGroupStatePropertiesImmediate
+} from '../interactions';
 import ProductViewer from '../components/ProductViewer';
 import { exportCurrentSceneToArApi } from '../utils/arSceneApi';
 import { formatFontDisplayName, buildDeterministicFontsourceTTFUrl } from '../utils/text3DHelper';
@@ -498,7 +525,8 @@ const RotationDial = ({
 }) => {
   const dialRef = useRef(null);
 
-  const normalizedAngle = ((((angle + 180) % 360) + 360) % 360) - 180;
+  const rawAngle = Number.isFinite(Number(angle)) ? Number(angle) : 0;
+  const clampedAngle = Math.max(-360, Math.min(360, Math.round(rawAngle)));
 
   const calculateAngleFromPointer = useCallback((clientX, clientY, snapTo15 = false) => {
     if (!dialRef.current) return;
@@ -564,7 +592,7 @@ const RotationDial = ({
   const dialRadius = 20;
   const cx = 28;
   const cy = 28;
-  const angleRad = (normalizedAngle * Math.PI) / 180;
+  const angleRad = (clampedAngle * Math.PI) / 180;
   const pointerX = cx + dialRadius * Math.sin(angleRad);
   const pointerY = cy - dialRadius * Math.cos(angleRad);
 
@@ -579,7 +607,7 @@ const RotationDial = ({
         </div>
         <div className="flex items-center gap-1">
           <span className={`text-xs font-mono font-bold ${theme.accent} px-1.5 py-0.5 rounded bg-black/60 border border-neutral-800`}>
-            {normalizedAngle}°
+            {clampedAngle}°
           </span>
         </div>
       </div>
@@ -619,10 +647,10 @@ const RotationDial = ({
         <div className="flex-1 min-w-0">
           <NumberSliderInput
             label=""
-            value={normalizedAngle}
+            value={clampedAngle}
             onChange={onChange}
-            min={-180}
-            max={180}
+            min={-360}
+            max={360}
             step={1}
             unit="°"
             color={color}
@@ -632,13 +660,13 @@ const RotationDial = ({
         </div>
       </div>
 
-      <div className="grid grid-cols-6 gap-1 pt-1 border-t border-neutral-800/60">
-        {[-90, -45, 0, 45, 90, 180].map((presetDeg) => (
+      <div className="grid grid-cols-7 gap-1 pt-1 border-t border-neutral-800/60">
+        {[-360, -180, -90, 0, 90, 180, 360].map((presetDeg) => (
           <button
             key={presetDeg}
             type="button"
             onClick={() => onChange(presetDeg)}
-            className={`px-1 py-1 rounded text-[10px] font-mono font-medium transition-colors border ${normalizedAngle === presetDeg
+            className={`px-0.5 py-1 rounded text-[9px] font-mono font-medium transition-colors border ${clampedAngle === presetDeg
               ? `${theme.border} ${theme.accent} bg-neutral-800 font-bold`
               : 'bg-neutral-900 hover:bg-neutral-800 border-neutral-800 text-neutral-400 hover:text-neutral-200'
               }`}
@@ -902,6 +930,14 @@ const ARTest = () => {
   const [isTimelineOpen, setIsTimelineOpen] = useState(false);
   const [animationConfig, setAnimationConfig] = useState(null);
   const [manualAnimTargetKey, setManualAnimTargetKey] = useState(null);
+
+  // Interactive State & Trigger Builder State (Declarative JSON Graph + Sandboxed Play Mode)
+  const [interactionsGraph, setInteractionsGraph] = useState(() => createEmptyInteractionGraph());
+  const interactionsGraphRef = useRef(interactionsGraph);
+  interactionsGraphRef.current = interactionsGraph;
+  const [isInteractionPlayMode, setIsInteractionPlayMode] = useState(false);
+  const isInteractionPlayModeRef = useRef(false);
+  isInteractionPlayModeRef.current = isInteractionPlayMode;
 
   useEffect(() => {
     let unsub = null;
@@ -1841,23 +1877,72 @@ const ARTest = () => {
     const layerCount = scatterLayers.length + 1;
     const defaultName = p ? `${p.name} Layer ${layerCount}` : `Scatter Layer ${layerCount}`;
 
+    // Resolve the smartest available Host Target Surface in the current scene
+    const hasPrimaryModel = Boolean(localGlbUrl || arData?.arExperience?.modelUrl || arData?.gltfPath || arData?.modelUrl);
+    const getFirstDomSurfaceId = () => {
+      if (typeof document === 'undefined') return null;
+      const geomRoot = document.getElementById('ar-additional-geometries-anchor')?.getObject3D?.('additionalGeometriesRoot');
+      const firstGeomId = geomRoot?.children?.find((c) => c.visible !== false && c.userData?.geometryId)?.userData?.geometryId;
+      if (firstGeomId) return firstGeomId;
+
+      const mdlRoot = document.getElementById('ar-custom-models-anchor')?.getObject3D?.('customModelsRoot');
+      const firstMdlId = mdlRoot?.children?.find((c) => c.visible !== false && c.userData?.modelId)?.userData?.modelId;
+      if (firstMdlId) return firstMdlId;
+
+      const txtRoot = document.getElementById('ar-3d-texts-anchor')?.getObject3D?.('texts3DRoot');
+      const firstTxtId = txtRoot?.children?.find((c) => c.visible !== false && c.userData?.textId)?.userData?.textId;
+      if (firstTxtId) return firstTxtId;
+      return null;
+    };
+
+    let resolvedTarget = targetSurface;
+    if (!resolvedTarget) {
+      if (selectedTargetType === 'geometry' && selectedGeometryId) {
+        resolvedTarget = selectedGeometryId;
+      } else if (selectedTargetType === 'customModel' && selectedCustomModelId) {
+        resolvedTarget = selectedCustomModelId;
+      } else if (selectedTargetType === 'text3d' && selectedText3DId) {
+        resolvedTarget = selectedText3DId;
+      } else if (selectedTargetType === 'mesh' && selectedMeshUuid) {
+        const matchedMesh = meshList.find((m) => m.uuid === selectedMeshUuid);
+        resolvedTarget = matchedMesh?.name || selectedMeshUuid;
+      } else if (selectedTargetType === 'model' && hasPrimaryModel) {
+        resolvedTarget = '#ar-model';
+      } else if (scatterTarget && scatterTarget !== '#ar-model') {
+        resolvedTarget = scatterTarget;
+      } else if (hasPrimaryModel) {
+        resolvedTarget = '#ar-model';
+      } else {
+        resolvedTarget = getFirstDomSurfaceId() || '#ar-model';
+      }
+    }
+
     const newLayer = {
       id: newId,
       name: defaultName,
       enabled: true,
       visible: true,
-      target: targetSurface || scatterTarget || '#ar-model',
+      target: resolvedTarget,
       prototype: p?.prototype || 'leaf',
+      distribution: p?.distribution || 'random',
       count: p?.count || 200,
-      minScale: p?.minScale || 0.8,
-      maxScale: p?.maxScale || 1.2,
+      minScale: p?.minScale ?? 0.8,
+      maxScale: p?.maxScale ?? 1.2,
       randomRotation: p?.randomRotation ?? 45,
       normalAlign: p?.normalAlign !== false,
       normalOffset: p?.normalOffset ?? 0.005,
       color: p?.color || '#4ade80',
+      secondaryColor: p?.secondaryColor || '',
+      secondaryColorMix: p?.secondaryColorMix ?? 0,
       colorVariation: p?.colorVariation ?? 0.2,
       roughness: p?.roughness ?? 0.7,
       metalness: p?.metalness ?? 0.1,
+      emissive: p?.emissive || '#000000',
+      emissiveIntensity: p?.emissiveIntensity ?? 0,
+      shimmerEnabled: Boolean(p?.shimmerEnabled),
+      shimmerIntensity: p?.shimmerIntensity ?? 1.0,
+      shimmerSpeed: p?.shimmerSpeed ?? 1.2,
+      flatShading: p?.flatShading !== undefined ? p.flatShading : null,
       seed: Math.floor(Math.random() * 1000) + 1,
       preset: p?.id || 'lush_foliage',
       posX: 0,
@@ -1872,13 +1957,26 @@ const ARTest = () => {
       scaleZ: 1
     };
 
+    setScatterTarget(resolvedTarget);
     setScatterLayers((prev) => [...prev, newLayer]);
     setSelectedScatterLayerId(newId);
     setScatterEnabled(true);
     selectSceneObject('scatterLayer', newId);
     setSaveSuccessMsg(`Added new Scatter Layer: "${newLayer.name}"`);
     setTimeout(() => setSaveSuccessMsg(''), 3000);
-  }, [scatterLayers.length, scatterTarget, selectSceneObject]);
+  }, [
+    scatterLayers.length,
+    scatterTarget,
+    selectSceneObject,
+    localGlbUrl,
+    arData,
+    selectedTargetType,
+    selectedGeometryId,
+    selectedCustomModelId,
+    selectedText3DId,
+    selectedMeshUuid,
+    meshList
+  ]);
 
   // Update properties on a specific scatter layer
   const handleUpdateScatterLayer = useCallback((id, updates) => {
@@ -1965,6 +2063,7 @@ const ARTest = () => {
       handleUpdateScatterLayer(activeScatterLayer.id, {
         preset: presetId,
         prototype: p.prototype || activeScatterLayer.prototype,
+        distribution: p.distribution || activeScatterLayer.distribution || 'random',
         count: p.count !== undefined ? p.count : activeScatterLayer.count,
         minScale: p.minScale !== undefined ? p.minScale : activeScatterLayer.minScale,
         maxScale: p.maxScale !== undefined ? p.maxScale : activeScatterLayer.maxScale,
@@ -1972,9 +2071,17 @@ const ARTest = () => {
         normalAlign: p.normalAlign !== undefined ? p.normalAlign : activeScatterLayer.normalAlign,
         normalOffset: p.normalOffset !== undefined ? p.normalOffset : activeScatterLayer.normalOffset,
         color: p.color || activeScatterLayer.color,
+        secondaryColor: p.secondaryColor !== undefined ? p.secondaryColor : '',
+        secondaryColorMix: p.secondaryColorMix !== undefined ? p.secondaryColorMix : 0,
         colorVariation: p.colorVariation !== undefined ? p.colorVariation : activeScatterLayer.colorVariation,
         roughness: p.roughness !== undefined ? p.roughness : activeScatterLayer.roughness,
         metalness: p.metalness !== undefined ? p.metalness : activeScatterLayer.metalness,
+        emissive: p.emissive !== undefined ? p.emissive : '#000000',
+        emissiveIntensity: p.emissiveIntensity !== undefined ? p.emissiveIntensity : 0,
+        shimmerEnabled: Boolean(p.shimmerEnabled),
+        shimmerIntensity: p.shimmerIntensity !== undefined ? p.shimmerIntensity : 1.0,
+        shimmerSpeed: p.shimmerSpeed !== undefined ? p.shimmerSpeed : 1.2,
+        flatShading: p.flatShading !== undefined ? p.flatShading : null,
         seed: (activeScatterLayer.seed || 1) + 1
       });
       setSaveSuccessMsg(`Applied Preset "${p.name}" to Layer "${activeScatterLayer.name}"`);
@@ -3800,7 +3907,7 @@ const ARTest = () => {
       if (model3D) {
         let found = null;
         model3D.traverse((node) => {
-          if (!found && node.uuid === id && node.isMesh) found = node;
+          if (!found && node.isMesh && (node.uuid === id || node.name === id)) found = node;
         });
         if (found) return found;
       }
@@ -4392,6 +4499,19 @@ const ARTest = () => {
           selectedAnimTargetKey ? [selectedAnimTargetKey] : null
         )
       : [];
+
+    // Embed declarative InteractionGraph into GLB root scene userData for web/AR viewer hydration
+    const currentInteractions = sanitizeInteractionGraph(interactionsGraphRef.current);
+    if (
+      currentInteractions.states.length > 0 ||
+      currentInteractions.rules.length > 0 ||
+      currentInteractions.variables.length > 0
+    ) {
+      exportScene.userData = {
+        ...(exportScene.userData || {}),
+        artestInteractions: currentInteractions
+      };
+    }
 
     const safeFileName = (exportFileName || 'model').replace(/^_+|_+$/g, '') || 'model';
 
@@ -8877,15 +8997,15 @@ const ARTest = () => {
     };
   }, [gizmoReady, rigSnapshot.mode, rigSnapshot.selectedBoneId, rigSnapshot.selectedPart, rigSnapshot.activeArmatureId, rigSnapshot.revision, isEditingOrigin, selectedOriginContext, isRenderPreviewActive, faceSketchStudioOpen, selectedTargetType, selectedGroupId, selectedObjects, sceneGroups, selectedCustomModelId, selectedText3DId, selectedLightId, selectedGeometryId, selectedMeshUuid, selectedScatterLayerId, scatterLayers, customModels, custom3DTexts, customLights, additionalGeometries, computeObjectsCentroid, findThreeObject]);
 
-  // Temporarily hide TransformControls while Face Sketch & Extrude Studio or Render Preview is open
+  // Temporarily hide TransformControls while Face Sketch & Extrude Studio, Render Preview, or Interaction Play Mode is open
   useEffect(() => {
     const tc = transformControlsRef.current;
     if (!tc) return;
     const helper = tc.getHelper ? tc.getHelper() : tc;
     if (helper) {
-      helper.visible = !faceSketchStudioOpen && !isRenderPreviewActive && Boolean(tc.object);
+      helper.visible = !faceSketchStudioOpen && !isRenderPreviewActive && !isInteractionPlayMode && Boolean(tc.object);
     }
-  }, [faceSketchStudioOpen, isRenderPreviewActive]);
+  }, [faceSketchStudioOpen, isRenderPreviewActive, isInteractionPlayMode]);
 
   // Synchronize Three.js Scene Background, ProductViewer Floor Grid & Resize across Studio / ARExperience / Product Preview Modes
   useEffect(() => {
@@ -9126,7 +9246,7 @@ const ARTest = () => {
       helperColor = 0x10b981;
     }
 
-    if (itemsToHighlight.length === 0 || isRenderPreviewActive) return;
+    if (itemsToHighlight.length === 0 || isRenderPreviewActive || isInteractionPlayMode) return;
 
     const helperGroup = new THREE.Group();
     helperGroup.name = 'starwear-selection-box-helpers';
@@ -9160,7 +9280,7 @@ const ARTest = () => {
         });
       }
     };
-  }, [selectedTargetType, selectedGroupId, selectedObjects, selectedMeshUuid, selectedGeometryId, selectedCustomModelId, selectedText3DId, selectedLightId, selectedScatterLayerId, scatterLayers, sceneGroups, findThreeObject, isRenderPreviewActive]);
+  }, [selectedTargetType, selectedGroupId, selectedObjects, selectedMeshUuid, selectedGeometryId, selectedCustomModelId, selectedText3DId, selectedLightId, selectedScatterLayerId, scatterLayers, sceneGroups, findThreeObject, isRenderPreviewActive, isInteractionPlayMode]);
 
   // Helper: Find selected mesh object metadata from state
   const selectedMesh = meshList.find((m) => m.uuid === selectedMeshUuid) || null;
@@ -9672,6 +9792,7 @@ const ARTest = () => {
         riggingState: armatureManagerRef.current
           ? JSON.parse(JSON.stringify(armatureManagerRef.current.exportStateJSON()))
           : null,
+        interactionsGraph: JSON.parse(JSON.stringify(interactionsGraphRef.current || createEmptyInteractionGraph())),
         deletedMeshNames: [...deletedMeshNames],
         meshOverrides: JSON.parse(JSON.stringify(arData?.config?.meshOverrides || {})),
         modelScale,
@@ -9908,6 +10029,9 @@ const ARTest = () => {
           rigBridgeRef.current?.syncAllArmatures();
         }, 80);
       }
+      if (snap.interactionsGraph) {
+        setInteractionsGraph(sanitizeInteractionGraph(JSON.parse(JSON.stringify(snap.interactionsGraph))));
+      }
       if (snap.deletedMeshNames) {
         deletedMeshNames.forEach((n) => {
           if (!snap.deletedMeshNames.includes(n) && handleRestoreMeshRef.current) {
@@ -10072,8 +10196,1162 @@ const ARTest = () => {
     selectSceneObject
   ]);
 
+  // =========================================================================
+  // REAL-TIME ASSET OPTIMIZER & PERFORMANCE BUDGET MODULE (NON-INVASIVE)
+  // =========================================================================
+  const [showPerformanceHud, setShowPerformanceHud] = useState(true);
+  const [optimizerBudgetPreset, setOptimizerBudgetPreset] = useState('mobile_ar');
+  const [livePerformanceMetrics, setLivePerformanceMetrics] = useState(() => createEmptyMetrics());
+  const [optimizerIsRunning, setOptimizerIsRunning] = useState(false);
+  const [optimizerProgress, setOptimizerProgress] = useState({ step: '', progress: 0, message: '' });
+  const [optimizerPreviewSummary, setOptimizerPreviewSummary] = useState(null);
+  const [optimizerIsPreviewActive, setOptimizerIsPreviewActive] = useState(false);
+  const [optimizerIsExportingGlb, setOptimizerIsExportingGlb] = useState(false);
+  const [optimizerLastExportReport, setOptimizerLastExportReport] = useState(null);
+
+  const metricsCollectorRef = useRef(null);
+  if (!metricsCollectorRef.current) {
+    metricsCollectorRef.current = new SceneMetricsCollector();
+  }
+  const optimizerSessionRef = useRef(null);
+  if (!optimizerSessionRef.current) {
+    optimizerSessionRef.current = new AssetOptimizerSession();
+  }
+
+  const refreshLivePerformanceMetrics = useCallback(() => {
+    const sceneEl = sceneRef.current;
+    const sceneObj = sceneEl?.object3D;
+    if (!sceneObj || !metricsCollectorRef.current) return;
+    const snap = metricsCollectorRef.current.collect(sceneObj, sceneEl?.renderer || null);
+    setLivePerformanceMetrics(snap);
+  }, []);
+
+  // Throttled 500ms polling + scene mutation listener (zero per-frame overhead)
+  useEffect(() => {
+    const shouldPoll = showPerformanceHud || activeTab === 'optimize';
+    if (!shouldPoll) return undefined;
+
+    refreshLivePerformanceMetrics();
+    const intervalId = setInterval(refreshLivePerformanceMetrics, 500);
+    const onSceneMutated = () => refreshLivePerformanceMetrics();
+    window.addEventListener('starwear-scene-objects-updated', onSceneMutated);
+    window.addEventListener('starwear-custom-model-loaded', onSceneMutated);
+
+    return () => {
+      clearInterval(intervalId);
+      window.removeEventListener('starwear-scene-objects-updated', onSceneMutated);
+      window.removeEventListener('starwear-custom-model-loaded', onSceneMutated);
+    };
+  }, [showPerformanceHud, activeTab, refreshLivePerformanceMetrics]);
+
+  // Shift+P shortcut to toggle the Viewport Performance HUD
+  useEffect(() => {
+    const onHudShortcut = (e) => {
+      if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key !== 'P' && e.key !== 'p') return;
+      const tag = e.target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return;
+      e.preventDefault();
+      setShowPerformanceHud((prev) => !prev);
+    };
+    window.addEventListener('keydown', onHudShortcut);
+    return () => window.removeEventListener('keydown', onHudShortcut);
+  }, []);
+
+  // Dispose any temporary optimizer preview buffers on unmount
+  useEffect(() => {
+    const session = optimizerSessionRef.current;
+    return () => {
+      session?.dispose();
+    };
+  }, []);
+
+  const resolveOptimizerScopeObjects = useCallback((scope) => {
+    if (scope !== 'selected') return null;
+    if (selectedTargetType === 'group' && selectedGroupId) {
+      const grp = sceneGroups.find((g) => g.id === selectedGroupId);
+      if (grp?.itemIds?.length > 0) {
+        const objs = grp.itemIds.map((it) => findThreeObject(it.type, it.id)).filter(Boolean);
+        if (objs.length > 0) return objs;
+      }
+    }
+    if (selectedTargetType === 'multi' && selectedObjects.length > 0) {
+      const objs = selectedObjects.map((it) => findThreeObject(it.type, it.id)).filter(Boolean);
+      if (objs.length > 0) return objs;
+    }
+    if (selectedTargetType === 'geometry' && selectedGeometryId) {
+      const obj = findThreeObject('geometry', selectedGeometryId);
+      if (obj) return [obj];
+    }
+    if (selectedTargetType === 'customModel' && selectedCustomModelId) {
+      const obj = findThreeObject('customModel', selectedCustomModelId);
+      if (obj) return [obj];
+    }
+    if (selectedTargetType === 'text3d' && selectedText3DId) {
+      const obj = findThreeObject('text3d', selectedText3DId);
+      if (obj) return [obj];
+    }
+    if (selectedTargetType === 'mesh' && selectedMeshUuid) {
+      const obj = findThreeObject('mesh', selectedMeshUuid);
+      if (obj) return [obj];
+    }
+    const modelEl = document.getElementById('ar-model');
+    const modelMesh = modelEl?.getObject3D?.('mesh');
+    return modelMesh ? [modelMesh] : null;
+  }, [
+    selectedTargetType,
+    selectedGroupId,
+    sceneGroups,
+    selectedObjects,
+    selectedGeometryId,
+    selectedCustomModelId,
+    selectedText3DId,
+    selectedMeshUuid,
+    findThreeObject
+  ]);
+
+  const getAnimatedObjectUuids = useCallback(() => {
+    const set = new Set();
+    const mgr = animationManagerRef.current
+      || document.querySelector?.('[ar-animation-system]')?.components?.['ar-animation-system']?.manager
+      || null;
+    if (mgr?.targets && typeof mgr.targets.forEach === 'function') {
+      mgr.targets.forEach((entry) => {
+        const hasTracks = entry?.tracks && Object.values(entry.tracks).some((t) => Array.isArray(t?.keyframes) && t.keyframes.length > 0);
+        const hasClips = Array.isArray(entry?.clips) && entry.clips.length > 0;
+        if ((hasTracks || hasClips) && entry?.object?.uuid) {
+          set.add(entry.object.uuid);
+        }
+      });
+    }
+    return set;
+  }, []);
+
+  const handleSelectHudOffender = useCallback((item) => {
+    if (!item) return;
+    if (item.targetType && item.targetId) {
+      selectSceneObject(item.targetType, item.targetId);
+      setTimeout(() => {
+        if (typeof focusCameraOnSelectedObject === 'function') {
+          focusCameraOnSelectedObject();
+        }
+      }, 60);
+    }
+  }, [selectSceneObject, focusCameraOnSelectedObject]);
+
+  const handleRunOptimizePreview = useCallback(async (config) => {
+    const sceneEl = sceneRef.current;
+    const sceneObj = sceneEl?.object3D;
+    if (!sceneObj || !optimizerSessionRef.current) return;
+
+    const THREE_LIB = (typeof window !== 'undefined' && window.AFRAME?.THREE) || THREE;
+    const scopeObjects = resolveOptimizerScopeObjects(config.scope);
+    const animatedUuids = getAnimatedObjectUuids();
+
+    setOptimizerIsRunning(true);
+    setOptimizerProgress({ step: 'start', progress: 5, message: 'Analyzing scene meshes & textures...' });
+
+    try {
+      const summary = await optimizerSessionRef.current.buildOptimization(sceneObj, sceneEl?.renderer || null, config, {
+        scopeObjects,
+        animatedUuids,
+        THREE_LIB,
+        onProgress: (p) => setOptimizerProgress(p)
+      });
+      if (summary) {
+        setOptimizerPreviewSummary(summary);
+        setOptimizerIsPreviewActive(true);
+        refreshLivePerformanceMetrics();
+      } else {
+        setSaveSuccessMsg('No optimizable 3D meshes found in the selected scope.');
+        setTimeout(() => setSaveSuccessMsg(''), 3000);
+      }
+    } catch (err) {
+      if (err?.name !== 'AbortError') {
+        console.error('[ARTest] Asset optimization error:', err);
+        setSaveSuccessMsg(`Optimization notice: ${err?.message || 'Could not complete pass'}`);
+        setTimeout(() => setSaveSuccessMsg(''), 4000);
+      }
+    } finally {
+      setOptimizerIsRunning(false);
+    }
+  }, [resolveOptimizerScopeObjects, getAnimatedObjectUuids, refreshLivePerformanceMetrics]);
+
+  const handleCancelOptimize = useCallback(() => {
+    optimizerSessionRef.current?.cancel();
+    setOptimizerIsRunning(false);
+  }, []);
+
+  const handleToggleOptimizePreviewActive = useCallback((nextActive) => {
+    const active = optimizerSessionRef.current?.setPreviewActive(nextActive);
+    setOptimizerIsPreviewActive(Boolean(active));
+    refreshLivePerformanceMetrics();
+  }, [refreshLivePerformanceMetrics]);
+
+  const handleToggleOptimizeWireframe = useCallback((enabled) => {
+    optimizerSessionRef.current?.setWireframeOverlay(enabled);
+  }, []);
+
+  const handleScrubLodDistance = useCallback((dist) => {
+    const updated = optimizerSessionRef.current?.setLodPreviewDistance(dist);
+    if (updated) {
+      setOptimizerPreviewSummary({ ...updated });
+    }
+    refreshLivePerformanceMetrics();
+  }, [refreshLivePerformanceMetrics]);
+
+  const handleRevertOptimization = useCallback(() => {
+    optimizerSessionRef.current?.revert();
+    setOptimizerPreviewSummary(null);
+    setOptimizerIsPreviewActive(false);
+    refreshLivePerformanceMetrics();
+    setSaveSuccessMsg('Reverted to original unoptimized meshes & textures.');
+    setTimeout(() => setSaveSuccessMsg(''), 3000);
+  }, [refreshLivePerformanceMetrics]);
+
+  const handleApplyOptimizationToScene = useCallback(() => {
+    const cmd = optimizerSessionRef.current?.commitToScene();
+    if (!cmd) return;
+
+    undoStackRef.current.push({ __isOptimizerCommand: true, cmd });
+    if (undoStackRef.current.length > MAX_UNDO_STACK) {
+      undoStackRef.current.shift();
+    }
+    redoStackRef.current = [];
+    setCanUndo(true);
+    setCanRedo(false);
+
+    setOptimizerPreviewSummary(null);
+    setOptimizerIsPreviewActive(false);
+    refreshLivePerformanceMetrics();
+    setSaveSuccessMsg('Applied optimization to scene (Ctrl+Z to Undo).');
+    setTimeout(() => setSaveSuccessMsg(''), 4000);
+  }, [refreshLivePerformanceMetrics]);
+
+  const handleExportOptimizedGlb = useCallback(async (config) => {
+    const sceneEl = sceneRef.current;
+    const sceneObj = sceneEl?.object3D;
+    if (!sceneObj) return;
+
+    setOptimizerIsExportingGlb(true);
+    try {
+      // If user hasn't previewed yet and has optimization toggles active, build preview first (non-destructively)
+      const session = optimizerSessionRef.current;
+      let builtTemporaryPreview = false;
+      if (session && !session.hasPreview && (config.decimateEnabled || config.texturesEnabled || config.dedupeMaterials || config.mergeStaticMeshes || config.generateLOD)) {
+        const THREE_LIB = (typeof window !== 'undefined' && window.AFRAME?.THREE) || THREE;
+        await session.buildOptimization(sceneObj, sceneEl?.renderer || null, config, {
+          scopeObjects: resolveOptimizerScopeObjects(config.scope),
+          animatedUuids: getAnimatedObjectUuids(),
+          THREE_LIB
+        });
+        builtTemporaryPreview = true;
+      } else if (session?.hasPreview && !session.isPreviewing) {
+        session.setPreviewActive(true);
+      }
+
+      // Export selected scope or entire scene into binary .GLB
+      const THREE_LIB = (typeof window !== 'undefined' && window.AFRAME?.THREE) || THREE;
+      const exportScene = new THREE.Scene();
+      const scopeObjs = resolveOptimizerScopeObjects(config.scope);
+      const exportName = config.scope === 'selected' ? 'optimized_selection' : 'optimized_scene';
+
+      if (scopeObjs && scopeObjs.length > 0) {
+        scopeObjs.forEach((obj) => {
+          const clone = obj.clone(true);
+          exportScene.add(clone);
+        });
+      } else {
+        // Export all visible user content roots (primary model, geometries, custom models, 3D texts, scatter)
+        const contentAnchors = [
+          document.getElementById('ar-model')?.getObject3D?.('mesh'),
+          document.getElementById('ar-additional-geometries-anchor')?.getObject3D?.('additionalGeometriesRoot'),
+          document.getElementById('ar-custom-models-anchor')?.getObject3D?.('customModelsRoot'),
+          document.getElementById('ar-3d-texts-anchor')?.getObject3D?.('texts3DRoot')
+        ].filter(Boolean);
+        contentAnchors.forEach((root) => {
+          const clone = root.clone(true);
+          exportScene.add(clone);
+        });
+      }
+
+      if (exportScene.children.length === 0) {
+        throw new Error('No visible 3D assets found in scene to export.');
+      }
+
+      sanitizeHierarchyForGLTFExport(exportScene, THREE_LIB);
+      const exportInteractions = sanitizeInteractionGraph(interactionsGraphRef.current);
+      if (
+        exportInteractions.states.length > 0 ||
+        exportInteractions.rules.length > 0 ||
+        exportInteractions.variables.length > 0
+      ) {
+        exportScene.userData = {
+          ...(exportScene.userData || {}),
+          artestInteractions: exportInteractions
+        };
+      }
+      const exporter = new GLTFExporter();
+      const exportAnimClips = animationManagerRef.current
+        ? animationManagerRef.current.collectExportClips(null)
+        : [];
+
+      const rawGlbBuffer = await new Promise((resolve, reject) => {
+        exporter.parse(
+          exportScene,
+          (res) => resolve(res),
+          (err) => reject(err),
+          { binary: true, embedImages: true, ...(exportAnimClips.length > 0 ? { animations: exportAnimClips } : {}) }
+        );
+      });
+
+      const compressed = await compressGlbPayload(rawGlbBuffer, {
+        compression: config.exportCompression || 'meshopt',
+        quantizeVertices: config.quantize !== false,
+        fileName: exportName
+      });
+
+      const url = URL.createObjectURL(compressed.blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${exportName}.glb`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 2500);
+
+      setOptimizerLastExportReport(compressed);
+      setSaveSuccessMsg(`Exported ${exportName}.glb (${compressed.savedPct > 0 ? `-${compressed.savedPct}% compressed` : 'ready'})`);
+      setTimeout(() => setSaveSuccessMsg(''), 4500);
+
+      if (builtTemporaryPreview && session) {
+        session.revert();
+        setOptimizerPreviewSummary(null);
+        setOptimizerIsPreviewActive(false);
+        refreshLivePerformanceMetrics();
+      }
+    } catch (err) {
+      console.error('[ARTest] Export Optimized GLB failed:', err);
+      alert(`Export Optimized GLB error: ${err?.message || err}`);
+    } finally {
+      setOptimizerIsExportingGlb(false);
+    }
+  }, [resolveOptimizerScopeObjects, getAnimatedObjectUuids, refreshLivePerformanceMetrics]);
+
+  // =========================================================================
+  // INTERACTIVE STATE & TRIGGER BUILDER MODULE (NON-INVASIVE, SANDBOXED PLAY MODE)
+  // =========================================================================
+  const [interactionPreviewStateId, setInteractionPreviewStateId] = useState(DEFAULT_STATE_ID);
+  const [interactionRecordingStateId, setInteractionRecordingStateId] = useState(null);
+  const [interactionEyedropper, setInteractionEyedropper] = useState(null);
+  const [interactionDebugLog, setInteractionDebugLog] = useState([]);
+  const [interactionLiveVars, setInteractionLiveVars] = useState({});
+
+  const interactionRuntimeRef = useRef(null);
+  const interactionRafRef = useRef(null);
+  const editBaseStateMapRef = useRef(new Map());
+  const hiddenBoneVisualizersRef = useRef([]);
+
+  // Stable list of selectable scene groups & objects for Trigger & Action pickers
+  const interactionSceneObjects = useMemo(() => {
+    const items = [];
+    // Scene Groups first for first-class group interaction authoring
+    sceneGroups.forEach((grp) => {
+      const memberKeys = (grp.itemIds || []).map((it) => `${it.type}:${it.id}`);
+      items.push({
+        key: `group:${grp.id}`,
+        label: `Group: ${grp.name || grp.id}`,
+        type: 'group',
+        id: grp.id,
+        isGroup: true,
+        memberCount: memberKeys.length,
+        memberKeys
+      });
+    });
+    if (localGlbUrl || arData?.arExperience?.modelUrl || arData?.gltfPath) {
+      items.push({ key: 'model', label: 'Primary 3D Model', type: 'model', id: 'model' });
+    }
+    meshList.forEach((m) => {
+      if (m?.uuid && !deletedMeshNames.includes(m.name)) {
+        const stableMeshId = (m.name && m.name.trim()) ? m.name.trim() : m.uuid;
+        items.push({ key: `mesh:${stableMeshId}`, label: `Mesh: ${m.name || m.uuid.slice(0, 6)}`, type: 'mesh', id: stableMeshId });
+      }
+    });
+    additionalGeometries.forEach((g) => {
+      items.push({ key: `geometry:${g.id}`, label: `Shape: ${g.name || g.type || g.id}`, type: 'geometry', id: g.id });
+    });
+    customModels.forEach((m) => {
+      items.push({ key: `customModel:${m.id}`, label: `Model: ${m.name || m.id}`, type: 'customModel', id: m.id });
+    });
+    custom3DTexts.forEach((t) => {
+      items.push({ key: `text3d:${t.id}`, label: `3D Text: ${t.text || t.id}`, type: 'text3d', id: t.id });
+    });
+    customLights.forEach((l) => {
+      items.push({ key: `light:${l.id}`, label: `Light: ${l.name || l.type || l.id}`, type: 'light', id: l.id });
+    });
+    return items;
+  }, [sceneGroups, localGlbUrl, arData, meshList, deletedMeshNames, additionalGeometries, customModels, custom3DTexts, customLights]);
+
+  const interactionSceneMaterials = useMemo(() => {
+    const sceneObj = sceneRef.current?.object3D;
+    if (!sceneObj || activeTab !== 'interact') return [];
+    const mats = [];
+    const seen = new Set();
+    sceneObj.traverse((node) => {
+      if (!node.isMesh || !node.material || node.userData?.isHelper || node.userData?.isBoneVisualizer) return;
+      const list = Array.isArray(node.material) ? node.material : [node.material];
+      list.forEach((mat) => {
+        if (mat?.uuid && !seen.has(mat.uuid)) {
+          seen.add(mat.uuid);
+          mats.push({ uuid: mat.uuid, name: mat.name || `${node.name || 'Mesh'} Mat (${mat.uuid.slice(0, 5)})` });
+        }
+      });
+    });
+    return mats;
+  }, [activeTab, sceneObjectsRevision, additionalGeometries, customModels, custom3DTexts, meshList]);
+
+  const selectedInteractionTargetKey = useMemo(() => {
+    if (selectedTargetType === 'group' && selectedGroupId) return `group:${selectedGroupId}`;
+    if (selectedTargetType === 'geometry' && selectedGeometryId) return `geometry:${selectedGeometryId}`;
+    if (selectedTargetType === 'customModel' && selectedCustomModelId) return `customModel:${selectedCustomModelId}`;
+    if (selectedTargetType === 'text3d' && selectedText3DId) return `text3d:${selectedText3DId}`;
+    if (selectedTargetType === 'light' && selectedLightId) return `light:${selectedLightId}`;
+    if (selectedTargetType === 'mesh' && selectedMeshUuid) {
+      const selMesh = meshList.find((m) => m.uuid === selectedMeshUuid);
+      const stableMeshId = (selMesh?.name && selMesh.name.trim()) ? selMesh.name.trim() : selectedMeshUuid;
+      return `mesh:${stableMeshId}`;
+    }
+    if (localGlbUrl || arData?.arExperience?.modelUrl || arData?.gltfPath) return 'model';
+    return interactionSceneObjects[0]?.key || '';
+  }, [
+    selectedTargetType,
+    selectedGroupId,
+    selectedGeometryId,
+    selectedCustomModelId,
+    selectedText3DId,
+    selectedLightId,
+    selectedMeshUuid,
+    localGlbUrl,
+    arData,
+    interactionSceneObjects
+  ]);
+
+  const selectedInteractionTargetLabel = useMemo(() => {
+    const match = interactionSceneObjects.find((o) => o.key === selectedInteractionTargetKey);
+    return match?.label || '';
+  }, [interactionSceneObjects, selectedInteractionTargetKey]);
+
+  const resolveInteractionObject = useCallback((targetKey) => {
+    if (!targetKey || targetKey === 'SCENE' || isGroupTargetKey(targetKey)) return null;
+    if (targetKey === 'model') return findThreeObject('model', 'model');
+    const sepIdx = targetKey.indexOf(':');
+    if (sepIdx > 0) {
+      const type = targetKey.slice(0, sepIdx);
+      const id = targetKey.slice(sepIdx + 1);
+      const found = findThreeObject(type, id);
+      if (found) return found;
+    }
+    // Fallback: direct THREE.Object3D UUID traversal
+    const sceneObj = sceneRef.current?.object3D || document.querySelector('a-scene')?.object3D;
+    if (sceneObj) {
+      let byUuid = null;
+      sceneObj.traverse((n) => {
+        if (!byUuid && n.uuid === targetKey) byUuid = n;
+      });
+      return byUuid;
+    }
+    return null;
+  }, [findThreeObject]);
+
+  // Resolves a logical Scene Group (`group:<id>`) into all live member `{ key, object }` entries
+  const resolveInteractionGroupMembers = useCallback((groupKey) => {
+    const gid = getGroupIdFromKey(groupKey);
+    if (!gid) return [];
+    const grp = sceneGroupsRef.current.find((g) => g.id === gid);
+    if (!grp || !Array.isArray(grp.itemIds)) return [];
+    const members = [];
+    for (let i = 0; i < grp.itemIds.length; i++) {
+      const it = grp.itemIds[i];
+      if (!it?.type || !it?.id) continue;
+      const obj = findThreeObject(it.type, it.id);
+      if (obj) {
+        members.push({ key: `${it.type}:${it.id}`, object: obj });
+      }
+    }
+    return members;
+  }, [findThreeObject]);
+
+  const handleSelectInteractionTargetKey = useCallback((targetKey) => {
+    if (!targetKey) return;
+    if (targetKey === 'model') {
+      selectSceneObject(null);
+      return;
+    }
+    const sepIdx = targetKey.indexOf(':');
+    if (sepIdx > 0) {
+      const type = targetKey.slice(0, sepIdx);
+      const id = targetKey.slice(sepIdx + 1);
+      selectSceneObject(type, id);
+    }
+  }, [selectSceneObject]);
+
+  const getInteractionObjectLabel = useCallback((targetKey) => {
+    const match = interactionSceneObjects.find((o) => o.key === targetKey);
+    return match?.label || targetKey;
+  }, [interactionSceneObjects]);
+
+  const getInteractionMaterialByUUID = useCallback((materialUUID) => {
+    if (!materialUUID) return null;
+    const sceneObj = sceneRef.current?.object3D || document.querySelector('a-scene')?.object3D;
+    if (!sceneObj) return null;
+    let found = null;
+    sceneObj.traverse((node) => {
+      if (found || !node.isMesh || !node.material) return;
+      const list = Array.isArray(node.material) ? node.material : [node.material];
+      for (let i = 0; i < list.length; i++) {
+        if (list[i]?.uuid === materialUUID) {
+          found = list[i];
+          break;
+        }
+      }
+    });
+    return found;
+  }, []);
+
+  const restoreEditPreviewedStates = useCallback(() => {
+    editBaseStateMapRef.current.forEach((baseProps, key) => {
+      if (isGroupTargetKey(key)) {
+        const members = resolveInteractionGroupMembers(key);
+        if (members.length > 0) {
+          applyGroupStatePropertiesImmediate(members, baseProps);
+        }
+      } else {
+        const obj = resolveInteractionObject(key);
+        if (obj) {
+          applyObjectStatePropertiesImmediate(obj, baseProps);
+        }
+      }
+    });
+    editBaseStateMapRef.current.clear();
+    setInteractionPreviewStateId(DEFAULT_STATE_ID);
+    setInteractionRecordingStateId(null);
+  }, [resolveInteractionObject, resolveInteractionGroupMembers]);
+
+  // Reset preview highlight when switching selected object in Edit Mode
+  // (Keep Group State recording alive if user clicks a child member to pose an exploded/custom group state!)
+  useEffect(() => {
+    if (isInteractionPlayModeRef.current || editBaseStateMapRef.current.size === 0) return;
+    if (interactionRecordingStateId) {
+      const recState = (interactionsGraphRef.current?.states || []).find((s) => s.id === interactionRecordingStateId);
+      if (recState && isGroupTargetKey(recState.targetObjectUUID)) {
+        const gid = getGroupIdFromKey(recState.targetObjectUUID);
+        const grp = sceneGroupsRef.current.find((g) => g.id === gid);
+        const isMemberOfRecGroup = (grp?.itemIds || []).some(
+          (it) => `${it.type}:${it.id}` === selectedInteractionTargetKey
+        );
+        if (selectedInteractionTargetKey === recState.targetObjectUUID || isMemberOfRecGroup) {
+          return;
+        }
+      }
+    }
+    restoreEditPreviewedStates();
+  }, [selectedInteractionTargetKey, interactionRecordingStateId, restoreEditPreviewedStates]);
+
+  const mutateInteractionsGraph = useCallback((updater) => {
+    pushUndoSnapshot();
+    setInteractionsGraph((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      return sanitizeInteractionGraph(next);
+    });
+  }, [pushUndoSnapshot]);
+
+  const handleCreateInteractionState = useCallback((targetKey) => {
+    if (!targetKey) return;
+    let initialProps = {};
+    if (isGroupTargetKey(targetKey)) {
+      const members = resolveInteractionGroupMembers(targetKey);
+      const captured = captureGroupStateProperties(members);
+      if (members.length > 0 && !editBaseStateMapRef.current.has(targetKey)) {
+        editBaseStateMapRef.current.set(targetKey, captured);
+      }
+      initialProps = captured;
+    } else {
+      const obj = resolveInteractionObject(targetKey);
+      if (obj && !editBaseStateMapRef.current.has(targetKey)) {
+        editBaseStateMapRef.current.set(targetKey, captureObjectStateProperties(obj));
+      }
+      initialProps = obj ? captureObjectStateProperties(obj) : {};
+    }
+    const existingForObj = (interactionsGraphRef.current?.states || []).filter((s) => s.targetObjectUUID === targetKey);
+    const newState = createObjectState({
+      name: `State ${existingForObj.length + 1}`,
+      targetObjectUUID: targetKey,
+      properties: initialProps
+    });
+    mutateInteractionsGraph((prev) => ({
+      ...prev,
+      states: [...prev.states, newState]
+    }));
+    setInteractionPreviewStateId(newState.id);
+    setInteractionRecordingStateId(newState.id);
+  }, [resolveInteractionObject, resolveInteractionGroupMembers, mutateInteractionsGraph]);
+
+  const handleRecordInteractionState = useCallback((stateId, startRecordingIfIdle = false) => {
+    const targetState = (interactionsGraphRef.current?.states || []).find((s) => s.id === stateId);
+    if (!targetState) return;
+    const targetKey = targetState.targetObjectUUID;
+    const isGroup = isGroupTargetKey(targetKey);
+
+    if (isGroup) {
+      const members = resolveInteractionGroupMembers(targetKey);
+      if (members.length === 0) return;
+
+      if (startRecordingIfIdle && interactionRecordingStateId !== stateId) {
+        if (!editBaseStateMapRef.current.has(targetKey)) {
+          editBaseStateMapRef.current.set(targetKey, captureGroupStateProperties(members));
+        }
+        setInteractionRecordingStateId(stateId);
+        setInteractionPreviewStateId(stateId);
+        return;
+      }
+
+      const baseProps = editBaseStateMapRef.current.get(targetKey) || null;
+      const currentProps = captureGroupStateProperties(members);
+      const diff = baseProps ? diffGroupStateProperties(baseProps, currentProps) : currentProps;
+      const finalProps = Object.keys(diff).length > 0 ? diff : currentProps;
+
+      mutateInteractionsGraph((prev) => ({
+        ...prev,
+        states: prev.states.map((s) => (s.id === stateId ? { ...s, properties: finalProps } : s))
+      }));
+      setSaveSuccessMsg(`Saved group state "${targetState.name}" (${members.length} members)`);
+      setTimeout(() => setSaveSuccessMsg(''), 2500);
+      return;
+    }
+
+    const obj = resolveInteractionObject(targetKey);
+    if (!obj) return;
+
+    if (startRecordingIfIdle && interactionRecordingStateId !== stateId) {
+      if (!editBaseStateMapRef.current.has(targetKey)) {
+        editBaseStateMapRef.current.set(targetKey, captureObjectStateProperties(obj));
+      }
+      setInteractionRecordingStateId(stateId);
+      setInteractionPreviewStateId(stateId);
+      return;
+    }
+
+    const baseProps = editBaseStateMapRef.current.get(targetKey) || null;
+    const currentProps = captureObjectStateProperties(obj);
+    const diff = baseProps ? diffStateProperties(baseProps, currentProps) : currentProps;
+    const finalProps = Object.keys(diff).length > 0 ? diff : currentProps;
+
+    mutateInteractionsGraph((prev) => ({
+      ...prev,
+      states: prev.states.map((s) => (s.id === stateId ? { ...s, properties: finalProps } : s))
+    }));
+    setSaveSuccessMsg(`Saved state "${targetState.name}" snapshot`);
+    setTimeout(() => setSaveSuccessMsg(''), 2500);
+  }, [resolveInteractionObject, resolveInteractionGroupMembers, interactionRecordingStateId, mutateInteractionsGraph]);
+
+  const handleFinishRecordingInteractionState = useCallback(() => {
+    restoreEditPreviewedStates();
+  }, [restoreEditPreviewedStates]);
+
+  const handlePreviewInteractionState = useCallback((targetKey, stateId) => {
+    if (!targetKey) return;
+    if (isGroupTargetKey(targetKey)) {
+      const members = resolveInteractionGroupMembers(targetKey);
+      if (members.length === 0) return;
+
+      if (stateId === DEFAULT_STATE_ID) {
+        const baseProps = editBaseStateMapRef.current.get(targetKey);
+        if (baseProps) {
+          applyGroupStatePropertiesImmediate(members, baseProps);
+          editBaseStateMapRef.current.delete(targetKey);
+        }
+        setInteractionPreviewStateId(DEFAULT_STATE_ID);
+        setInteractionRecordingStateId(null);
+        return;
+      }
+
+      if (!editBaseStateMapRef.current.has(targetKey)) {
+        editBaseStateMapRef.current.set(targetKey, captureGroupStateProperties(members));
+      } else {
+        applyGroupStatePropertiesImmediate(members, editBaseStateMapRef.current.get(targetKey));
+      }
+
+      const state = (interactionsGraphRef.current?.states || []).find((s) => s.id === stateId);
+      if (state?.properties) {
+        applyGroupStatePropertiesImmediate(members, state.properties);
+      }
+      setInteractionPreviewStateId(stateId);
+      return;
+    }
+
+    const obj = resolveInteractionObject(targetKey);
+    if (!obj) return;
+
+    if (stateId === DEFAULT_STATE_ID) {
+      const baseProps = editBaseStateMapRef.current.get(targetKey);
+      if (baseProps) {
+        applyObjectStatePropertiesImmediate(obj, baseProps);
+        editBaseStateMapRef.current.delete(targetKey);
+      }
+      setInteractionPreviewStateId(DEFAULT_STATE_ID);
+      setInteractionRecordingStateId(null);
+      return;
+    }
+
+    if (!editBaseStateMapRef.current.has(targetKey)) {
+      editBaseStateMapRef.current.set(targetKey, captureObjectStateProperties(obj));
+    } else {
+      // Restore base first so partial state overrides apply cleanly
+      applyObjectStatePropertiesImmediate(obj, editBaseStateMapRef.current.get(targetKey));
+    }
+
+    const state = (interactionsGraphRef.current?.states || []).find((s) => s.id === stateId);
+    if (state?.properties) {
+      applyObjectStatePropertiesImmediate(obj, state.properties);
+    }
+    setInteractionPreviewStateId(stateId);
+  }, [resolveInteractionObject, resolveInteractionGroupMembers]);
+
+  const handleRenameInteractionState = useCallback((stateId, newName) => {
+    mutateInteractionsGraph((prev) => ({
+      ...prev,
+      states: prev.states.map((s) => (s.id === stateId ? { ...s, name: newName } : s))
+    }));
+  }, [mutateInteractionsGraph]);
+
+  const handleDeleteInteractionState = useCallback((stateId) => {
+    if (interactionPreviewStateId === stateId || interactionRecordingStateId === stateId) {
+      restoreEditPreviewedStates();
+    }
+    mutateInteractionsGraph((prev) => ({
+      ...prev,
+      states: prev.states.filter((s) => s.id !== stateId)
+    }));
+  }, [interactionPreviewStateId, interactionRecordingStateId, restoreEditPreviewedStates, mutateInteractionsGraph]);
+
+  const handleAddInteractionRule = useCallback((rule) => {
+    mutateInteractionsGraph((prev) => ({
+      ...prev,
+      rules: [...prev.rules, rule]
+    }));
+  }, [mutateInteractionsGraph]);
+
+  const handleUpdateInteractionRule = useCallback((ruleId, patch) => {
+    mutateInteractionsGraph((prev) => ({
+      ...prev,
+      rules: prev.rules.map((r) => (r.id === ruleId ? { ...r, ...patch } : r))
+    }));
+  }, [mutateInteractionsGraph]);
+
+  const handleDeleteInteractionRule = useCallback((ruleId) => {
+    mutateInteractionsGraph((prev) => ({
+      ...prev,
+      rules: prev.rules.filter((r) => r.id !== ruleId)
+    }));
+  }, [mutateInteractionsGraph]);
+
+  const handleAddInteractionVariable = useCallback((variable) => {
+    mutateInteractionsGraph((prev) => ({
+      ...prev,
+      variables: [...prev.variables, variable]
+    }));
+  }, [mutateInteractionsGraph]);
+
+  const handleUpdateInteractionVariable = useCallback((varId, patch) => {
+    mutateInteractionsGraph((prev) => ({
+      ...prev,
+      variables: prev.variables.map((v) => (v.id === varId ? { ...v, ...patch } : v))
+    }));
+  }, [mutateInteractionsGraph]);
+
+  const handleDeleteInteractionVariable = useCallback((varId) => {
+    mutateInteractionsGraph((prev) => ({
+      ...prev,
+      variables: prev.variables.filter((v) => v.id !== varId)
+    }));
+  }, [mutateInteractionsGraph]);
+
+  const handleCaptureCameraBookmark = useCallback((name) => {
+    const cam = getThreeCamera();
+    const ctrl = getOrbitControls();
+    const pos = cam?.position ? [cam.position.x, cam.position.y, cam.position.z] : [0, 1.2, 3];
+    const look = ctrl?.target ? [ctrl.target.x, ctrl.target.y, ctrl.target.z] : [0, 0, 0];
+    const bm = createCameraBookmark({ name, position: pos, lookAt: look });
+    mutateInteractionsGraph((prev) => ({
+      ...prev,
+      cameraBookmarks: [...(prev.cameraBookmarks || []), bm]
+    }));
+  }, [getThreeCamera, getOrbitControls, mutateInteractionsGraph]);
+
+  const handleDeleteCameraBookmark = useCallback((bookmarkId) => {
+    mutateInteractionsGraph((prev) => ({
+      ...prev,
+      cameraBookmarks: (prev.cameraBookmarks || []).filter((b) => b.id !== bookmarkId)
+    }));
+  }, [mutateInteractionsGraph]);
+
+  const getInteractionClipsForTarget = useCallback((targetKey) => {
+    if (!targetKey) return [];
+    const runtime = interactionRuntimeRef.current;
+    if (runtime?.animationBridge) {
+      return runtime.animationBridge.listClipsForTarget(targetKey);
+    }
+    const mgr = animationManagerRef.current;
+    const names = [];
+    const seen = new Set();
+    const pushName = (n) => {
+      const s = String(n || '').trim();
+      if (!s || seen.has(s)) return;
+      seen.add(s);
+      names.push(s);
+    };
+    if (isGroupTargetKey(targetKey)) {
+      const grpEntry = mgr?.targets?.get(targetKey);
+      if (grpEntry?.clips) {
+        grpEntry.clips.forEach((c) => pushName(c.name || c.id));
+      }
+      const members = resolveInteractionGroupMembers(targetKey);
+      members.forEach((m) => {
+        const mEntry = mgr?.targets?.get(m.key);
+        if (mEntry?.clips) mEntry.clips.forEach((c) => pushName(c.name || c.id));
+        if (m.object?.animations) m.object.animations.forEach((c) => pushName(c?.name));
+      });
+      return names;
+    }
+    const obj = resolveInteractionObject(targetKey);
+    if (mgr?.targets) {
+      mgr.targets.forEach((entry, key) => {
+        if (key === targetKey || (obj && entry.object && (entry.object === obj || entry.object.uuid === obj.uuid))) {
+          (entry.clips || []).forEach((c) => pushName(c.name || c.id));
+        }
+      });
+    }
+    if (obj?.animations) {
+      obj.animations.forEach((c) => pushName(c?.name));
+    }
+    return names;
+  }, [resolveInteractionObject, resolveInteractionGroupMembers]);
+
+  // Live catalog of all clips created in the Animation Timeline (updates reactively via animSnapshot)
+  const interactionTimelineClips = useMemo(() => {
+    const list = [];
+    const targets = animSnapshot?.targets || [];
+    const fallbackDuration = Number(animSnapshot?.duration ?? 5);
+    targets.forEach((t) => {
+      (t.clips || []).forEach((c) => {
+        const tracks = c.tracks || [];
+        let keyCount = 0;
+        tracks.forEach((tr) => {
+          keyCount += tr.times?.length || 0;
+        });
+        list.push({
+          targetKey: t.targetKey,
+          targetLabel: t.name || t.targetKey,
+          targetType: t.type || 'object',
+          clipId: c.id,
+          clipName: c.name || c.id,
+          duration: Number(c.duration || fallbackDuration || 5),
+          trackCount: tracks.length,
+          keyCount,
+          isEmbedded: Boolean(c.isEmbedded)
+        });
+      });
+    });
+    return list;
+  }, [animSnapshot]);
+
+  // 1-click Timeline -> Trigger connection handler (invoked from AnimationTimelineDock popover)
+  const handleConnectTimelineClipTrigger = useCallback(({
+    triggerType = 'onClick',
+    triggerTargetKey = 'SCENE',
+    clipTargetKey = '',
+    clipId = '',
+    clipName = '',
+    mode = 'restart',
+    loop = 'once',
+    keyName = 'Space'
+  }) => {
+    const rule = createTriggerRule({
+      targetObjectUUID: triggerTargetKey || 'SCENE',
+      trigger: {
+        type: triggerType,
+        params: triggerType === 'onKeyDown' ? { key: keyName || 'Space' } : {}
+      },
+      actions: [
+        createAction('PlayAnimation', {
+          scope: 'clip',
+          targetUUID: clipTargetKey,
+          clipId,
+          clipName,
+          mode,
+          loop
+        })
+      ]
+    });
+    handleAddInteractionRule(rule);
+    setSaveSuccessMsg(`Connected ${triggerType} → Play "${clipName}" (Press Play to test!)`);
+    setTimeout(() => setSaveSuccessMsg(''), 3500);
+  }, [handleAddInteractionRule]);
+
+  const handleOpenTimelineForInteraction = useCallback((targetKey = null) => {
+    setIsTimelineOpen(true);
+    if (targetKey) {
+      handleSelectInteractionTargetKey(targetKey);
+      const mgr = animationManagerRef.current;
+      if (mgr && typeof mgr.addToTimeline === 'function') {
+        mgr.addToTimeline(targetKey);
+      }
+    }
+  }, [handleSelectInteractionTargetKey]);
+
+  // Viewport Eyedropper one-shot target picker (supports Pick Exact Object OR Pick Parent Group)
+  useEffect(() => {
+    if (!interactionEyedropper) return undefined;
+    const sceneEl = sceneRef.current || document.querySelector('a-scene');
+    const canvas = sceneEl?.canvas;
+    const camera = getThreeCamera();
+    if (!canvas || !camera) return undefined;
+
+    const THREE_LIB = (typeof window !== 'undefined' && window.AFRAME?.THREE) || THREE;
+    const raycaster = new THREE_LIB.Raycaster();
+    const ndc = new THREE_LIB.Vector2();
+
+    const onPickPointerDown = (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      const rect = canvas.getBoundingClientRect();
+      ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+
+      const targets = [];
+      const objToKey = new WeakMap();
+      interactionSceneObjects.forEach((item) => {
+        if (item.isGroup) return;
+        const obj = resolveInteractionObject(item.key);
+        if (obj) {
+          targets.push(obj);
+          objToKey.set(obj, item.key);
+        }
+      });
+
+      raycaster.setFromCamera(ndc, camera);
+      const hits = raycaster.intersectObjects(targets, true);
+      let pickedKey = null;
+      for (let i = 0; i < hits.length; i++) {
+        let cur = hits[i].object;
+        while (cur) {
+          const k = objToKey.get(cur);
+          if (k) {
+            pickedKey = k;
+            break;
+          }
+          cur = cur.parent;
+        }
+        if (pickedKey) break;
+      }
+
+      if (pickedKey) {
+        const ctx = interactionEyedropper;
+        // If "Pick Parent Group" mode is active, promote the clicked member to its owning Scene Group
+        if (ctx.pickParentGroup) {
+          const owningGroup = sceneGroupsRef.current.find((g) =>
+            (g.itemIds || []).some((it) => `${it.type}:${it.id}` === pickedKey)
+          );
+          if (owningGroup) {
+            pickedKey = `group:${owningGroup.id}`;
+          }
+        }
+
+        if (ctx.mode === 'ruleTarget' && ctx.ruleId) {
+          handleUpdateInteractionRule(ctx.ruleId, { targetObjectUUID: pickedKey });
+        } else if (ctx.mode === 'actionTarget' && ctx.ruleId && Number.isInteger(ctx.actionIndex)) {
+          const rule = (interactionsGraphRef.current?.rules || []).find((r) => r.id === ctx.ruleId);
+          if (rule) {
+            const nextActions = rule.actions.map((a, idx) =>
+              idx === ctx.actionIndex ? { ...a, targetUUID: pickedKey } : a
+            );
+            handleUpdateInteractionRule(ctx.ruleId, { actions: nextActions });
+          }
+        }
+      }
+      setInteractionEyedropper(null);
+    };
+
+    const onEsc = (e) => {
+      if (e.key === 'Escape') setInteractionEyedropper(null);
+    };
+
+    canvas.style.cursor = 'crosshair';
+    canvas.addEventListener('pointerdown', onPickPointerDown, true);
+    window.addEventListener('keydown', onEsc);
+    return () => {
+      canvas.style.cursor = '';
+      canvas.removeEventListener('pointerdown', onPickPointerDown, true);
+      window.removeEventListener('keydown', onEsc);
+    };
+  }, [interactionEyedropper, interactionSceneObjects, resolveInteractionObject, getThreeCamera, handleUpdateInteractionRule]);
+
+  const enterInteractionPlayMode = useCallback(() => {
+    if (isInteractionPlayModeRef.current) return;
+
+    // Ensure Edit Mode state previews are returned to base Default before snapshotting Play Mode
+    restoreEditPreviewedStates();
+    setInteractionEyedropper(null);
+
+    const THREE_LIB = (typeof window !== 'undefined' && window.AFRAME?.THREE) || THREE;
+    const runtime = new InteractionRuntime({
+      THREE_LIB,
+      resolveObject: resolveInteractionObject,
+      resolveGroupMembers: resolveInteractionGroupMembers,
+      getObjectLabel: getInteractionObjectLabel,
+      getMaterialByUUID: getInteractionMaterialByUUID,
+      getCamera: getThreeCamera,
+      getControls: getOrbitControls,
+      getCanvas: () => (sceneRef.current || document.querySelector('a-scene'))?.canvas || null,
+      getAnimationManager: () =>
+        animationManagerRef.current ||
+        document.querySelector?.('[ar-animation-system]')?.components?.['ar-animation-system']?.manager ||
+        null,
+      getArmatureManager: () => armatureManagerRef.current,
+      getRigBridge: () => rigBridgeRef.current,
+      onDisableEditorVisuals: () => {
+        const tc = transformControlsRef.current;
+        if (tc) {
+          const helper = tc.getHelper ? tc.getHelper() : tc;
+          if (helper) helper.visible = false;
+        }
+        const sceneObj = (sceneRef.current || document.querySelector('a-scene'))?.object3D;
+        hiddenBoneVisualizersRef.current = [];
+        if (sceneObj) {
+          sceneObj.traverse((node) => {
+            if (
+              node.visible &&
+              (node.userData?.isBoneVisualizer ||
+                node.name === 'starwear-selection-box-helpers' ||
+                node.name === 'armature-visualizer-root')
+            ) {
+              node.visible = false;
+              hiddenBoneVisualizersRef.current.push(node);
+            }
+          });
+        }
+      },
+      onRestoreEditorVisuals: () => {
+        hiddenBoneVisualizersRef.current.forEach((node) => {
+          if (node) node.visible = true;
+        });
+        hiddenBoneVisualizersRef.current = [];
+      },
+      onDebugLog: (_entry, allEntries) => {
+        setInteractionDebugLog([...allEntries]);
+      },
+      onVariablesChange: (varsObj) => {
+        setInteractionLiveVars(varsObj);
+      }
+    });
+
+    interactionRuntimeRef.current = runtime;
+    setInteractionDebugLog([]);
+    setIsInteractionPlayMode(true);
+    isInteractionPlayModeRef.current = true;
+    runtime.start(interactionsGraphRef.current, {
+      viewerMode: true,
+      autoPlayUngated: true,
+      userPaused: false
+    });
+
+    let lastTs = performance.now();
+    const tick = (now) => {
+      if (!isInteractionPlayModeRef.current || !interactionRuntimeRef.current?.isPlaying) {
+        interactionRafRef.current = null;
+        return;
+      }
+      const delta = (now - lastTs) / 1000;
+      lastTs = now;
+      interactionRuntimeRef.current.update(delta);
+      interactionRafRef.current = requestAnimationFrame(tick);
+    };
+    interactionRafRef.current = requestAnimationFrame(tick);
+  }, [
+    restoreEditPreviewedStates,
+    resolveInteractionObject,
+    resolveInteractionGroupMembers,
+    getInteractionObjectLabel,
+    getInteractionMaterialByUUID,
+    getThreeCamera,
+    getOrbitControls
+  ]);
+
+  const exitInteractionPlayMode = useCallback(() => {
+    if (interactionRafRef.current) {
+      cancelAnimationFrame(interactionRafRef.current);
+      interactionRafRef.current = null;
+    }
+    if (interactionRuntimeRef.current) {
+      interactionRuntimeRef.current.stop();
+    }
+    setIsInteractionPlayMode(false);
+    isInteractionPlayModeRef.current = false;
+  }, []);
+
+  const toggleInteractionPlayMode = useCallback(() => {
+    if (isInteractionPlayModeRef.current) {
+      exitInteractionPlayMode();
+    } else {
+      enterInteractionPlayMode();
+    }
+  }, [enterInteractionPlayMode, exitInteractionPlayMode]);
+
+  // Shortcut: Ctrl/Cmd + P toggles Play Mode (plus Escape exits Play Mode)
+  useEffect(() => {
+    const onPlayModeShortcut = (e) => {
+      const tag = e.target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return;
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && (e.key === 'p' || e.key === 'P')) {
+        e.preventDefault();
+        toggleInteractionPlayMode();
+      } else if (e.key === 'Escape' && isInteractionPlayModeRef.current) {
+        e.preventDefault();
+        exitInteractionPlayMode();
+      }
+    };
+    window.addEventListener('keydown', onPlayModeShortcut);
+    return () => window.removeEventListener('keydown', onPlayModeShortcut);
+  }, [toggleInteractionPlayMode, exitInteractionPlayMode]);
+
+  // Clean up Play Mode sandbox on unmount
+  useEffect(() => {
+    return () => {
+      if (interactionRafRef.current) {
+        cancelAnimationFrame(interactionRafRef.current);
+      }
+      if (interactionRuntimeRef.current) {
+        interactionRuntimeRef.current.stop();
+      }
+    };
+  }, []);
+
   const handleUndo = useCallback(() => {
     if (undoStackRef.current.length === 0) return;
+    const topEntry = undoStackRef.current[undoStackRef.current.length - 1];
+    if (topEntry && topEntry.__isOptimizerCommand && topEntry.cmd) {
+      undoStackRef.current.pop();
+      topEntry.cmd.undo();
+      redoStackRef.current.push(topEntry);
+      setCanUndo(undoStackRef.current.length > 0);
+      setCanRedo(redoStackRef.current.length > 0);
+      refreshLivePerformanceMetrics();
+      setSaveSuccessMsg('Undo: Restored pre-optimization meshes & textures');
+      setTimeout(() => setSaveSuccessMsg(''), 2500);
+      return;
+    }
     const currentSnap = createSceneSnapshot();
     if (currentSnap) {
       redoStackRef.current.push(currentSnap);
@@ -10089,10 +11367,22 @@ const ARTest = () => {
     setCanRedo(redoStackRef.current.length > 0);
     setSaveSuccessMsg('Undo: Restored previous state');
     setTimeout(() => setSaveSuccessMsg(''), 2500);
-  }, [createSceneSnapshot, applySceneSnapshot]);
+  }, [createSceneSnapshot, applySceneSnapshot, refreshLivePerformanceMetrics]);
 
   const handleRedo = useCallback(() => {
     if (redoStackRef.current.length === 0) return;
+    const topEntry = redoStackRef.current[redoStackRef.current.length - 1];
+    if (topEntry && topEntry.__isOptimizerCommand && topEntry.cmd) {
+      redoStackRef.current.pop();
+      topEntry.cmd.redo();
+      undoStackRef.current.push(topEntry);
+      setCanUndo(undoStackRef.current.length > 0);
+      setCanRedo(redoStackRef.current.length > 0);
+      refreshLivePerformanceMetrics();
+      setSaveSuccessMsg('Redo: Re-applied asset optimization');
+      setTimeout(() => setSaveSuccessMsg(''), 2500);
+      return;
+    }
     const currentSnap = createSceneSnapshot();
     if (currentSnap) {
       undoStackRef.current.push(currentSnap);
@@ -10108,7 +11398,7 @@ const ARTest = () => {
     setCanRedo(redoStackRef.current.length > 0);
     setSaveSuccessMsg('Redo: Applied state');
     setTimeout(() => setSaveSuccessMsg(''), 2500);
-  }, [createSceneSnapshot, applySceneSnapshot]);
+  }, [createSceneSnapshot, applySceneSnapshot, refreshLivePerformanceMetrics]);
 
   // Capture slider and input start interactions to record undo snapshots prior to value change
   useEffect(() => {
@@ -12452,6 +13742,14 @@ const ARTest = () => {
         armatureManagerRef.current.importStateJSON({ armatures: [] });
       }
 
+      // Populate Saved Interactive State & Trigger Graph if present
+      const loadedInteractions = cfg.interactionsGraph || data.interactionsGraph || data.arExperience?.interactionsGraph || null;
+      if (loadedInteractions && typeof loadedInteractions === 'object') {
+        setInteractionsGraph(sanitizeInteractionGraph(loadedInteractions));
+      } else {
+        setInteractionsGraph(createEmptyInteractionGraph());
+      }
+
       // Populate Scene Groups if configured on batch
       const loadedGroups = cfg.sceneGroups || data.sceneGroups || data.arExperience?.sceneGroups || null;
       if (Array.isArray(loadedGroups)) {
@@ -12775,6 +14073,7 @@ const ARTest = () => {
       sceneGroups: sceneGroups || [],
       animationConfig: getCurrentAnimationConfig(),
       riggingConfig: getCurrentRiggingConfig(),
+      interactionsGraph: sanitizeInteractionGraph(interactionsGraphRef.current),
       updatedAt: new Date().toISOString()
     };
   };
@@ -12808,7 +14107,8 @@ const ARTest = () => {
           scatterLayers: currentConfig.scatterLayers || [],
           sceneGroups: currentConfig.sceneGroups || [],
           animationConfig: currentConfig.animationConfig || null,
-          riggingConfig: currentConfig.riggingConfig || null
+          riggingConfig: currentConfig.riggingConfig || null,
+          interactionsGraph: currentConfig.interactionsGraph || null
         };
         const launchBatch = writeBatch(db);
         launchBatch.set(batchRef, syncPayload, { merge: true });
@@ -13275,6 +14575,7 @@ const ARTest = () => {
         sceneGroups: sceneGroups || [],
         animationConfig: getCurrentAnimationConfig(),
         riggingConfig: getCurrentRiggingConfig(),
+        interactionsGraph: sanitizeInteractionGraph(interactionsGraphRef.current),
         updatedAt: new Date().toISOString()
       };
 
@@ -13303,6 +14604,7 @@ const ARTest = () => {
         sceneGroups: sceneGroups || [],
         animationConfig: arConfigPayload.animationConfig || null,
         riggingConfig: arConfigPayload.riggingConfig || null,
+        interactionsGraph: arConfigPayload.interactionsGraph || null,
         ambientColor,
         ambientIntensity,
         dir1Color,
@@ -14248,6 +15550,7 @@ const ARTest = () => {
         sceneGroups: sceneGroups || [],
         animationConfig: getCurrentAnimationConfig(),
         riggingConfig: getCurrentRiggingConfig(),
+        interactionsGraph: sanitizeInteractionGraph(interactionsGraphRef.current),
         ...(finalThumbnailUrl ? { thumbnailUrl: finalThumbnailUrl, thumbnail_url: finalThumbnailUrl } : {}),
         updatedAt: nowIso
       };
@@ -14280,6 +15583,7 @@ const ARTest = () => {
         sceneGroups: sceneGroups || [],
         animationConfig: arConfigPayload.animationConfig || null,
         riggingConfig: arConfigPayload.riggingConfig || null,
+        interactionsGraph: arConfigPayload.interactionsGraph || null,
         ambientColor,
         ambientIntensity,
         dir1Color,
@@ -14956,7 +16260,8 @@ const ARTest = () => {
       scatterLayers: scatterLayers || [],
       sceneGroups: sceneGroups || [],
       animationConfig: getCurrentAnimationConfig(),
-      riggingConfig: getCurrentRiggingConfig()
+      riggingConfig: getCurrentRiggingConfig(),
+      interactionsGraph: sanitizeInteractionGraph(interactionsGraphRef.current)
     };
   }, [
     meshList,
@@ -15097,6 +16402,7 @@ const ARTest = () => {
     customLights,
     scatterLayers,
     sceneGroups,
+    interactionsGraph,
     getCurrentAnimationConfig,
     getCurrentRiggingConfig,
     rigSnapshot.revision,
@@ -15754,6 +17060,40 @@ const ARTest = () => {
           >
             <span className="material-symbols-outlined text-sm text-cyan-400">center_focus_strong</span>
             <span>Tracking</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('optimize')}
+            className={`shrink-0 py-1.5 px-3 rounded-lg font-semibold text-xs transition-all flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${activeTab === 'optimize'
+              ? 'bg-neutral-800 text-sky-300 shadow border border-sky-500/50'
+              : 'text-neutral-400 hover:text-neutral-200 hover:bg-neutral-900/50'
+              }`}
+            title="Real-Time Asset Optimizer & Performance Budget"
+          >
+            <span className="material-symbols-outlined text-sm text-sky-400">speed</span>
+            <span>Optimize</span>
+            {optimizerIsPreviewActive && (
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse ml-0.5"></span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('interact')}
+            className={`shrink-0 py-1.5 px-3 rounded-lg font-semibold text-xs transition-all flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${activeTab === 'interact'
+              ? 'bg-neutral-800 text-emerald-300 shadow border border-emerald-500/50'
+              : 'text-neutral-400 hover:text-neutral-200 hover:bg-neutral-900/50'
+              }`}
+            title="Interactive State & Trigger Builder (No-Code Logic & Play Mode)"
+          >
+            <span className="material-symbols-outlined text-sm text-emerald-400">bolt</span>
+            <span>Interact</span>
+            {(isInteractionPlayMode || (interactionsGraph?.rules?.length || 0) > 0) && (
+              <span
+                className={`w-1.5 h-1.5 rounded-full ml-0.5 ${
+                  isInteractionPlayMode ? 'bg-emerald-400 animate-ping' : 'bg-emerald-400/80'
+                }`}
+              ></span>
+            )}
           </button>
         </div>
 
@@ -17391,8 +18731,8 @@ const ARTest = () => {
                             label="Rot X"
                             value={currentModel.rotX ?? 0}
                             onChange={(val) => handleUpdateCustomModel(currentModel.id, { rotX: val })}
-                            min={-180}
-                            max={180}
+                            min={-360}
+                            max={360}
                             step={5}
                             color="rose"
                             showRange={false}
@@ -17402,8 +18742,8 @@ const ARTest = () => {
                             label="Rot Y"
                             value={currentModel.rotY ?? 0}
                             onChange={(val) => handleUpdateCustomModel(currentModel.id, { rotY: val })}
-                            min={-180}
-                            max={180}
+                            min={-360}
+                            max={360}
                             step={5}
                             color="emerald"
                             showRange={false}
@@ -17413,8 +18753,8 @@ const ARTest = () => {
                             label="Rot Z"
                             value={currentModel.rotZ ?? 0}
                             onChange={(val) => handleUpdateCustomModel(currentModel.id, { rotZ: val })}
-                            min={-180}
-                            max={180}
+                            min={-360}
+                            max={360}
                             step={5}
                             color="sky"
                             showRange={false}
@@ -20824,8 +22164,8 @@ const ARTest = () => {
                               label="Rotation X (Pitch)"
                               value={currentGeom.rotX ?? 0}
                               onChange={(val) => handleUpdateGeometry(currentGeom.id, { rotX: val })}
-                              min={-180}
-                              max={180}
+                              min={-360}
+                              max={360}
                               step={1}
                               unit="°"
                               color="purple"
@@ -20834,8 +22174,8 @@ const ARTest = () => {
                               label="Rotation Y (Yaw)"
                               value={currentGeom.rotY ?? 0}
                               onChange={(val) => handleUpdateGeometry(currentGeom.id, { rotY: val })}
-                              min={-180}
-                              max={180}
+                              min={-360}
+                              max={360}
                               step={1}
                               unit="°"
                               color="purple"
@@ -20844,8 +22184,8 @@ const ARTest = () => {
                               label="Rotation Z (Roll)"
                               value={currentGeom.rotZ ?? 0}
                               onChange={(val) => handleUpdateGeometry(currentGeom.id, { rotZ: val })}
-                              min={-180}
-                              max={180}
+                              min={-360}
+                              max={360}
                               step={1}
                               unit="°"
                               color="purple"
@@ -27287,17 +28627,21 @@ const ARTest = () => {
                   </span>
                   <span className="text-[10px] text-emerald-400/80 font-mono">+1 click adds layer</span>
                 </div>
-                <div className="grid grid-cols-3 gap-1">
-                  {SCATTER_PRESETS.slice(0, 6).map((p) => (
+                  <div className="grid grid-cols-3 gap-1">
+                  {SCATTER_PRESETS.slice(0, 9).map((p) => (
                     <button
                       key={p.id}
                       type="button"
                       onClick={() => handleAddScatterLayer(p.id)}
-                      className="p-1.5 rounded bg-neutral-900 hover:bg-emerald-950/50 border border-neutral-800 hover:border-emerald-500/50 text-[10px] font-semibold text-neutral-300 hover:text-emerald-300 text-left transition-all truncate flex items-center gap-1 cursor-pointer"
+                      className={`p-1.5 rounded border text-[10px] font-semibold text-left transition-all truncate flex items-center gap-1 cursor-pointer ${
+                        p.shimmerEnabled
+                          ? 'bg-amber-950/35 hover:bg-amber-900/50 border-amber-500/40 hover:border-amber-400 text-amber-200'
+                          : 'bg-neutral-900 hover:bg-emerald-950/50 border-neutral-800 hover:border-emerald-500/50 text-neutral-300 hover:text-emerald-300'
+                      }`}
                       title={`Add new ${p.name} layer (${p.count} instances)`}
                     >
-                      <span className="material-symbols-outlined text-xs text-emerald-400 shrink-0">{p.icon}</span>
-                      <span className="truncate">{p.name.split(' ')[0]}</span>
+                      <span className={`material-symbols-outlined text-xs shrink-0 ${p.shimmerEnabled ? 'text-amber-300' : 'text-emerald-400'}`}>{p.icon}</span>
+                      <span className="truncate">{p.name.split(' ').slice(0, 2).join(' ')}</span>
                     </button>
                   ))}
                 </div>
@@ -27345,7 +28689,17 @@ const ARTest = () => {
                     {scatterLayers.map((layer, index) => {
                       const isSelected = (selectedScatterLayerId === layer.id && selectedTargetType === 'scatterLayer') || (activeScatterLayer?.id === layer.id && selectedTargetType === 'scatterLayer');
                       const isMultiSelected = selectedObjects.some((it) => it.type === 'scatterLayer' && it.id === layer.id);
-                      const targetLabel = layer.target === '#ar-model' ? 'Whole Model' : (layer.target?.length > 14 ? `${layer.target.substring(0, 12)}…` : layer.target);
+                      const matchedTargetName = (() => {
+                        if (!layer.target || layer.target === '#ar-model') return 'Whole Model';
+                        const g = additionalGeometries.find((x) => x.id === layer.target);
+                        if (g) return g.name || g.type || 'Shape';
+                        const m = customModels.find((x) => x.id === layer.target);
+                        if (m) return m.name || '3D Model';
+                        const t = custom3DTexts.find((x) => x.id === layer.target);
+                        if (t) return t.text || t.name || '3D Text';
+                        return layer.target;
+                      })();
+                      const targetLabel = matchedTargetName.length > 14 ? `${matchedTargetName.substring(0, 12)}…` : matchedTargetName;
                       const protoOpt = PROTOTYPE_OPTIONS.find((opt) => opt.id === layer.prototype);
 
                       return (
@@ -27505,14 +28859,24 @@ const ARTest = () => {
                     </div>
 
                     <select
-                      value={activeScatterLayer.target || '#ar-model'}
+                      value={(() => {
+                        const t = activeScatterLayer.target || '#ar-model';
+                        // Backward compat: normalize legacy shape-name target to its exact geometry ID
+                        const byName = additionalGeometries.find((g) => g.name === t && g.id !== t);
+                        if (byName && !additionalGeometries.some((g) => g.id === t)) return byName.id;
+                        return t;
+                      })()}
                       onChange={(e) => {
                         handleUpdateScatterLayer(activeScatterLayer.id, { target: e.target.value });
                         setScatterTarget(e.target.value);
                       }}
                       className="w-full bg-neutral-800 border border-neutral-700 rounded-lg px-2.5 py-1.5 text-xs text-neutral-200 focus:outline-none focus:border-emerald-500 cursor-pointer"
                     >
-                      <option value="#ar-model">Entire 3D Model (#ar-model)</option>
+                      <option value="#ar-model">
+                        {(localGlbUrl || arData?.arExperience?.modelUrl || arData?.gltfPath || arData?.modelUrl)
+                          ? 'Entire 3D Model (#ar-model)'
+                          : 'Primary 3D Model (not loaded)'}
+                      </option>
                       {meshList.length > 0 && (
                         <optgroup label="Submeshes / Model Parts">
                           {meshList.map((m, idx) => (
@@ -27525,7 +28889,7 @@ const ARTest = () => {
                       {additionalGeometries.length > 0 && (
                         <optgroup label="Additional Geometries">
                           {additionalGeometries.map((g) => (
-                            <option key={g.id} value={g.name || g.id}>
+                            <option key={g.id} value={g.id}>
                               Geometry: {g.name || g.type || 'Shape'}
                             </option>
                           ))}
@@ -27553,6 +28917,15 @@ const ARTest = () => {
                     <p className="text-[10px] text-neutral-500">
                       Assign this scatter layer to any surface—animating the Host Target Surface (or its Group) automatically animates attached scatter with it.
                     </p>
+                    {!(localGlbUrl || arData?.arExperience?.modelUrl || arData?.gltfPath || arData?.modelUrl) &&
+                      additionalGeometries.length === 0 &&
+                      customModels.length === 0 &&
+                      custom3DTexts.length === 0 && (
+                        <div className="p-2 rounded-lg bg-amber-950/40 border border-amber-500/40 text-[10px] text-amber-200 flex items-center gap-1.5">
+                          <span className="material-symbols-outlined text-sm text-amber-400 shrink-0">info</span>
+                          <span>Add a 3D Shape, External Model, or 3D Text to the scene so scatter instances have a surface to grow on.</span>
+                        </div>
+                      )}
                   </div>
 
                   {/* 3D Transform Sliders (Move, Rotate, Scale Layer) */}
@@ -27619,8 +28992,8 @@ const ARTest = () => {
                         label="Rot X (Pitch)"
                         value={activeScatterLayer.rotX || 0}
                         onChange={(val) => handleUpdateScatterLayer(activeScatterLayer.id, { rotX: val })}
-                        min={-180}
-                        max={180}
+                        min={-360}
+                        max={360}
                         step={5}
                         unit="°"
                         color="emerald"
@@ -27632,8 +29005,8 @@ const ARTest = () => {
                         label="Rot Y (Yaw)"
                         value={activeScatterLayer.rotY || 0}
                         onChange={(val) => handleUpdateScatterLayer(activeScatterLayer.id, { rotY: val })}
-                        min={-180}
-                        max={180}
+                        min={-360}
+                        max={360}
                         step={5}
                         unit="°"
                         color="emerald"
@@ -27645,8 +29018,8 @@ const ARTest = () => {
                         label="Rot Z (Roll)"
                         value={activeScatterLayer.rotZ || 0}
                         onChange={(val) => handleUpdateScatterLayer(activeScatterLayer.id, { rotZ: val })}
-                        min={-180}
-                        max={180}
+                        min={-360}
+                        max={360}
                         step={5}
                         unit="°"
                         color="emerald"
@@ -27757,53 +29130,119 @@ const ARTest = () => {
                     </span>
 
                     <div className="space-y-3">
-                      <NumberSliderInput
-                        label="Instance Count"
-                        value={activeScatterLayer.count || 200}
-                        onChange={(val) =>
-                          handleUpdateScatterLayer(activeScatterLayer.id, { count: Math.round(val) })
-                        }
-                        min={10}
-                        max={2000}
-                        step={10}
-                        unit="inst"
-                        color="emerald"
-                        precision={0}
-                        resetValue={200}
-                        showRange={true}
-                      />
+                      <div className="space-y-1.5">
+                        <NumberSliderInput
+                          label="Instance Count (up to 15,000)"
+                          value={activeScatterLayer.count || 200}
+                          onChange={(val) =>
+                            handleUpdateScatterLayer(activeScatterLayer.id, { count: Math.max(1, Math.min(15000, Math.round(val))) })
+                          }
+                          min={1}
+                          max={10000}
+                          step={10}
+                          unit="inst"
+                          color="emerald"
+                          precision={0}
+                          resetValue={200}
+                          showRange={true}
+                        />
+                        <div className="flex items-center gap-1 flex-wrap">
+                          {[200, 1000, 2500, 5000, 10000, 15000].map((presetCnt) => (
+                            <button
+                              key={presetCnt}
+                              type="button"
+                              onClick={() => handleUpdateScatterLayer(activeScatterLayer.id, { count: presetCnt })}
+                              className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold border transition-colors cursor-pointer ${
+                                (activeScatterLayer.count || 200) === presetCnt
+                                  ? 'bg-emerald-600/40 border-emerald-400 text-emerald-200'
+                                  : 'bg-neutral-950/80 border-neutral-800 text-neutral-400 hover:text-white hover:border-neutral-600'
+                              }`}
+                            >
+                              {presetCnt >= 1000 ? `${presetCnt / 1000}k` : presetCnt}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
 
-                      <div className="grid grid-cols-2 gap-2">
-                        <NumberSliderInput
-                          label="Min Scale"
-                          value={activeScatterLayer.minScale ?? 0.8}
-                          onChange={(val) =>
-                            handleUpdateScatterLayer(activeScatterLayer.id, { minScale: val })
-                          }
-                          min={0.1}
-                          max={3.0}
-                          step={0.05}
-                          unit="x"
-                          color="emerald"
-                          precision={2}
-                          resetValue={0.8}
-                          showRange={true}
-                        />
-                        <NumberSliderInput
-                          label="Max Scale"
-                          value={activeScatterLayer.maxScale ?? 1.2}
-                          onChange={(val) =>
-                            handleUpdateScatterLayer(activeScatterLayer.id, { maxScale: val })
-                          }
-                          min={0.1}
-                          max={3.0}
-                          step={0.05}
-                          unit="x"
-                          color="emerald"
-                          precision={2}
-                          resetValue={1.2}
-                          showRange={true}
-                        />
+                      {/* Distribution Pattern */}
+                      <div className="space-y-1">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-400">
+                          Distribution Pattern
+                        </span>
+                        <div className="grid grid-cols-3 gap-1">
+                          {[
+                            { id: 'random', label: 'Organic Random' },
+                            { id: 'grid', label: 'Pavé Grid' },
+                            { id: 'hex-grid', label: 'Hex Pavé' }
+                          ].map((dist) => (
+                            <button
+                              key={dist.id}
+                              type="button"
+                              onClick={() => handleUpdateScatterLayer(activeScatterLayer.id, { distribution: dist.id })}
+                              className={`py-1 px-1.5 rounded-lg text-[10px] font-semibold border transition-colors cursor-pointer ${
+                                (activeScatterLayer.distribution || 'random') === dist.id
+                                  ? 'bg-emerald-950/70 border-emerald-500 text-emerald-200'
+                                  : 'bg-neutral-950/60 border-neutral-800 text-neutral-400 hover:text-white'
+                              }`}
+                            >
+                              {dist.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="grid grid-cols-2 gap-2">
+                          <NumberSliderInput
+                            label="Min Scale"
+                            value={activeScatterLayer.minScale ?? 0.8}
+                            onChange={(val) =>
+                              handleUpdateScatterLayer(activeScatterLayer.id, { minScale: Math.max(0.005, val) })
+                            }
+                            min={0.01}
+                            max={5.0}
+                            step={0.01}
+                            unit="x"
+                            color="emerald"
+                            precision={3}
+                            resetValue={0.8}
+                            showRange={true}
+                          />
+                          <NumberSliderInput
+                            label="Max Scale"
+                            value={activeScatterLayer.maxScale ?? 1.2}
+                            onChange={(val) =>
+                              handleUpdateScatterLayer(activeScatterLayer.id, { maxScale: Math.max(0.005, val) })
+                            }
+                            min={0.01}
+                            max={5.0}
+                            step={0.01}
+                            unit="x"
+                            color="emerald"
+                            precision={3}
+                            resetValue={1.2}
+                            showRange={true}
+                          />
+                        </div>
+                        <div className="flex items-center gap-1 flex-wrap">
+                          {[
+                            { label: 'Micro Dust', min: 0.03, max: 0.10 },
+                            { label: 'Fine Sprinkles', min: 0.08, max: 0.24 },
+                            { label: 'Small', min: 0.20, max: 0.50 },
+                            { label: 'Medium', min: 0.60, max: 1.20 },
+                            { label: 'Large', min: 1.20, max: 2.50 }
+                          ].map((sz) => (
+                            <button
+                              key={sz.label}
+                              type="button"
+                              onClick={() => handleUpdateScatterLayer(activeScatterLayer.id, { minScale: sz.min, maxScale: sz.max })}
+                              className="px-1.5 py-0.5 rounded text-[9px] font-semibold bg-neutral-950/80 hover:bg-emerald-950/60 border border-neutral-800 hover:border-emerald-500/50 text-neutral-300 hover:text-emerald-200 transition-colors cursor-pointer"
+                              title={`Set scale range to ${sz.min}x – ${sz.max}x`}
+                            >
+                              {sz.label}
+                            </button>
+                          ))}
+                        </div>
                       </div>
 
                       <NumberSliderInput
@@ -27848,25 +29287,50 @@ const ARTest = () => {
                           onChange={(val) =>
                             handleUpdateScatterLayer(activeScatterLayer.id, { normalOffset: val })
                           }
-                          min={0.0}
-                          max={0.05}
-                          step={0.001}
+                          min={-0.01}
+                          max={0.1}
+                          step={0.0005}
                           unit="m"
                           color="emerald"
-                          precision={3}
-                          resetValue={0.005}
+                          precision={4}
+                          resetValue={0.002}
                           showRange={true}
                         />
                       </div>
                     </div>
                   </div>
 
-                  {/* Material & Color Controls */}
+                  {/* Material, Dual-Tone Color & Shimmer Sparkle FX */}
                   <div className="p-3 bg-neutral-900/70 rounded-xl border border-neutral-800 space-y-3">
-                    <span className="text-xs font-bold uppercase tracking-wider text-neutral-200 flex items-center gap-1.5">
-                      <span className="material-symbols-outlined text-sm text-emerald-400">palette</span>
-                      Foliage Color & Material
-                    </span>
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold uppercase tracking-wider text-neutral-200 flex items-center gap-1.5">
+                        <span className="material-symbols-outlined text-sm text-amber-400">auto_awesome</span>
+                        Color, Metallic &amp; Shimmer FX
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleUpdateScatterLayer(activeScatterLayer.id, {
+                            color: '#fbbf24',
+                            secondaryColor: '#f8fafc',
+                            secondaryColorMix: 0.48,
+                            roughness: 0.08,
+                            metalness: 0.95,
+                            emissive: '#fef3c7',
+                            emissiveIntensity: 0.35,
+                            shimmerEnabled: true,
+                            shimmerIntensity: 1.25,
+                            shimmerSpeed: 1.4,
+                            flatShading: true
+                          })
+                        }
+                        className="px-2 py-0.5 rounded bg-gradient-to-r from-amber-500/25 to-sky-400/25 hover:from-amber-500/40 hover:to-sky-400/40 border border-amber-400/40 text-[9px] font-bold text-amber-200 flex items-center gap-1 cursor-pointer transition-colors"
+                        title="Apply shimmering Diamond + 24K Gold metallic finish to this layer"
+                      >
+                        <span className="material-symbols-outlined text-xs">diamond</span>
+                        Diamond + Gold FX
+                      </button>
+                    </div>
 
                     <div className="space-y-3">
                       <div className="flex items-center gap-2">
@@ -27888,9 +29352,9 @@ const ARTest = () => {
                         />
                       </div>
 
-                      {/* Swatches */}
+                      {/* Swatches (Luxury Diamond/Gold + Nature) */}
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        {['#4ade80', '#22c55e', '#15803d', '#a3e635', '#f472b6', '#fbbf24', '#94a3b8', '#38bdf8', '#c084fc'].map((hex) => (
+                        {['#f8fafc', '#fbbf24', '#f59e0b', '#fde68a', '#f9a8d4', '#bae6fd', '#4ade80', '#22c55e', '#38bdf8', '#c084fc'].map((hex) => (
                           <button
                             key={hex}
                             type="button"
@@ -27902,6 +29366,50 @@ const ARTest = () => {
                               }`}
                           />
                         ))}
+                      </div>
+
+                      {/* Dual-Tone Accent Mix (e.g. mix Diamond White + 24K Gold sprinkles in one layer) */}
+                      <div className="p-2.5 bg-neutral-950/60 rounded-lg border border-neutral-800/90 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-neutral-200 flex items-center gap-1.5">
+                            <span className="material-symbols-outlined text-xs text-amber-300">palette</span>
+                            Dual-Tone Accent Color
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="color"
+                              value={activeScatterLayer.secondaryColor || '#f8fafc'}
+                              onChange={(e) =>
+                                handleUpdateScatterLayer(activeScatterLayer.id, {
+                                  secondaryColor: e.target.value,
+                                  secondaryColorMix: (activeScatterLayer.secondaryColorMix ?? 0) > 0 ? activeScatterLayer.secondaryColorMix : 0.45
+                                })
+                              }
+                              className="w-6 h-6 rounded border border-neutral-700 bg-transparent cursor-pointer"
+                            />
+                            <span className="text-[10px] font-mono text-neutral-400">
+                              {Math.round((activeScatterLayer.secondaryColorMix ?? 0) * 100)}%
+                            </span>
+                          </div>
+                        </div>
+                        <NumberSliderInput
+                          label="Accent Mix Ratio"
+                          value={activeScatterLayer.secondaryColorMix ?? 0}
+                          onChange={(val) =>
+                            handleUpdateScatterLayer(activeScatterLayer.id, {
+                              secondaryColorMix: val,
+                              secondaryColor: activeScatterLayer.secondaryColor || '#f8fafc'
+                            })
+                          }
+                          min={0}
+                          max={1}
+                          step={0.05}
+                          unit=""
+                          color="amber"
+                          precision={2}
+                          resetValue={0}
+                          showRange={true}
+                        />
                       </div>
 
                       <NumberSliderInput
@@ -27929,7 +29437,7 @@ const ARTest = () => {
                           }
                           min={0.0}
                           max={1.0}
-                          step={0.05}
+                          step={0.02}
                           unit=""
                           color="emerald"
                           precision={2}
@@ -27944,13 +29452,130 @@ const ARTest = () => {
                           }
                           min={0.0}
                           max={1.0}
-                          step={0.05}
+                          step={0.02}
                           unit=""
                           color="emerald"
                           precision={2}
                           resetValue={0.1}
                           showRange={true}
                         />
+                      </div>
+
+                      {/* Real-Time Shimmer / Sparkle & Emissive Glow */}
+                      <div className="p-2.5 bg-amber-950/20 rounded-lg border border-amber-500/30 space-y-2.5">
+                        <div className="flex items-center justify-between">
+                          <div>
+                            <p className="text-xs font-semibold text-amber-200 flex items-center gap-1">
+                              <span className="material-symbols-outlined text-sm text-amber-300">flare</span>
+                              Shimmer &amp; Sparkle Twinkle
+                            </p>
+                            <p className="text-[10px] text-neutral-400">Animated per-facet diamond &amp; gold light glints</p>
+                          </div>
+                          <label className="relative inline-flex items-center cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(activeScatterLayer.shimmerEnabled)}
+                              onChange={(e) =>
+                                handleUpdateScatterLayer(activeScatterLayer.id, {
+                                  shimmerEnabled: e.target.checked,
+                                  shimmerIntensity: activeScatterLayer.shimmerIntensity || 1.2,
+                                  shimmerSpeed: activeScatterLayer.shimmerSpeed || 1.4
+                                })
+                              }
+                              className="sr-only peer"
+                            />
+                            <div className="w-8 h-4 bg-neutral-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-neutral-300 after:border after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-amber-500"></div>
+                          </label>
+                        </div>
+
+                        {Boolean(activeScatterLayer.shimmerEnabled) && (
+                          <div className="grid grid-cols-2 gap-2">
+                            <NumberSliderInput
+                              label="Shimmer Intensity"
+                              value={activeScatterLayer.shimmerIntensity ?? 1.2}
+                              onChange={(val) =>
+                                handleUpdateScatterLayer(activeScatterLayer.id, { shimmerIntensity: val })
+                              }
+                              min={0.1}
+                              max={2.5}
+                              step={0.05}
+                              unit=""
+                              color="amber"
+                              precision={2}
+                              resetValue={1.2}
+                              showRange={true}
+                            />
+                            <NumberSliderInput
+                              label="Twinkle Speed"
+                              value={activeScatterLayer.shimmerSpeed ?? 1.4}
+                              onChange={(val) =>
+                                handleUpdateScatterLayer(activeScatterLayer.id, { shimmerSpeed: val })
+                              }
+                              min={0.2}
+                              max={4.0}
+                              step={0.1}
+                              unit="x"
+                              color="amber"
+                              precision={1}
+                              resetValue={1.4}
+                              showRange={true}
+                            />
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-2 gap-2 items-end pt-1 border-t border-amber-500/15">
+                          <div className="space-y-1">
+                            <label className="text-[10px] font-semibold text-neutral-300 block">Emissive Glow</label>
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="color"
+                                value={activeScatterLayer.emissive || '#fef3c7'}
+                                onChange={(e) =>
+                                  handleUpdateScatterLayer(activeScatterLayer.id, {
+                                    emissive: e.target.value,
+                                    emissiveIntensity: (activeScatterLayer.emissiveIntensity ?? 0) > 0 ? activeScatterLayer.emissiveIntensity : 0.35
+                                  })
+                                }
+                                className="w-7 h-7 rounded border border-neutral-700 bg-transparent cursor-pointer shrink-0"
+                              />
+                              <span className="text-[10px] font-mono text-neutral-400 uppercase truncate">
+                                {activeScatterLayer.emissive || '#000000'}
+                              </span>
+                            </div>
+                          </div>
+                          <NumberSliderInput
+                            label="Glow Strength"
+                            value={activeScatterLayer.emissiveIntensity ?? 0}
+                            onChange={(val) =>
+                              handleUpdateScatterLayer(activeScatterLayer.id, {
+                                emissiveIntensity: val,
+                                emissive: activeScatterLayer.emissive && activeScatterLayer.emissive !== '#000000'
+                                  ? activeScatterLayer.emissive
+                                  : (activeScatterLayer.color || '#fef3c7')
+                              })
+                            }
+                            min={0}
+                            max={2.5}
+                            step={0.05}
+                            unit=""
+                            color="amber"
+                            precision={2}
+                            resetValue={0}
+                            showRange={true}
+                          />
+                        </div>
+
+                        <label className="flex items-center justify-between pt-1 border-t border-amber-500/15 cursor-pointer select-none">
+                          <span className="text-[11px] font-medium text-neutral-300">Faceted Jewel Flat Shading</span>
+                          <input
+                            type="checkbox"
+                            checked={activeScatterLayer.flatShading === true || (activeScatterLayer.flatShading == null && ['diamond', 'crystal', 'sparkle', 'sequin', 'sprinkle'].includes(activeScatterLayer.prototype))}
+                            onChange={(e) =>
+                              handleUpdateScatterLayer(activeScatterLayer.id, { flatShading: e.target.checked })
+                            }
+                            className="w-3.5 h-3.5 rounded accent-amber-500 cursor-pointer"
+                          />
+                        </label>
                       </div>
                     </div>
                   </div>
@@ -28395,8 +30020,8 @@ const ARTest = () => {
                     label="Pitch (X)"
                     value={websiteRotX}
                     onChange={setWebsiteRotX}
-                    min={-180}
-                    max={180}
+                    min={-360}
+                    max={360}
                     step={1}
                     unit="°"
                     color="rose"
@@ -28407,8 +30032,8 @@ const ARTest = () => {
                     label="Yaw (Y)"
                     value={websiteRotY}
                     onChange={setWebsiteRotY}
-                    min={-180}
-                    max={180}
+                    min={-360}
+                    max={360}
                     step={1}
                     unit="°"
                     color="emerald"
@@ -28419,8 +30044,8 @@ const ARTest = () => {
                     label="Roll (Z)"
                     value={websiteRotZ}
                     onChange={setWebsiteRotZ}
-                    min={-180}
-                    max={180}
+                    min={-360}
+                    max={360}
                     step={1}
                     unit="°"
                     color="sky"
@@ -28516,6 +30141,103 @@ const ARTest = () => {
                 </button>
               </div>
             </div>
+          )}
+
+          {/* ========================================================================= */}
+          {/* TAB: REAL-TIME ASSET OPTIMIZER & PERFORMANCE BUDGET                       */}
+          {/* ========================================================================= */}
+          {activeTab === 'optimize' && (
+            <AssetOptimizerPanel
+              budgetPresetId={optimizerBudgetPreset}
+              onChangeBudgetPreset={setOptimizerBudgetPreset}
+              showPerformanceHud={showPerformanceHud}
+              onTogglePerformanceHud={() => setShowPerformanceHud((prev) => !prev)}
+              liveMetrics={livePerformanceMetrics}
+              selectedScopeLabel={
+                selectedGroup?.name ||
+                (selectedTargetType === 'geometry' && additionalGeometries.find((g) => g.id === selectedGeometryId)?.name) ||
+                (selectedTargetType === 'customModel' && customModels.find((m) => m.id === selectedCustomModelId)?.name) ||
+                (selectedTargetType === 'text3d' && custom3DTexts.find((t) => t.id === selectedText3DId)?.text) ||
+                (selectedMesh?.name) ||
+                (selectedTargetType === 'multi' ? `${selectedObjects.length} Objects` : 'Primary Model')
+              }
+              hasSelection={Boolean(
+                selectedGroupId ||
+                selectedGeometryId ||
+                selectedCustomModelId ||
+                selectedText3DId ||
+                selectedMeshUuid ||
+                selectedObjects.length > 0 ||
+                localGlbUrl ||
+                arData?.arExperience?.modelUrl ||
+                arData?.gltfPath
+              )}
+              optimizerSession={optimizerSessionRef.current}
+              onRunOptimizePreview={handleRunOptimizePreview}
+              onCancelOptimize={handleCancelOptimize}
+              onTogglePreviewActive={handleToggleOptimizePreviewActive}
+              onToggleWireframe={handleToggleOptimizeWireframe}
+              onScrubLodDistance={handleScrubLodDistance}
+              onRevert={handleRevertOptimization}
+              onApplyToScene={handleApplyOptimizationToScene}
+              onExportOptimizedGlb={handleExportOptimizedGlb}
+              isRunning={optimizerIsRunning}
+              progress={optimizerProgress}
+              previewSummary={optimizerPreviewSummary}
+              isPreviewActive={optimizerIsPreviewActive}
+              isExportingGlb={optimizerIsExportingGlb}
+              lastExportReport={optimizerLastExportReport}
+            />
+          )}
+
+          {/* ========================================================================= */}
+          {/* TAB: INTERACTIVE STATE & TRIGGER BUILDER                                  */}
+          {/* ========================================================================= */}
+          {activeTab === 'interact' && (
+            <InteractionBuilderPanel
+              graph={interactionsGraph}
+              isPlayMode={isInteractionPlayMode}
+              onTogglePlayMode={toggleInteractionPlayMode}
+              selectedTargetKey={selectedInteractionTargetKey}
+              selectedTargetLabel={selectedInteractionTargetLabel}
+              sceneObjects={interactionSceneObjects}
+              sceneGroups={sceneGroups}
+              sceneMaterials={interactionSceneMaterials}
+              timelineClips={interactionTimelineClips}
+              timelineDuration={Number(animSnapshot?.duration ?? 5)}
+              activePreviewStateId={interactionPreviewStateId}
+              recordingStateId={interactionRecordingStateId}
+              eyedropperContext={interactionEyedropper}
+              debugLog={interactionDebugLog}
+              runtimeVariables={interactionLiveVars}
+              onClearDebugLog={() => setInteractionDebugLog([])}
+              onSelectTargetKey={handleSelectInteractionTargetKey}
+              onOpenGroupsTab={() => setActiveTab('groups')}
+              onOpenTimeline={handleOpenTimelineForInteraction}
+              onAddMemberToGroup={(groupId, type, id) => handleAddToGroup(groupId, { type, id })}
+              onRemoveMemberFromGroup={(groupId, type, id) => handleRemoveFromGroup(groupId, { type, id })}
+              onCreateGroupFromSelection={() => handleCreateGroupFromSelection()}
+              onCreateState={handleCreateInteractionState}
+              onRecordStateFromViewport={handleRecordInteractionState}
+              onFinishRecordingState={handleFinishRecordingInteractionState}
+              onPreviewState={handlePreviewInteractionState}
+              onRenameState={handleRenameInteractionState}
+              onDeleteState={handleDeleteInteractionState}
+              onAddRule={handleAddInteractionRule}
+              onUpdateRule={handleUpdateInteractionRule}
+              onDeleteRule={handleDeleteInteractionRule}
+              onAddVariable={handleAddInteractionVariable}
+              onUpdateVariable={handleUpdateInteractionVariable}
+              onDeleteVariable={handleDeleteInteractionVariable}
+              onCaptureCameraBookmark={handleCaptureCameraBookmark}
+              onDeleteCameraBookmark={handleDeleteCameraBookmark}
+              onStartEyedropper={setInteractionEyedropper}
+              onToggleEyedropperGroupMode={(pickParentGroup) =>
+                setInteractionEyedropper((prev) => (prev ? { ...prev, pickParentGroup } : prev))
+              }
+              onCancelEyedropper={() => setInteractionEyedropper(null)}
+              getClipsForTarget={getInteractionClipsForTarget}
+            />
           )}
         </div>
       </div>
@@ -29627,6 +31349,9 @@ const ARTest = () => {
               const scaleY = layer.scaleY ?? layer.scale ?? 1;
               const scaleZ = layer.scaleZ ?? layer.scale ?? 1;
 
+              const rawTarget = layer.target || '#ar-model';
+              const safeTargetAttr = /[;:]/.test(rawTarget) ? encodeURIComponent(rawTarget) : rawTarget;
+
               return (
                 <a-entity
                   key={layer.id}
@@ -29635,7 +31360,7 @@ const ARTest = () => {
                   position={`${posX} ${posY} ${posZ}`}
                   rotation={`${rotX} ${rotY} ${rotZ}`}
                   scale={`${scaleX} ${scaleY} ${scaleZ}`}
-                  surface-scatter={`enabled: true; target: ${layer.target || '#ar-model'}; prototype: ${layer.prototype || 'leaf'}; count: ${layer.count || 200}; minScale: ${layer.minScale ?? 0.8}; maxScale: ${layer.maxScale ?? 1.2}; randomRotation: ${layer.randomRotation ?? 45}; normalAlign: ${layer.normalAlign !== false}; normalOffset: ${layer.normalOffset ?? 0.005}; color: ${layer.color || '#4ade80'}; colorVariation: ${layer.colorVariation ?? 0.2}; roughness: ${layer.roughness ?? 0.7}; metalness: ${layer.metalness ?? 0.1}; seed: ${layer.seed || 1}; layerId: ${layer.id};`}
+                  surface-scatter={`enabled: true; target: ${safeTargetAttr}; prototype: ${layer.prototype || 'leaf'}; distribution: ${layer.distribution || 'random'}; count: ${layer.count || 200}; minScale: ${layer.minScale ?? 0.8}; maxScale: ${layer.maxScale ?? 1.2}; randomRotation: ${layer.randomRotation ?? 45}; normalAlign: ${layer.normalAlign !== false}; normalOffset: ${layer.normalOffset ?? 0.005}; color: ${layer.color || '#4ade80'}; secondaryColor: ${layer.secondaryColor || ''}; secondaryColorMix: ${layer.secondaryColorMix ?? 0}; colorVariation: ${layer.colorVariation ?? 0.2}; roughness: ${layer.roughness ?? 0.7}; metalness: ${layer.metalness ?? 0.1}; emissive: ${layer.emissive || '#000000'}; emissiveIntensity: ${layer.emissiveIntensity ?? 0}; shimmerEnabled: ${Boolean(layer.shimmerEnabled)}; shimmerIntensity: ${layer.shimmerIntensity ?? 1.0}; shimmerSpeed: ${layer.shimmerSpeed ?? 1.2}; flatShading: ${layer.flatShading === true ? 'true' : (layer.flatShading === false ? 'false' : 'auto')}; seed: ${layer.seed || 1}; layerId: ${layer.id};`}
                 ></a-entity>
               );
             })
@@ -29662,6 +31387,10 @@ const ARTest = () => {
             onBeforeMutate={triggerUndoSnapshot}
             isOpen={isTimelineOpen}
             onToggleOpen={setIsTimelineOpen}
+            interactionRules={interactionsGraph?.rules || []}
+            interactionSceneObjects={interactionSceneObjects}
+            onConnectClipTrigger={handleConnectTimelineClipTrigger}
+            onOpenInteractPanel={() => setActiveTab('interact')}
           />
         )}
 
@@ -29716,6 +31445,45 @@ const ARTest = () => {
                 tune
               </span>
             </button>
+
+            <button
+              onClick={() => setShowPerformanceHud((prev) => !prev)}
+              className={`w-9 h-9 rounded-full flex items-center justify-center transition-all cursor-pointer shadow-sm active:scale-95 ${showPerformanceHud
+                ? 'bg-sky-500 text-black font-bold'
+                : 'bg-neutral-800/90 hover:bg-neutral-700 text-sky-400'
+                }`}
+              title="Toggle Real-Time Performance & Poly Budget HUD (Shift+P)"
+            >
+              <span className="material-symbols-outlined text-lg">
+                monitoring
+              </span>
+            </button>
+
+            <div className="w-[1px] h-5 bg-neutral-700/80 mx-0.5" />
+
+            <button
+              type="button"
+              onClick={() => {
+                if (!isInteractionPlayMode) {
+                  setActiveTab('interact');
+                }
+                toggleInteractionPlayMode();
+              }}
+              className={`h-9 px-3 rounded-full flex items-center justify-center gap-1 text-xs font-bold transition-all cursor-pointer shadow-sm active:scale-95 ${isInteractionPlayMode
+                ? 'bg-rose-600 hover:bg-rose-500 text-white ring-1 ring-rose-300/70'
+                : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                }`}
+              title={
+                isInteractionPlayMode
+                  ? 'Stop Interactive Play Mode and restore scene (Ctrl/Cmd+P or Esc)'
+                  : 'Enter Sandboxed Interactive Play Mode (Ctrl/Cmd+P)'
+              }
+            >
+              <span className="material-symbols-outlined text-base">
+                {isInteractionPlayMode ? 'stop' : 'play_arrow'}
+              </span>
+              <span>{isInteractionPlayMode ? 'Stop' : 'Play'}</span>
+            </button>
           </div>
 
           {/* Floating Active Target HUD Indicator (Studio Mode) or Authentic Render Badge (Preview Mode) */}
@@ -29752,9 +31520,40 @@ const ARTest = () => {
           )}
         </div>
 
+        {/* Sandboxed Interaction Play Mode Accent Border & Live Preview Pill */}
+        {isInteractionPlayMode && (
+          <>
+            <div className="pointer-events-none absolute inset-0 z-30 ring-4 ring-inset ring-emerald-400/75 shadow-[inset_0_0_28px_rgba(16,185,129,0.28)]" />
+            <div className="pointer-events-auto absolute top-3 left-1/2 -translate-x-1/2 z-40 px-3.5 py-1.5 rounded-full bg-emerald-950/90 backdrop-blur-md border border-emerald-400/60 shadow-2xl flex items-center gap-2 text-xs font-semibold text-emerald-100">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping shrink-0" />
+              <span>Preview Mode — Click objects to interact</span>
+              <button
+                type="button"
+                onClick={exitInteractionPlayMode}
+                className="ml-1 px-2 py-0.5 rounded-full bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-bold cursor-pointer"
+              >
+                ■ Stop
+              </button>
+            </div>
+          </>
+        )}
+
+        {/* Real-Time Performance & Poly Budget HUD Overlay (Toggleable via toolbar or Shift+P) */}
+        {!isRenderPreviewActive && showPerformanceHud && (
+          <PerformanceHudOverlay
+            metrics={livePerformanceMetrics}
+            budgetPresetId={optimizerBudgetPreset}
+            onChangeBudgetPreset={setOptimizerBudgetPreset}
+            isPreviewOptimized={optimizerIsPreviewActive}
+            onSelectOffender={handleSelectHudOffender}
+            onOpenOptimizer={() => setActiveTab('optimize')}
+            onClose={() => setShowPerformanceHud(false)}
+          />
+        )}
+
         {/* Live Coordinate Overlay HUD (Studio Mode Only) */}
         {!isRenderPreviewActive && (localGlbUrl || arData?.arExperience?.modelUrl || arData?.gltfPath) && (
-          <div className="absolute top-3 right-3 z-40 pointer-events-none hidden sm:flex flex-col gap-1 items-end">
+          <div className={`absolute ${showPerformanceHud ? 'top-14' : 'top-3'} right-3 z-30 pointer-events-none hidden sm:flex flex-col gap-1 items-end transition-all`}>
             <div className="px-3 py-1.5 rounded-lg bg-black/80 backdrop-blur-md border border-neutral-800 text-[10px] font-mono text-neutral-300 shadow-xl space-y-0.5">
               <div className="flex items-center gap-2">
                 <span className="text-neutral-500">POS:</span>
@@ -29776,105 +31575,6 @@ const ARTest = () => {
                 )}
               </div>
             </div>
-          </div>
-        )}
-
-        {/* Bottom Floating Interactive Control Pill (matching ProductViewer) */}
-        {(localGlbUrl || arData?.arExperience?.modelUrl || arData?.gltfPath || animSnapshot?.hasAnyAnimation) && (
-          <div className="absolute bottom-6 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 bg-black/85 backdrop-blur-lg px-3 py-1.5 rounded-full border border-white/15 shadow-2xl whitespace-nowrap flex-nowrap max-w-[95vw] overflow-x-auto scrollbar-none">
-            {animSnapshot?.hasAnyAnimation && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const mgr = animationManagerRef.current || animationManager;
-                    mgr?.togglePlay();
-                  }}
-                  className={`px-3 py-1.5 rounded-full text-[11px] font-mono font-bold flex items-center gap-1 transition-all cursor-pointer ${
-                    animSnapshot.isPlaying
-                      ? 'bg-amber-500 text-black'
-                      : 'bg-indigo-600 hover:bg-indigo-500 text-white'
-                  }`}
-                  title={animSnapshot.isPlaying ? 'Pause Scene Animation' : 'Play Scene Animation'}
-                >
-                  <span className="material-symbols-outlined text-sm">
-                    {animSnapshot.isPlaying ? 'pause' : 'play_arrow'}
-                  </span>
-                  <span>{animSnapshot.isPlaying ? 'Pause Anim' : 'Play Anim'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const mgr = animationManagerRef.current || animationManager;
-                    mgr?.reset();
-                  }}
-                  className="px-2 py-1.5 rounded-full text-[11px] font-mono text-neutral-300 hover:text-white hover:bg-white/10 flex items-center gap-1 transition-all cursor-pointer"
-                  title="Restart Scene Animation"
-                >
-                  <span className="material-symbols-outlined text-sm">restart_alt</span>
-                </button>
-                <div className="w-px h-4 bg-white/20"></div>
-              </>
-            )}
-            <button
-              type="button"
-              onClick={toggleCameraAutoRotate}
-              className={`px-3 py-1.5 rounded-full text-[11px] font-mono font-bold flex items-center gap-1.5 transition-all cursor-pointer ${cameraAutoRotate
-                ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
-                : 'text-neutral-400 hover:text-white hover:bg-white/10'
-                }`}
-              title="Toggle 360 Auto-Rotation"
-            >
-              <span className={`material-symbols-outlined text-sm ${cameraAutoRotate ? 'animate-spin' : ''}`} style={{ animationDuration: '6s' }}>
-                sync
-              </span>
-              <span>{cameraAutoRotate ? 'Rotating' : 'Paused'}</span>
-            </button>
-
-            <div className="w-px h-4 bg-white/20"></div>
-
-            <button
-              type="button"
-              onClick={() => setCameraView('reset')}
-              className="px-2.5 py-1.5 rounded-full text-[11px] font-mono text-neutral-300 hover:text-white hover:bg-white/10 flex items-center gap-1 transition-all cursor-pointer"
-              title="Reset Front Center Framing"
-            >
-              <span className="material-symbols-outlined text-sm">center_focus_strong</span>
-              <span>Reset</span>
-            </button>
-
-            <div className="w-px h-4 bg-white/20"></div>
-
-            <button
-              type="button"
-              onClick={() => setMatWireframe((prev) => !prev)}
-              className={`px-2.5 py-1.5 rounded-full text-[11px] font-mono flex items-center gap-1 transition-all cursor-pointer ${matWireframe
-                ? 'bg-purple-500/20 text-purple-300 border border-purple-500/40'
-                : 'text-neutral-400 hover:text-white hover:bg-white/10'
-                }`}
-              title="Toggle Wireframe Mesh"
-            >
-              <span className="material-symbols-outlined text-sm">grid_view</span>
-              <span>Wireframe</span>
-            </button>
-
-            {batchId && (
-              <>
-                <div className="w-px h-4 bg-white/20"></div>
-                <button
-                  type="button"
-                  onClick={handleTryInAR}
-                  disabled={isLaunchingAR}
-                  className="px-3 py-1.5 rounded-full text-[11px] font-mono font-bold bg-gradient-to-r from-rose-600 to-indigo-600 hover:from-rose-500 hover:to-indigo-500 text-white flex items-center gap-1 shadow-md transition-all cursor-pointer disabled:opacity-60 active:scale-95"
-                  title="Save Calibration & Launch Live WebAR Camera"
-                >
-                  <span className={`material-symbols-outlined text-sm ${isLaunchingAR ? 'animate-spin' : ''}`}>
-                    {isLaunchingAR ? 'sync' : 'view_in_ar'}
-                  </span>
-                  <span>{isLaunchingAR ? 'Syncing...' : 'Try In AR'}</span>
-                </button>
-              </>
-            )}
           </div>
         )}
 

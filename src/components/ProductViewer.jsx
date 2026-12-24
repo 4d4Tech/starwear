@@ -15,10 +15,18 @@ import { create3DTextsGroup } from '../utils/text3DHelper';
 import {
   generateSurfaceScatterMesh,
   captureScatterHostBaseInverse,
-  syncScatterFollowerToHost
+  syncScatterFollowerToHost,
+  updateSurfaceScatterShimmer
 } from '../utils/surfaceScatter';
 import { AnimationManager } from '../utils/AnimationManager';
 import { ArmatureManager, bindTargetToArmature, unbindArmature, RigAnimationBridge } from '../rigging';
+import {
+  InteractionRuntime,
+  analyzeInteractionTimelinePolicy,
+  applyInteractionGovernanceToAnimationManager,
+  getGroupIdFromKey,
+  resolveTargetObjectInScene
+} from '../interactions';
 
 // Module-level helper: Parse 3-element vector coordinates from array or whitespace-delimited string
 export function parseVector3(pos, fallback = [0, 0, 0]) {
@@ -741,7 +749,8 @@ function SceneContent({
               ? subCfg.sceneGroups
               : (raw.sceneGroups || subAr.sceneGroups || subCfg.sceneGroups || []),
       animationConfig: raw.animationConfig || subAr.animationConfig || subCfg.animationConfig || subExp.animationConfig || null,
-      riggingConfig: raw.riggingConfig || subAr.riggingConfig || subCfg.riggingConfig || subExp.riggingConfig || null
+      riggingConfig: raw.riggingConfig || subAr.riggingConfig || subCfg.riggingConfig || subExp.riggingConfig || null,
+      interactionsGraph: raw.interactionsGraph || subAr.interactionsGraph || subCfg.interactionsGraph || subExp.interactionsGraph || null
     };
   }, [config]);
 
@@ -1212,9 +1221,17 @@ function SceneContent({
           normalAlign: layer.normalAlign !== false,
           normalOffset: layer.normalOffset ?? 0.005,
           color: layer.color || '#4ade80',
+          secondaryColor: layer.secondaryColor || '',
+          secondaryColorMix: layer.secondaryColorMix ?? 0,
           colorVariation: layer.colorVariation ?? 0.2,
           roughness: layer.roughness ?? 0.7,
           metalness: layer.metalness ?? 0.1,
+          emissive: layer.emissive || '#000000',
+          emissiveIntensity: layer.emissiveIntensity ?? 0,
+          shimmerEnabled: Boolean(layer.shimmerEnabled),
+          shimmerIntensity: layer.shimmerIntensity ?? 1.0,
+          shimmerSpeed: layer.shimmerSpeed ?? 1.2,
+          flatShading: layer.flatShading !== undefined ? layer.flatShading : null,
           seed: layer.seed || 1,
           THREE_LIB: THREE
         });
@@ -1255,7 +1272,8 @@ function SceneContent({
             prototype: layer.prototype || 'leaf',
             __scatterHostObj: targetObj,
             __scatterHostFollower: hostFollower,
-            __scatterInvHostBase: invHostBase
+            __scatterInvHostBase: invHostBase,
+            __scatterInstancedMesh: instancedMesh
           };
           instancedMesh.userData = {
             ...(instancedMesh.userData || {}),
@@ -1341,6 +1359,17 @@ function SceneContent({
       return '';
     }
   }, [normCfg?.riggingConfig]);
+
+  const interactionsGraphStr = useMemo(() => {
+    try {
+      return normCfg?.interactionsGraph ? JSON.stringify(normCfg.interactionsGraph) : '';
+    } catch {
+      return '';
+    }
+  }, [normCfg?.interactionsGraph]);
+
+  const interactionRuntimeRef = useRef(null);
+  const interactionPolicyRef = useRef(null);
 
   // Register all mounted ProductViewer objects into AnimationManager & hydrate saved batch animationConfig
   useEffect(() => {
@@ -1532,13 +1561,41 @@ function SceneContent({
 
     mgr.pruneTargets(validKeys);
 
+    // Helper to resolve Scene Group members & individual objects identically to ar-test
+    const resolvePreviewObject = (targetKey) =>
+      resolveTargetObjectInScene(targetKey, { animMgr: mgr, sceneRoot: scene });
+
+    const resolvePreviewGroupMembers = (groupKey) => {
+      const gid = getGroupIdFromKey(groupKey);
+      if (!gid) return [];
+      const grp = groupsList.find((g) => g.id === gid);
+      if (!grp) return [];
+      const rawMembers = Array.isArray(grp.itemIds)
+        ? grp.itemIds
+        : (Array.isArray(grp.members) ? grp.members : []);
+      const out = [];
+      for (let i = 0; i < rawMembers.length; i++) {
+        const it = rawMembers[i];
+        if (!it?.type) continue;
+        const mKey = it.type === 'model' ? 'model' : `${it.type}:${it.id}`;
+        const mObj = resolvePreviewObject(mKey);
+        if (mObj) out.push({ key: mKey, object: mObj });
+      }
+      return out;
+    };
+
+    const previewPolicy = analyzeInteractionTimelinePolicy(normCfg?.interactionsGraph);
+    interactionPolicyRef.current = previewPolicy;
+    const autoPlayAllowed = normCfg?.animationConfig?.autoPlayOnMarker !== false;
+
     // Hydrate saved Armature & Rigging configurations (bound SkinnedMeshes + bone AnimationManager targets)
     const rigCfg = normCfg?.riggingConfig;
     let previewArmMgr = null;
+    let previewRigBridge = null;
     let cancelledRig = false;
     if (rigCfg && Array.isArray(rigCfg.armatures) && rigCfg.armatures.length > 0 && scene) {
       previewArmMgr = new ArmatureManager({ THREE_LIB: THREE, sceneRoot: scene });
-      const bridge = new RigAnimationBridge(previewArmMgr, mgr);
+      previewRigBridge = new RigAnimationBridge(previewArmMgr, mgr);
       const imported = previewArmMgr.importStateJSON(rigCfg);
 
       const resolvePreviewTarget = (type, id) => {
@@ -1577,7 +1634,7 @@ function SceneContent({
             if (cancelledRig) return;
           }
           if (!cancelledRig) {
-            const tk = bridge.syncArmatureTarget(arm.id);
+            const tk = previewRigBridge.syncArmatureTarget(arm.id);
             if (tk) validKeys.add(tk);
           }
         }
@@ -1588,18 +1645,61 @@ function SceneContent({
           if (typeof mgr._evaluateAllAtTime === 'function') {
             mgr._evaluateAllAtTime(mgr.currentTime, { syncActions: true });
           }
-          const postSnap = mgr.getSnapshot();
-          if (postSnap.hasAnyAnimation && !mgr.__userPausedPreview && !mgr.isPlaying) {
-            mgr.play();
-          }
+          // Apply trigger governance so trigger-controlled rig/timeline clips wait for triggers
+          applyInteractionGovernanceToAnimationManager(mgr, normCfg?.interactionsGraph, {
+            resolveGroupMembers: resolvePreviewGroupMembers,
+            autoPlayAllowed,
+            userPaused: Boolean(mgr.__userPausedPreview)
+          });
         }
       })();
     }
 
-    // Auto-play batch animations in Product Preview unless user explicitly paused
-    const snap = mgr.getSnapshot();
-    if (snap.hasAnyAnimation && !mgr.__userPausedPreview && !mgr.isPlaying) {
-      mgr.play();
+    // Apply trigger & timeline governance (only ungated timeline clips auto-play; trigger-governed clips wait!)
+    if (interactionRuntimeRef.current) {
+      interactionRuntimeRef.current.stop();
+      interactionRuntimeRef.current = null;
+    }
+
+    if (previewPolicy.hasEnabledRules) {
+      const runtime = new InteractionRuntime({
+        THREE_LIB: THREE,
+        resolveObject: resolvePreviewObject,
+        resolveGroupMembers: resolvePreviewGroupMembers,
+        getMaterialByUUID: (matUuid) => {
+          if (!matUuid || !scene) return null;
+          let found = null;
+          scene.traverse((node) => {
+            if (found || !node.isMesh || !node.material) return;
+            const list = Array.isArray(node.material) ? node.material : [node.material];
+            for (let i = 0; i < list.length; i++) {
+              if (list[i]?.uuid === matUuid) {
+                found = list[i];
+                break;
+              }
+            }
+          });
+          return found;
+        },
+        getCamera: () => camera,
+        getControls: () => controlsRef?.current || null,
+        getCanvas: () => gl?.domElement || null,
+        getAnimationManager: () => animManagerRef.current,
+        getArmatureManager: () => previewArmMgr,
+        getRigBridge: () => previewRigBridge
+      });
+      interactionRuntimeRef.current = runtime;
+      runtime.start(normCfg?.interactionsGraph, {
+        viewerMode: true,
+        autoPlayUngated: autoPlayAllowed,
+        userPaused: Boolean(mgr.__userPausedPreview)
+      });
+    } else {
+      applyInteractionGovernanceToAnimationManager(mgr, normCfg?.interactionsGraph, {
+        resolveGroupMembers: resolvePreviewGroupMembers,
+        autoPlayAllowed,
+        userPaused: Boolean(mgr.__userPausedPreview)
+      });
     }
 
     // Sync attached scatter layers to their Host Target Surface on every animation evaluation (play/scrub/reset)
@@ -1624,6 +1724,10 @@ function SceneContent({
 
     return () => {
       cancelledRig = true;
+      if (interactionRuntimeRef.current) {
+        interactionRuntimeRef.current.stop();
+        interactionRuntimeRef.current = null;
+      }
       if (unsubPostEval) unsubPostEval();
       if (previewArmMgr) {
         previewArmMgr.getAllArmatures().forEach((a) => {
@@ -1636,8 +1740,12 @@ function SceneContent({
   }, [
     animConfigStr,
     rigConfigStr,
+    interactionsGraphStr,
     normCfg?.sceneGroups,
     scene,
+    camera,
+    gl,
+    controlsRef,
     modelGroup,
     geometriesGroup,
     customModelsGroup,
@@ -1649,13 +1757,21 @@ function SceneContent({
   ]);
 
   useFrame((state, delta) => {
+    const dt = Math.min(delta, 0.1);
     const animMgr = animManagerRef.current;
     if (animMgr) {
-      animMgr.update(Math.min(delta, 0.1));
+      animMgr.update(dt);
     }
-    const isTargetAnimated = (key) => {
+    if (interactionRuntimeRef.current?.isPlaying) {
+      interactionRuntimeRef.current.update(dt);
+    }
+    const isTargetGoverned = (key) => {
+      if (interactionPolicyRef.current?.interactiveTargetKeys?.has(key)) return true;
       const entry = animMgr?.targets?.get(key);
-      return Boolean(entry && entry.clips.some((c) => c.enabled));
+      return Boolean(
+        entry &&
+        (entry.__interactionControlled || entry.clips.some((c) => c.enabled || c._runtimeClip?.tracks?.length > 0))
+      );
     };
 
     if (portalInstance) {
@@ -1668,7 +1784,7 @@ function SceneContent({
       for (let i = 0; i < geometriesGroup.children.length; i++) {
         const mesh = geometriesGroup.children[i];
         const gKey = mesh?.userData?.geometryId ? `geometry:${mesh.userData.geometryId}` : null;
-        if (gKey && isTargetAnimated(gKey)) continue;
+        if (gKey && isTargetGoverned(gKey)) continue;
         if (mesh && mesh.userData && Number(mesh.userData.rotationSpeed)) {
           mesh.rotation.y += Number(mesh.userData.rotationSpeed) * delta;
         }
@@ -1678,7 +1794,7 @@ function SceneContent({
       for (let i = 0; i < customModelsGroup.children.length; i++) {
         const wrapper = customModelsGroup.children[i];
         const mKey = wrapper?.userData?.modelId ? `customModel:${wrapper.userData.modelId}` : null;
-        if (mKey && isTargetAnimated(mKey)) continue;
+        if (mKey && isTargetGoverned(mKey)) continue;
         if (wrapper && wrapper.userData) {
           if (wrapper.userData.autoRotate && Number(wrapper.userData.rotationSpeed)) {
             wrapper.rotation.y += ((Number(wrapper.userData.rotationSpeed)) * Math.PI / 180) * delta;
@@ -1697,7 +1813,7 @@ function SceneContent({
       for (let i = 0; i < texts3DGroup.children.length; i++) {
         const mesh = texts3DGroup.children[i];
         const tKey = mesh?.userData?.textId ? `text3d:${mesh.userData.textId}` : null;
-        if (tKey && isTargetAnimated(tKey)) continue;
+        if (tKey && isTargetGoverned(tKey)) continue;
         if (mesh && mesh.userData) {
           if (Number(mesh.userData.rotationSpeed)) {
             mesh.rotation.y += Number(mesh.userData.rotationSpeed) * delta;
@@ -1712,8 +1828,9 @@ function SceneContent({
         }
       }
     }
-    // Keep all surface scatter layers locked to their Host Target Surface every frame
+    // Keep all surface scatter layers locked to their Host Target Surface + update shimmer twinkle every frame
     if (scatterGroup && Array.isArray(scatterGroup.children)) {
+      const elapsedSec = state.clock.elapsedTime;
       for (let i = 0; i < scatterGroup.children.length; i++) {
         const container = scatterGroup.children[i];
         const ud = container?.userData;
@@ -1725,6 +1842,9 @@ function SceneContent({
             ud.__scatterInvHostBase,
             THREE
           );
+        }
+        if (ud?.__scatterInstancedMesh?.userData?.__shimmerData?.enabled) {
+          updateSurfaceScatterShimmer(ud.__scatterInstancedMesh, elapsedSec);
         }
       }
     }

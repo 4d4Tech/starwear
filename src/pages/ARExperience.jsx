@@ -7,6 +7,13 @@ import BuyNowButton from '../components/BuyNowButton';
 import ARLightDiagnosticsDrawer from '../components/ARLightDiagnosticsDrawer';
 import ARAnimationCameraHUD from '../components/ARAnimationCameraHUD';
 import { ArmatureManager, bindTargetToArmature, unbindArmature, RigAnimationBridge } from '../rigging';
+import {
+  InteractionRuntime,
+  analyzeInteractionTimelinePolicy,
+  applyInteractionGovernanceToAnimationManager,
+  getGroupIdFromKey,
+  resolveTargetObjectInScene
+} from '../interactions';
 import { useAuth } from '../context/AuthContext';
 import { isYouTubeShortUrl, resolveSceneVideoTargets, getVideoTargetMaterialSlots } from '../utils/aframe-components';
 import { registerSurfaceScatterComponent } from '../utils/surfaceScatter';
@@ -104,6 +111,13 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
         setLiveRiggingConfig((prev) => (JSON.stringify(prev) !== JSON.stringify(incomingRig) ? incomingRig : prev));
       }
 
+      const incomingInteractions = bData.interactionsGraph || bData.ar_config?.interactionsGraph || null;
+      if (incomingInteractions && typeof incomingInteractions === 'object') {
+        setLiveInteractionsGraph((prev) =>
+          JSON.stringify(prev) !== JSON.stringify(incomingInteractions) ? incomingInteractions : prev
+        );
+      }
+
       setLiveStudioLighting((prev) => {
         const next = { ...(prev || {}) };
         let changed = false;
@@ -163,6 +177,9 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
           if (parsed.riggingConfig && typeof parsed.riggingConfig === 'object') {
             setLiveRiggingConfig(parsed.riggingConfig);
           }
+          if (parsed.interactionsGraph && typeof parsed.interactionsGraph === 'object') {
+            setLiveInteractionsGraph(parsed.interactionsGraph);
+          }
         } catch {}
       }
     };
@@ -200,6 +217,9 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
   const [arAnimSnapshot, setArAnimSnapshot] = useState(null);
   const [liveAnimationConfig, setLiveAnimationConfig] = useState(null);
   const [liveSceneGroups, setLiveSceneGroups] = useState(null);
+  const [liveInteractionsGraph, setLiveInteractionsGraph] = useState(null);
+  const arInteractionRuntimeRef = useRef(null);
+  const arInteractionRafRef = useRef(null);
 
   useEffect(() => {
     let unsub = null;
@@ -265,19 +285,31 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
         (Array.isArray(arData?.config?.sceneGroups) && arData.config.sceneGroups.length > 0 ? arData.config.sceneGroups : null) ||
         (Array.isArray(arData?.sceneGroups) && arData.sceneGroups.length > 0 ? arData.sceneGroups : null) ||
         [];
+      const activeInteractions =
+        liveInteractionsGraph ||
+        arData?.config?.interactionsGraph ||
+        arData?.interactionsGraph ||
+        arData?.ar_config?.interactionsGraph ||
+        null;
       if (typeof window !== 'undefined') {
         window.__starwearSceneGroups = activeGroups;
       }
       if (typeof animComp.setGroups === 'function') {
         animComp.setGroups(activeGroups);
       }
+      if (typeof animComp.setInteractionGraph === 'function') {
+        animComp.setInteractionGraph(activeInteractions);
+      }
       if (candidateCfg && typeof animComp.applyConfigObject === 'function') {
         animComp.applyConfigObject(candidateCfg);
       }
       animComp.syncSceneTargets?.();
       if (trackingStatus === 'DETECTED' || !cameraEnabled || forceShowModel) {
-        if (animComp.manager && !animComp._userPausedInAR && animComp.manager.autoPlayOnMarker !== false && animComp.manager.getSnapshot().hasAnyAnimation) {
-          animComp.manager.play();
+        if (animComp.manager) {
+          applyInteractionGovernanceToAnimationManager(animComp.manager, activeInteractions, {
+            autoPlayAllowed: animComp.manager.autoPlayOnMarker !== false,
+            userPaused: Boolean(animComp._userPausedInAR)
+          });
         }
       }
     };
@@ -289,7 +321,7 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
       clearTimeout(t1);
       clearTimeout(t2);
     };
-  }, [cameraEnabled, forceShowModel, trackingStatus, liveAnimationConfig, liveSceneGroups, arData, arAnimManager]);
+  }, [cameraEnabled, forceShowModel, trackingStatus, liveAnimationConfig, liveSceneGroups, liveInteractionsGraph, arData, arAnimManager]);
 
   // Hydrate saved Armature & Rigging configurations into ARExperience so rigged skeletal animations play on marker lock
   useEffect(() => {
@@ -375,9 +407,16 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
           animMgr._evaluateAllAtTime(animMgr.currentTime, { syncActions: true });
         }
         if (trackingStatus === 'DETECTED' || !cameraEnabled || forceShowModel) {
-          if (animMgr.autoPlayOnMarker !== false && animMgr.getSnapshot().hasAnyAnimation) {
-            animMgr.play();
-          }
+          const activeInteractions =
+            liveInteractionsGraph ||
+            arData?.config?.interactionsGraph ||
+            arData?.interactionsGraph ||
+            arData?.ar_config?.interactionsGraph ||
+            null;
+          applyInteractionGovernanceToAnimationManager(animMgr, activeInteractions, {
+            autoPlayAllowed: animMgr.autoPlayOnMarker !== false,
+            userPaused: false
+          });
         }
       }
     };
@@ -393,7 +432,167 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
         arArmatureManagerRef.current = null;
       }
     };
-  }, [liveRiggingConfig, arData, arAnimManager, cameraEnabled, forceShowModel, trackingStatus]);
+  }, [liveRiggingConfig, liveInteractionsGraph, arData, arAnimManager, cameraEnabled, forceShowModel, trackingStatus]);
+
+  // Run the Interactive State & Trigger Runtime in ARExperience (activates on marker lock or 3D preview)
+  useEffect(() => {
+    const activeInteractions =
+      liveInteractionsGraph ||
+      arData?.config?.interactionsGraph ||
+      arData?.interactionsGraph ||
+      arData?.ar_config?.interactionsGraph ||
+      null;
+    const policy = analyzeInteractionTimelinePolicy(activeInteractions);
+    const isSceneLive = trackingStatus === 'DETECTED' || !cameraEnabled || forceShowModel;
+
+    if (!policy.hasEnabledRules || !isSceneLive) {
+      if (arInteractionRafRef.current) {
+        cancelAnimationFrame(arInteractionRafRef.current);
+        arInteractionRafRef.current = null;
+      }
+      if (arInteractionRuntimeRef.current) {
+        arInteractionRuntimeRef.current.stop();
+        arInteractionRuntimeRef.current = null;
+      }
+      return undefined;
+    }
+
+    let cancelled = false;
+    let startTimer = null;
+
+    const startRuntime = () => {
+      if (cancelled) return;
+      const sceneEl = sceneRef.current || document.querySelector('a-scene');
+      if (!sceneEl || !sceneEl.object3D) {
+        startTimer = setTimeout(startRuntime, 250);
+        return;
+      }
+
+      const scopeId = forceShowModel && cameraEnabled
+        ? 'force-preview-anchor'
+        : (cameraEnabled ? 'target-entity' : 'preview-anchor');
+      const scopeEl = document.getElementById(scopeId) || sceneEl;
+      const animEl = document.getElementById('ar-animation-system-experience');
+      const animComp = animEl?.components?.['ar-animation-system'];
+      const animMgr = animComp?.manager || arAnimManagerRef.current || null;
+      animComp?.syncSceneTargets?.();
+
+      const activeGroups =
+        (Array.isArray(liveSceneGroups) && liveSceneGroups.length > 0 ? liveSceneGroups : null) ||
+        (Array.isArray(arData?.config?.sceneGroups) && arData.config.sceneGroups.length > 0 ? arData.config.sceneGroups : null) ||
+        (Array.isArray(arData?.sceneGroups) && arData.sceneGroups.length > 0 ? arData.sceneGroups : null) ||
+        [];
+
+      const resolveArObject = (targetKey) =>
+        resolveTargetObjectInScene(targetKey, { animMgr, sceneRoot: sceneEl.object3D, scopeEl });
+
+      const resolveArGroupMembers = (groupKey) => {
+        const gid = getGroupIdFromKey(groupKey);
+        if (!gid) return [];
+        const grp = activeGroups.find((g) => g.id === gid);
+        if (!grp) return [];
+        const rawMembers = Array.isArray(grp.itemIds)
+          ? grp.itemIds
+          : (Array.isArray(grp.members) ? grp.members : []);
+        const out = [];
+        for (let i = 0; i < rawMembers.length; i++) {
+          const it = rawMembers[i];
+          if (!it?.type) continue;
+          const mKey = it.type === 'model' ? 'model' : `${it.type}:${it.id}`;
+          const mObj = resolveArObject(mKey);
+          if (mObj) out.push({ key: mKey, object: mObj });
+        }
+        return out;
+      };
+
+      if (arInteractionRuntimeRef.current) {
+        arInteractionRuntimeRef.current.stop();
+        arInteractionRuntimeRef.current = null;
+      }
+
+      const THREE_LIB = (typeof window !== 'undefined' && window.AFRAME?.THREE) || THREE;
+      const runtime = new InteractionRuntime({
+        THREE_LIB,
+        resolveObject: resolveArObject,
+        resolveGroupMembers: resolveArGroupMembers,
+        getMaterialByUUID: (matUuid) => {
+          if (!matUuid || !sceneEl?.object3D) return null;
+          let found = null;
+          sceneEl.object3D.traverse((node) => {
+            if (found || !node.isMesh || !node.material) return;
+            const list = Array.isArray(node.material) ? node.material : [node.material];
+            for (let i = 0; i < list.length; i++) {
+              if (list[i]?.uuid === matUuid) {
+                found = list[i];
+                break;
+              }
+            }
+          });
+          return found;
+        },
+        getCamera: () => sceneEl?.camera || document.getElementById('experience-camera')?.getObject3D?.('camera') || null,
+        getControls: () => controlsRef.current || window.__arOrbitControls || null,
+        getCanvas: () => sceneEl?.canvas || null,
+        getAnimationManager: () =>
+          document.getElementById('ar-animation-system-experience')?.components?.['ar-animation-system']?.manager ||
+          arAnimManagerRef.current ||
+          null,
+        getArmatureManager: () => arArmatureManagerRef.current
+      });
+
+      arInteractionRuntimeRef.current = runtime;
+      runtime.start(activeInteractions, {
+        viewerMode: true,
+        autoPlayUngated: animMgr ? animMgr.autoPlayOnMarker !== false : true,
+        userPaused: Boolean(animComp?._userPausedInAR)
+      });
+
+      // Re-index pointer targets once async custom models finish mounting
+      const onAsyncModelLoaded = () => {
+        if (arInteractionRuntimeRef.current === runtime && runtime.isPlaying) {
+          animComp?.syncSceneTargets?.();
+          runtime._rebuildPointerTargetCache();
+        }
+      };
+      sceneEl.addEventListener('model-loaded', onAsyncModelLoaded);
+      sceneEl.addEventListener('custom-model-loaded', onAsyncModelLoaded);
+      window.addEventListener('starwear-custom-model-loaded', onAsyncModelLoaded);
+      runtime.__cleanupAsyncListeners = () => {
+        sceneEl.removeEventListener('model-loaded', onAsyncModelLoaded);
+        sceneEl.removeEventListener('custom-model-loaded', onAsyncModelLoaded);
+        window.removeEventListener('starwear-custom-model-loaded', onAsyncModelLoaded);
+      };
+
+      let lastTs = performance.now();
+      const tick = (now) => {
+        if (cancelled || arInteractionRuntimeRef.current !== runtime || !runtime.isPlaying) {
+          arInteractionRafRef.current = null;
+          return;
+        }
+        const dt = (now - lastTs) / 1000;
+        lastTs = now;
+        runtime.update(dt);
+        arInteractionRafRef.current = requestAnimationFrame(tick);
+      };
+      arInteractionRafRef.current = requestAnimationFrame(tick);
+    };
+
+    startTimer = setTimeout(startRuntime, 300);
+
+    return () => {
+      cancelled = true;
+      if (startTimer) clearTimeout(startTimer);
+      if (arInteractionRafRef.current) {
+        cancelAnimationFrame(arInteractionRafRef.current);
+        arInteractionRafRef.current = null;
+      }
+      if (arInteractionRuntimeRef.current) {
+        arInteractionRuntimeRef.current.__cleanupAsyncListeners?.();
+        arInteractionRuntimeRef.current.stop();
+        arInteractionRuntimeRef.current = null;
+      }
+    };
+  }, [liveInteractionsGraph, liveSceneGroups, arData, trackingStatus, cameraEnabled, forceShowModel, arAnimManager]);
 
   // Diagnostics State
   const [diagnosticLogs, setDiagnosticLogs] = useState([]);
@@ -2404,7 +2603,22 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
   const activeAnimScopeId = forceShowModel && cameraEnabled
     ? 'force-preview-anchor'
     : (cameraEnabled ? 'target-entity' : 'preview-anchor');
-  const shouldAutoPlayArAnims = effectiveAnimationConfig?.autoPlayOnMarker !== false;
+  const activeInteractionsGraph =
+    liveInteractionsGraph ||
+    cfg?.interactionsGraph ||
+    arData?.interactionsGraph ||
+    arData?.ar_config?.interactionsGraph ||
+    null;
+  const arInteractionPolicy = analyzeInteractionTimelinePolicy(activeInteractionsGraph);
+  const isPrimaryModelGoverned = Boolean(
+    hasPrimaryModelAnimation ||
+    arInteractionPolicy.interactiveTargetKeys.has('model') ||
+    arInteractionPolicy.hasTimelineControlTrigger
+  );
+  const shouldLegacyPlayPrimaryGltf = Boolean(mediaPlaying && !isPrimaryModelGoverned);
+  const shouldAutoPlayArAnims =
+    effectiveAnimationConfig?.autoPlayOnMarker !== false &&
+    arInteractionPolicy.shouldAutoPlayMasterTimeline;
   const showCameraAnimationHUD = Boolean(
     arAnimSnapshot?.hasAnyAnimation &&
     arAnimSnapshot?.showArControls !== false &&
@@ -2574,7 +2788,7 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
               position={`${modelPosX} ${modelPosY} ${modelPosZ}`}
               scale={`${modelScale} ${modelScale} ${modelScale}`}
               rotation={`${modelRotX} ${modelRotY} ${modelRotZ}`}
-              {...(modelRotSpeed > 0 && !hasPrimaryModelAnimation
+              {...(modelRotSpeed > 0 && !isPrimaryModelGoverned
                 ? {
                   animation: `property: rotation; from: ${modelRotX} ${modelRotY} ${modelRotZ}; to: ${modelRotX} ${modelRotY + 360
                     } ${modelRotZ}; loop: true; dur: ${modelRotSpeed}; easing: linear;`
@@ -2583,7 +2797,7 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
               model-auto-center="enabled: true"
               dynamic-materials={`metalness: ${matMetalness}; roughness: ${matRoughness}; emissive: ${matEmissive}; emissiveIntensity: ${matEmissiveIntensity}; wireframe: ${matWireframe}; opacity: ${matOpacity}; normalScale: ${matNormalScale}; normalMap: ${matNormalMapUrl ? encodeURIComponent(matNormalMapUrl) : ''}; displacementScale: ${matDisplacementScale}; displacementBias: ${matDisplacementBias}; displacementMap: ${matDisplacementMapUrl ? encodeURIComponent(matDisplacementMapUrl) : ''}; emissiveMap: ${matEmissiveMapUrl ? encodeURIComponent(matEmissiveMapUrl) : ''}; transmission: ${matTransmission}; ior: ${matIor}; thickness: ${matThickness}; clearcoat: ${matClearcoat}; clearcoatRoughness: ${matClearcoatRoughness}; sheen: ${matSheen}; sheenRoughness: ${matSheenRoughness}; sheenColor: ${matSheenColor}; envMapIntensity: ${matEnvMapIntensity}`}
               play-gltf-video={playGltfVideoAttr}
-              play-gltf-animation={`playing: ${mediaPlaying}`}
+              play-gltf-animation={`playing: ${shouldLegacyPlayPrimaryGltf}`}
             ></a-gltf-model>
           ) : cameraEnabled ? (
             <a-entity
@@ -2664,7 +2878,7 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
                 position={`${posX} ${posY} ${posZ}`}
                 rotation={`${rotX} ${rotY} ${rotZ}`}
                 scale={`${scaleX} ${scaleY} ${scaleZ}`}
-                surface-scatter={`enabled: true; target: ${layer.target || '#ar-model'}; prototype: ${layer.prototype || 'leaf'}; count: ${layer.count || 200}; minScale: ${layer.minScale ?? 0.8}; maxScale: ${layer.maxScale ?? 1.2}; randomRotation: ${layer.randomRotation ?? 45}; normalAlign: ${layer.normalAlign !== false}; normalOffset: ${layer.normalOffset ?? 0.005}; color: ${layer.color || '#4ade80'}; colorVariation: ${layer.colorVariation ?? 0.2}; roughness: ${layer.roughness ?? 0.7}; metalness: ${layer.metalness ?? 0.1}; seed: ${layer.seed || 1}; layerId: ${layer.id};`}
+                surface-scatter={`enabled: true; target: ${/[;:]/.test(layer.target || '#ar-model') ? encodeURIComponent(layer.target || '#ar-model') : (layer.target || '#ar-model')}; prototype: ${layer.prototype || 'leaf'}; distribution: ${layer.distribution || 'random'}; count: ${layer.count || 200}; minScale: ${layer.minScale ?? 0.8}; maxScale: ${layer.maxScale ?? 1.2}; randomRotation: ${layer.randomRotation ?? 45}; normalAlign: ${layer.normalAlign !== false}; normalOffset: ${layer.normalOffset ?? 0.005}; color: ${layer.color || '#4ade80'}; secondaryColor: ${layer.secondaryColor || ''}; secondaryColorMix: ${layer.secondaryColorMix ?? 0}; colorVariation: ${layer.colorVariation ?? 0.2}; roughness: ${layer.roughness ?? 0.7}; metalness: ${layer.metalness ?? 0.1}; emissive: ${layer.emissive || '#000000'}; emissiveIntensity: ${layer.emissiveIntensity ?? 0}; shimmerEnabled: ${Boolean(layer.shimmerEnabled)}; shimmerIntensity: ${layer.shimmerIntensity ?? 1.0}; shimmerSpeed: ${layer.shimmerSpeed ?? 1.2}; flatShading: ${layer.flatShading === true ? 'true' : (layer.flatShading === false ? 'false' : 'auto')}; seed: ${layer.seed || 1}; layerId: ${layer.id};`}
               ></a-entity>
             );
           })}
@@ -2683,7 +2897,7 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
                 position={`${modelPosX} ${modelPosY} ${modelPosZ}`}
                 scale={`${modelScale} ${modelScale} ${modelScale}`}
                 rotation={`${modelRotX} ${modelRotY} ${modelRotZ}`}
-                {...(modelRotSpeed > 0
+                {...(modelRotSpeed > 0 && !isPrimaryModelGoverned
                   ? {
                     animation: `property: rotation; from: ${modelRotX} ${modelRotY} ${modelRotZ}; to: ${modelRotX} ${modelRotY + 360
                       } ${modelRotZ}; loop: true; dur: ${modelRotSpeed}; easing: linear;`
@@ -2692,7 +2906,7 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
                 model-auto-center="enabled: true"
                 dynamic-materials={`metalness: ${matMetalness}; roughness: ${matRoughness}; emissive: ${matEmissive}; emissiveIntensity: ${matEmissiveIntensity}; wireframe: ${matWireframe}; opacity: ${matOpacity}; normalScale: ${matNormalScale}; normalMap: ${matNormalMapUrl ? encodeURIComponent(matNormalMapUrl) : ''}; displacementScale: ${matDisplacementScale}; displacementBias: ${matDisplacementBias}; displacementMap: ${matDisplacementMapUrl ? encodeURIComponent(matDisplacementMapUrl) : ''}; emissiveMap: ${matEmissiveMapUrl ? encodeURIComponent(matEmissiveMapUrl) : ''}; transmission: ${matTransmission}; ior: ${matIor}; thickness: ${matThickness}; clearcoat: ${matClearcoat}; clearcoatRoughness: ${matClearcoatRoughness}; sheen: ${matSheen}; sheenRoughness: ${matSheenRoughness}; sheenColor: ${matSheenColor}; envMapIntensity: ${matEnvMapIntensity}`}
                 play-gltf-video={playGltfVideoAttr}
-                play-gltf-animation={`playing: ${mediaPlaying}`}
+                play-gltf-animation={`playing: ${shouldLegacyPlayPrimaryGltf}`}
               ></a-gltf-model>
             ) : (
               <a-entity
@@ -2770,7 +2984,7 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
                   position={`${posX} ${posY} ${posZ}`}
                   rotation={`${rotX} ${rotY} ${rotZ}`}
                   scale={`${scaleX} ${scaleY} ${scaleZ}`}
-                  surface-scatter={`enabled: true; target: ${layer.target || '#preview-model'}; prototype: ${layer.prototype || 'leaf'}; count: ${layer.count || 200}; minScale: ${layer.minScale ?? 0.8}; maxScale: ${layer.maxScale ?? 1.2}; randomRotation: ${layer.randomRotation ?? 45}; normalAlign: ${layer.normalAlign !== false}; normalOffset: ${layer.normalOffset ?? 0.005}; color: ${layer.color || '#4ade80'}; colorVariation: ${layer.colorVariation ?? 0.2}; roughness: ${layer.roughness ?? 0.7}; metalness: ${layer.metalness ?? 0.1}; seed: ${layer.seed || 1}; layerId: ${layer.id};`}
+                  surface-scatter={`enabled: true; target: ${/[;:]/.test(layer.target || '#preview-model') ? encodeURIComponent(layer.target || '#preview-model') : (layer.target || '#preview-model')}; prototype: ${layer.prototype || 'leaf'}; distribution: ${layer.distribution || 'random'}; count: ${layer.count || 200}; minScale: ${layer.minScale ?? 0.8}; maxScale: ${layer.maxScale ?? 1.2}; randomRotation: ${layer.randomRotation ?? 45}; normalAlign: ${layer.normalAlign !== false}; normalOffset: ${layer.normalOffset ?? 0.005}; color: ${layer.color || '#4ade80'}; secondaryColor: ${layer.secondaryColor || ''}; secondaryColorMix: ${layer.secondaryColorMix ?? 0}; colorVariation: ${layer.colorVariation ?? 0.2}; roughness: ${layer.roughness ?? 0.7}; metalness: ${layer.metalness ?? 0.1}; emissive: ${layer.emissive || '#000000'}; emissiveIntensity: ${layer.emissiveIntensity ?? 0}; shimmerEnabled: ${Boolean(layer.shimmerEnabled)}; shimmerIntensity: ${layer.shimmerIntensity ?? 1.0}; shimmerSpeed: ${layer.shimmerSpeed ?? 1.2}; flatShading: ${layer.flatShading === true ? 'true' : (layer.flatShading === false ? 'false' : 'auto')}; seed: ${layer.seed || 1}; layerId: ${layer.id};`}
                 ></a-entity>
               );
             })}
@@ -2790,7 +3004,7 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
                 position={`${modelPosX} ${modelPosY} ${modelPosZ}`}
                 scale={`${modelScale} ${modelScale} ${modelScale}`}
                 rotation={`${modelRotX} ${modelRotY} ${modelRotZ}`}
-                {...(modelRotSpeed > 0
+                {...(modelRotSpeed > 0 && !isPrimaryModelGoverned
                   ? {
                     animation: `property: rotation; from: ${modelRotX} ${modelRotY} ${modelRotZ}; to: ${modelRotX} ${modelRotY + 360
                       } ${modelRotZ}; loop: true; dur: ${modelRotSpeed}; easing: linear;`
@@ -2799,7 +3013,7 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
                 model-auto-center="enabled: true"
                 dynamic-materials={`metalness: ${matMetalness}; roughness: ${matRoughness}; emissive: ${matEmissive}; emissiveIntensity: ${matEmissiveIntensity}; wireframe: ${matWireframe}; opacity: ${matOpacity}; normalScale: ${matNormalScale}; normalMap: ${matNormalMapUrl ? encodeURIComponent(matNormalMapUrl) : ''}; displacementScale: ${matDisplacementScale}; displacementBias: ${matDisplacementBias}; displacementMap: ${matDisplacementMapUrl ? encodeURIComponent(matDisplacementMapUrl) : ''}; emissiveMap: ${matEmissiveMapUrl ? encodeURIComponent(matEmissiveMapUrl) : ''}; transmission: ${matTransmission}; ior: ${matIor}; thickness: ${matThickness}; clearcoat: ${matClearcoat}; clearcoatRoughness: ${matClearcoatRoughness}; sheen: ${matSheen}; sheenRoughness: ${matSheenRoughness}; sheenColor: ${matSheenColor}; envMapIntensity: ${matEnvMapIntensity}`}
                 play-gltf-video={playGltfVideoAttr}
-                play-gltf-animation={`playing: ${mediaPlaying}`}
+                play-gltf-animation={`playing: ${shouldLegacyPlayPrimaryGltf}`}
               ></a-gltf-model>
             )}
 
@@ -2866,7 +3080,7 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
                   position={`${posX} ${posY} ${posZ}`}
                   rotation={`${rotX} ${rotY} ${rotZ}`}
                   scale={`${scaleX} ${scaleY} ${scaleZ}`}
-                  surface-scatter={`enabled: true; target: ${layer.target || '#ar-model-forced'}; prototype: ${layer.prototype || 'leaf'}; count: ${layer.count || 200}; minScale: ${layer.minScale ?? 0.8}; maxScale: ${layer.maxScale ?? 1.2}; randomRotation: ${layer.randomRotation ?? 45}; normalAlign: ${layer.normalAlign !== false}; normalOffset: ${layer.normalOffset ?? 0.005}; color: ${layer.color || '#4ade80'}; colorVariation: ${layer.colorVariation ?? 0.2}; roughness: ${layer.roughness ?? 0.7}; metalness: ${layer.metalness ?? 0.1}; seed: ${layer.seed || 1}; layerId: ${layer.id};`}
+                  surface-scatter={`enabled: true; target: ${/[;:]/.test(layer.target || '#ar-model-forced') ? encodeURIComponent(layer.target || '#ar-model-forced') : (layer.target || '#ar-model-forced')}; prototype: ${layer.prototype || 'leaf'}; distribution: ${layer.distribution || 'random'}; count: ${layer.count || 200}; minScale: ${layer.minScale ?? 0.8}; maxScale: ${layer.maxScale ?? 1.2}; randomRotation: ${layer.randomRotation ?? 45}; normalAlign: ${layer.normalAlign !== false}; normalOffset: ${layer.normalOffset ?? 0.005}; color: ${layer.color || '#4ade80'}; secondaryColor: ${layer.secondaryColor || ''}; secondaryColorMix: ${layer.secondaryColorMix ?? 0}; colorVariation: ${layer.colorVariation ?? 0.2}; roughness: ${layer.roughness ?? 0.7}; metalness: ${layer.metalness ?? 0.1}; emissive: ${layer.emissive || '#000000'}; emissiveIntensity: ${layer.emissiveIntensity ?? 0}; shimmerEnabled: ${Boolean(layer.shimmerEnabled)}; shimmerIntensity: ${layer.shimmerIntensity ?? 1.0}; shimmerSpeed: ${layer.shimmerSpeed ?? 1.2}; flatShading: ${layer.flatShading === true ? 'true' : (layer.flatShading === false ? 'false' : 'auto')}; seed: ${layer.seed || 1}; layerId: ${layer.id};`}
                 ></a-entity>
               );
             })}

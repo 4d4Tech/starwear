@@ -8,6 +8,7 @@ import { create3DTextMesh, loadTypefaceFont } from './text3DHelper.js';
 import { createDefaultMarkerDataUrl } from './markerHelper.js';
 import { AnimationManager } from './AnimationManager.js';
 import { syncAllSceneScatterLayers } from './surfaceScatter.js';
+import { applyInteractionGovernanceToAnimationManager } from '../interactions/index.js';
 
 
 // =========================================================================
@@ -7604,27 +7605,26 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-custom-models']) {
         // Zero-frame-lag sync: keep all surface-scatter layers glued to their Host Target Surface
         // whenever any animation plays, scrubs, resets, or evaluates!
         this._unsubPostEval = this.manager.onPostEvaluate(() => {
-          syncAllSceneScatterLayers(this.getScopeEl());
+          syncAllSceneScatterLayers(this.getScopeRoot());
         });
         this.onModelLoaded = () => {
           this.syncSceneTargets();
         };
         this.onTargetFound = () => {
           this.syncSceneTargets();
+          const applyGov = () => {
+            if (!this.manager) return;
+            applyInteractionGovernanceToAnimationManager(this.manager, this._interactionsGraph || null, {
+              autoPlayAllowed: Boolean(this.data.autoPlay && this.manager.autoPlayOnMarker !== false),
+              userPaused: Boolean(this._userPausedInAR)
+            });
+          };
           // Deferred re-sync after MindAR writes target matrix & child entities become visible
           requestAnimationFrame(() => {
             this.syncSceneTargets();
-            if (this.manager && this.manager.autoPlayOnMarker !== false && this.manager.getSnapshot().hasAnyAnimation) {
-              if (!this._userPausedInAR) {
-                this.manager.play();
-              }
-            }
+            applyGov();
           });
-          if (this.manager && this.manager.autoPlayOnMarker !== false && this.manager.getSnapshot().hasAnyAnimation) {
-            if (!this._userPausedInAR) {
-              this.manager.play();
-            }
-          }
+          applyGov();
         };
 
         const sceneEl = this.el.sceneEl;
@@ -7663,13 +7663,19 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-custom-models']) {
         if (this.data.instanceId === 'arexperience' && typeof this.manager.ensureForwardPlayback === 'function') {
           this.manager.ensureForwardPlayback();
         }
-        if (
-          this.data.autoPlay &&
-          !this._userPausedInAR &&
-          parsedObj.autoPlayOnMarker !== false &&
-          this.manager.getSnapshot().hasAnyAnimation
-        ) {
-          this.manager.play();
+        applyInteractionGovernanceToAnimationManager(this.manager, this._interactionsGraph || null, {
+          autoPlayAllowed: Boolean(this.data.autoPlay && parsedObj.autoPlayOnMarker !== false),
+          userPaused: Boolean(this._userPausedInAR)
+        });
+      },
+
+      setInteractionGraph: function (graph) {
+        this._interactionsGraph = graph || null;
+        if (this.manager) {
+          applyInteractionGovernanceToAnimationManager(this.manager, this._interactionsGraph, {
+            autoPlayAllowed: Boolean(this.data.autoPlay && this.manager.autoPlayOnMarker !== false),
+            userPaused: Boolean(this._userPausedInAR)
+          });
         }
       },
 
@@ -7965,16 +7971,11 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-custom-models']) {
         // Clean up deleted objects (preserving clips to pendingConfigs during scope switches/rebuilds)
         this.manager.pruneTargets(validKeys, { preserveToPending: Boolean(this.data.scopeId) });
 
-        // Auto-start playback once targets finish mounting and rehydrating their saved clips
-        if (
-          this.data.autoPlay &&
-          !this._userPausedInAR &&
-          this.manager.autoPlayOnMarker !== false &&
-          !this.manager.isPlaying &&
-          this.manager.getSnapshot().hasAnyAnimation
-        ) {
-          this.manager.play();
-        }
+        // Apply interaction & timeline governance (only ungated timeline clips auto-play; trigger-governed clips wait!)
+        applyInteractionGovernanceToAnimationManager(this.manager, this._interactionsGraph || null, {
+          autoPlayAllowed: Boolean(this.data.autoPlay && this.manager.autoPlayOnMarker !== false),
+          userPaused: Boolean(this._userPausedInAR)
+        });
       },
 
       update: function (oldData) {

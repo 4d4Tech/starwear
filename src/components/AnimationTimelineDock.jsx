@@ -29,7 +29,11 @@ export default function AnimationTimelineDock({
   onSelectTargetKey,
   onBeforeMutate,
   isOpen = false,
-  onToggleOpen
+  onToggleOpen,
+  interactionRules = [],
+  interactionSceneObjects = [],
+  onConnectClipTrigger,
+  onOpenInteractPanel
 }) {
   const [dockHeight, setDockHeight] = useState(235);
   const [zoomPxPerSec, setZoomPxPerSec] = useState(140);
@@ -41,6 +45,11 @@ export default function AnimationTimelineDock({
   const [pickerSearch, setPickerSearch] = useState('');
   const [showSubMeshesInPicker, setShowSubMeshesInPicker] = useState(false);
   const [isScrubbing, setIsScrubbing] = useState(false);
+  const [triggerPopoverOpen, setTriggerPopoverOpen] = useState(false);
+  const [quickTriggerType, setQuickTriggerType] = useState('onClick');
+  const [quickTriggerSource, setQuickTriggerSource] = useState('__self__');
+  const [quickTriggerPlayback, setQuickTriggerPlayback] = useState('once'); // 'once' | 'repeat' | 'toggle'
+  const [quickTriggerKey, setQuickTriggerKey] = useState('Space');
 
   const rulerRef = useRef(null);
   const scrollAreaRef = useRef(null);
@@ -1008,6 +1017,37 @@ export default function AnimationTimelineDock({
             <span className={`text-[10px] font-mono ${selectedTargetInfo.totalKeys > 0 ? 'text-amber-300' : 'text-neutral-400'}`}>
               {selectedTargetInfo.tracks.length} {selectedTargetInfo.tracks.length === 1 ? 'track' : 'tracks'} • {selectedTargetInfo.totalKeys} {selectedTargetInfo.totalKeys === 1 ? 'key' : 'keys'}
             </span>
+
+            {typeof onConnectClipTrigger === 'function' && selectedTargetInfo.activeClip && (() => {
+              const linkedRules = interactionRules.filter((r) =>
+                (r.actions || []).some(
+                  (a) =>
+                    a.type === 'PlayAnimation' &&
+                    a.scope !== 'timeline' &&
+                    a.targetUUID === selectedTargetInfo.target.targetKey &&
+                    ((a.clipId && a.clipId === selectedTargetInfo.activeClip.id) ||
+                      (!a.clipId && (!a.clipName || a.clipName === selectedTargetInfo.activeClip.name)))
+                )
+              );
+              return (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuickTriggerSource('__self__');
+                    setTriggerPopoverOpen((prev) => !prev);
+                  }}
+                  className={`px-2 py-0.5 rounded-md text-[10px] font-bold flex items-center gap-1 border cursor-pointer transition-colors shrink-0 ${
+                    linkedRules.length > 0
+                      ? 'bg-emerald-600/25 hover:bg-emerald-600/40 border-emerald-400/60 text-emerald-200'
+                      : 'bg-fuchsia-600/20 hover:bg-fuchsia-600/35 border-fuchsia-500/45 text-fuchsia-200'
+                  }`}
+                  title="Connect this Timeline clip to an interactive trigger (Click, Hover, Key, Proximity...)"
+                >
+                  <span className="material-symbols-outlined text-xs">bolt</span>
+                  <span>{linkedRules.length > 0 ? `${linkedRules.length} Trigger${linkedRules.length === 1 ? '' : 's'}` : 'Connect Trigger'}</span>
+                </button>
+              );
+            })()}
           </div>
 
           {/* Clickable Keyframe Timestamps + Active Keyframe Interpolation */}
@@ -1067,6 +1107,175 @@ export default function AnimationTimelineDock({
           </div>
         </div>
       )}
+
+      {/* Quick-Connect Timeline Clip to Interactive Trigger Popover */}
+      {triggerPopoverOpen && selectedTargetInfo?.activeClip && typeof onConnectClipTrigger === 'function' && (() => {
+        const clip = selectedTargetInfo.activeClip;
+        const tKey = selectedTargetInfo.target.targetKey;
+        const linkedRules = interactionRules.filter((r) =>
+          (r.actions || []).some(
+            (a) =>
+              a.type === 'PlayAnimation' &&
+              a.scope !== 'timeline' &&
+              a.targetUUID === tKey &&
+              ((a.clipId && a.clipId === clip.id) || (!a.clipId && (!a.clipName || a.clipName === clip.name)))
+          )
+        );
+        const isSceneScope = quickTriggerType === 'onSceneStart' || quickTriggerType === 'onKeyDown';
+        return (
+          <div className="absolute right-4 bottom-full mb-2 w-80 max-w-[calc(100vw-2rem)] rounded-xl bg-neutral-950/98 backdrop-blur-md border border-fuchsia-500/50 shadow-2xl shadow-black/90 p-3 z-[70] space-y-2.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="material-symbols-outlined text-base text-fuchsia-400 shrink-0">bolt</span>
+                <div className="min-w-0">
+                  <div className="font-bold text-white truncate">Trigger Timeline Clip</div>
+                  <div className="text-[10px] text-fuchsia-200/80 truncate">
+                    {selectedTargetInfo.target.name} → &ldquo;{clip.name}&rdquo;
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTriggerPopoverOpen(false)}
+                className="p-0.5 text-neutral-400 hover:text-white cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-sm">close</span>
+              </button>
+            </div>
+
+            {linkedRules.length > 0 && (
+              <div className="p-2 rounded-lg bg-emerald-950/35 border border-emerald-500/35 space-y-1">
+                <div className="flex items-center justify-between text-[10px]">
+                  <span className="font-bold text-emerald-300">
+                    Connected Triggers ({linkedRules.length})
+                  </span>
+                  {typeof onOpenInteractPanel === 'function' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTriggerPopoverOpen(false);
+                        onOpenInteractPanel();
+                      }}
+                      className="text-emerald-200 hover:text-white underline cursor-pointer"
+                    >
+                      Edit in Interact
+                    </button>
+                  )}
+                </div>
+                {linkedRules.map((r) => (
+                  <div key={r.id} className="text-[10px] font-mono text-neutral-300 truncate">
+                    • {r.trigger?.type} ({r.targetObjectUUID === 'SCENE' ? 'Scene' : (interactionSceneObjects.find((o) => o.key === r.targetObjectUUID)?.label || r.targetObjectUUID)})
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="space-y-2">
+              <div className="space-y-1">
+                <label className="text-[10px] font-semibold text-neutral-400 uppercase tracking-wider">When</label>
+                <select
+                  value={quickTriggerType}
+                  onChange={(e) => setQuickTriggerType(e.target.value)}
+                  className="w-full bg-neutral-900 border border-neutral-700 rounded-lg px-2 py-1 text-[11px] text-white"
+                >
+                  <option value="onClick">On Click</option>
+                  <option value="onDoubleClick">On Double Click</option>
+                  <option value="onHoverEnter">On Hover Enter</option>
+                  <option value="onKeyDown">On Key Press</option>
+                  <option value="onSceneStart">On Scene Start</option>
+                  <option value="onProximityEnter">On Proximity Enter</option>
+                </select>
+              </div>
+
+              {quickTriggerType === 'onKeyDown' && (
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[10px] text-neutral-400">Key:</span>
+                  <input
+                    type="text"
+                    value={quickTriggerKey}
+                    onChange={(e) => setQuickTriggerKey(e.target.value)}
+                    placeholder="Space, E, Enter..."
+                    className="flex-1 bg-neutral-900 border border-neutral-700 rounded-lg px-2 py-1 text-[11px] font-mono text-white"
+                  />
+                </div>
+              )}
+
+              {!isSceneScope && (
+                <div className="space-y-1">
+                  <label className="text-[10px] font-semibold text-neutral-400 uppercase tracking-wider">
+                    Triggered By Element / Group
+                  </label>
+                  <select
+                    value={quickTriggerSource}
+                    onChange={(e) => setQuickTriggerSource(e.target.value)}
+                    className="w-full bg-neutral-900 border border-neutral-700 rounded-lg px-2 py-1 text-[11px] text-white"
+                  >
+                    <option value="__self__">This Object ({selectedTargetInfo.target.name})</option>
+                    {interactionSceneObjects
+                      .filter((o) => o.key !== tKey)
+                      .map((o) => (
+                        <option key={o.key} value={o.key}>
+                          {o.label}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="space-y-1">
+                <label className="text-[10px] font-semibold text-neutral-400 uppercase tracking-wider">
+                  Playback Mode
+                </label>
+                <div className="grid grid-cols-3 gap-1">
+                  {[
+                    { id: 'once', label: 'Play Once' },
+                    { id: 'repeat', label: 'Loop' },
+                    { id: 'toggle', label: 'Play/Pause' }
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setQuickTriggerPlayback(opt.id)}
+                      className={`py-1 rounded-md text-[10px] font-semibold border cursor-pointer ${
+                        quickTriggerPlayback === opt.id
+                          ? 'bg-fuchsia-600 border-fuchsia-400 text-white'
+                          : 'bg-neutral-900 border-neutral-700 text-neutral-300 hover:bg-neutral-800'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onConnectClipTrigger({
+                    triggerType: quickTriggerType,
+                    triggerTargetKey: isSceneScope
+                      ? 'SCENE'
+                      : quickTriggerSource === '__self__'
+                        ? tKey
+                        : quickTriggerSource,
+                    clipTargetKey: tKey,
+                    clipId: clip.id,
+                    clipName: clip.name,
+                    mode: quickTriggerPlayback === 'toggle' ? 'toggle' : 'restart',
+                    loop: quickTriggerPlayback === 'repeat' ? 'repeat' : 'once',
+                    keyName: quickTriggerKey
+                  });
+                  setTriggerPopoverOpen(false);
+                }}
+                className="w-full py-1.5 rounded-lg bg-gradient-to-r from-fuchsia-600 to-emerald-600 hover:from-fuchsia-500 hover:to-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-1 cursor-pointer shadow"
+              >
+                <span className="material-symbols-outlined text-sm">bolt</span>
+                <span>Connect Trigger to Clip</span>
+              </button>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Main Split Area: Left Track Outliner + Right Keyframe Canvas */}
       <div className="flex-1 flex overflow-hidden min-h-0">
