@@ -14,26 +14,34 @@ export default function AudioStudioPanel({
   batchId = '',
   sceneTargets = [],
   controllerRef = null,
-  onLiveFftBands = null
+  onLiveFftBands = null,
+  onOpenAudioDock = null
 }) {
   const internalControllerRef = useRef(null);
+  const ownsControllerRef = useRef(false);
   const lastExternalHashRef = useRef('');
   const onConfigChangeRef = useRef(onAudioConfigChange);
   onConfigChangeRef.current = onAudioConfigChange;
 
   if (!internalControllerRef.current) {
-    internalControllerRef.current = new AudioEngineController(audioConfig, {
-      onConfigChange: (nextCfg) => {
-        try {
-          lastExternalHashRef.current = JSON.stringify(nextCfg);
-        } catch {
-          /* ignore */
+    if (controllerRef?.current) {
+      internalControllerRef.current = controllerRef.current;
+      ownsControllerRef.current = false;
+    } else {
+      internalControllerRef.current = new AudioEngineController(audioConfig, {
+        onConfigChange: (nextCfg) => {
+          try {
+            lastExternalHashRef.current = JSON.stringify(nextCfg);
+          } catch {
+            /* ignore */
+          }
+          if (typeof onConfigChangeRef.current === 'function') {
+            onConfigChangeRef.current(nextCfg);
+          }
         }
-        if (typeof onConfigChangeRef.current === 'function') {
-          onConfigChangeRef.current(nextCfg);
-        }
-      }
-    });
+      });
+      ownsControllerRef.current = true;
+    }
   }
 
   const controller = internalControllerRef.current;
@@ -45,11 +53,11 @@ export default function AudioStudioPanel({
 
   // Expose headless AudioEngineController ref to parent (for future arSceneApi.js binding)
   useEffect(() => {
-    if (controllerRef && typeof controllerRef === 'object') {
+    if (controllerRef && typeof controllerRef === 'object' && !controllerRef.current) {
       controllerRef.current = controller;
     }
     return () => {
-      if (controllerRef && typeof controllerRef === 'object') {
+      if (ownsControllerRef.current && controllerRef && controllerRef.current === controller) {
         controllerRef.current = null;
       }
     };
@@ -68,10 +76,12 @@ export default function AudioStudioPanel({
     };
   }, [controller, onLiveFftBands]);
 
-  // Dispose audio scheduler cleanly on unmount
+  // Dispose only if this sidebar panel created its own controller (when Dock owns it, keep playing!)
   useEffect(() => {
     return () => {
-      controller.dispose();
+      if (ownsControllerRef.current) {
+        controller.dispose();
+      }
     };
   }, [controller]);
 
@@ -151,15 +161,29 @@ export default function AudioStudioPanel({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => controller.setTransport({ enabled: !snapshot.config.enabled })}
-          className={`s44a-enable-toggle ${
-            snapshot.config.enabled ? 's44a-enable-toggle--on' : ''
-          }`}
-        >
-          <span>{snapshot.config.enabled ? 'Active' : 'Bypassed'}</span>
-        </button>
+        <div className="s44a-row" style={{ gap: '0.35rem' }}>
+          {typeof onOpenAudioDock === 'function' && (
+            <button
+              type="button"
+              onClick={onOpenAudioDock}
+              className="s44a-btn s44a-btn--accent"
+              style={{ minHeight: '26px', padding: '0.2rem 0.5rem' }}
+              title="Open wide independent Studio 44 Audio bottom pane"
+            >
+              <span className="material-symbols-outlined text-xs">dock_to_bottom</span>
+              <span>Dock</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => controller.setTransport({ enabled: !snapshot.config.enabled })}
+            className={`s44a-enable-toggle ${
+              snapshot.config.enabled ? 's44a-enable-toggle--on' : ''
+            }`}
+          >
+            <span>{snapshot.config.enabled ? 'Active' : 'Bypassed'}</span>
+          </button>
+        </div>
       </div>
 
       {statusBanner.message && (
@@ -300,5 +324,6 @@ AudioStudioPanel.propTypes = {
   batchId: PropTypes.string,
   sceneTargets: PropTypes.array,
   controllerRef: PropTypes.object,
-  onLiveFftBands: PropTypes.func
+  onLiveFftBands: PropTypes.func,
+  onOpenAudioDock: PropTypes.func
 };

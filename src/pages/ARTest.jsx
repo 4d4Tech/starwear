@@ -77,6 +77,7 @@ import PerformanceHudOverlay from '../components/PerformanceHudOverlay';
 import AssetOptimizerPanel from '../components/AssetOptimizerPanel';
 import InteractionBuilderPanel from '../components/InteractionBuilderPanel';
 import AudioStudioPanel from '../components/audio/AudioStudioPanel';
+import AudioStudioDock from '../components/audio/AudioStudioDock';
 import { createDefaultAudioConfig, normalizeAudioConfig } from '../audio';
 import {
   SceneMetricsCollector,
@@ -946,6 +947,7 @@ const ARTest = () => {
   const audioConfigRef = useRef(audioConfig);
   audioConfigRef.current = audioConfig;
   const audioControllerRef = useRef(null);
+  const [isAudioDockOpen, setIsAudioDockOpen] = useState(false);
 
   useEffect(() => {
     let unsub = null;
@@ -30280,6 +30282,12 @@ const ARTest = () => {
               }
               onCancelEyedropper={() => setInteractionEyedropper(null)}
               getClipsForTarget={getInteractionClipsForTarget}
+              audioConfig={audioConfig}
+              onAuditionAudioCue={(cueId) => audioControllerRef.current?.triggerCue?.(cueId)}
+              onOpenAudioDock={() => {
+                setIsTimelineOpen(false);
+                setIsAudioDockOpen(true);
+              }}
             />
           )}
 
@@ -30292,6 +30300,10 @@ const ARTest = () => {
               onAudioConfigChange={(nextCfg) => setAudioConfig(nextCfg)}
               batchId={batchId}
               controllerRef={audioControllerRef}
+              onOpenAudioDock={() => {
+                setIsTimelineOpen(false);
+                setIsAudioDockOpen(true);
+              }}
               sceneTargets={[
                 ...(additionalGeometries || []).map((g) => ({
                   key: `geometry:${g.id}`,
@@ -31467,11 +31479,64 @@ const ARTest = () => {
             onSelectTargetKey={handleSelectAnimTargetKey}
             onBeforeMutate={triggerUndoSnapshot}
             isOpen={isTimelineOpen}
-            onToggleOpen={setIsTimelineOpen}
+            onToggleOpen={(open) => {
+              setIsTimelineOpen(open);
+              if (open) setIsAudioDockOpen(false);
+            }}
             interactionRules={interactionsGraph?.rules || []}
             interactionSceneObjects={interactionSceneObjects}
             onConnectClipTrigger={handleConnectTimelineClipTrigger}
             onOpenInteractPanel={() => setActiveTab('interact')}
+            audioConfig={audioConfig}
+            audioControllerRef={audioControllerRef}
+            isAudioDockOpen={isAudioDockOpen}
+            onToggleAudioDock={(open) => {
+              setIsAudioDockOpen(open);
+              if (open) setIsTimelineOpen(false);
+            }}
+          />
+        )}
+
+        {/* Independent Toggleable & Resizable Bottom Studio 44 Audio DAW Pane */}
+        {!isRenderPreviewActive && (
+          <AudioStudioDock
+            isOpen={isAudioDockOpen}
+            onToggleOpen={setIsAudioDockOpen}
+            audioConfig={audioConfig}
+            onAudioConfigChange={(nextCfg) => setAudioConfig(nextCfg)}
+            batchId={batchId}
+            controllerRef={audioControllerRef}
+            isTimelineOpen={isTimelineOpen}
+            onToggleTimeline={(open) => {
+              setIsTimelineOpen(open);
+              if (open) setIsAudioDockOpen(false);
+            }}
+            sceneTargets={[
+              ...(additionalGeometries || []).map((g) => ({
+                key: `geometry:${g.id}`,
+                label: `Shape: ${g.name || g.type || g.id}`
+              })),
+              ...(customModels || []).map((m) => ({
+                key: `customModel:${m.id}`,
+                label: `Model: ${m.name || m.id}`
+              })),
+              ...(custom3DTexts || []).map((t) => ({
+                key: `text3d:${t.id}`,
+                label: `Text: ${t.text || t.id}`
+              })),
+              ...(scatterLayers || []).map((s) => ({
+                key: `scatterLayer:${s.id}`,
+                label: `Scatter: ${s.name || s.prototype || s.id}`
+              })),
+              ...(customLights || []).map((l) => ({
+                key: `light:${l.id}`,
+                label: `Light: ${l.name || l.type || l.id}`
+              })),
+              ...(sceneGroups || []).map((grp) => ({
+                key: `group:${grp.id}`,
+                label: `Group: ${grp.name || grp.id}`
+              }))
+            ]}
           />
         )}
 

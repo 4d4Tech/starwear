@@ -15,6 +15,20 @@ import {
   getGroupIdFromKey,
   isGroupTargetKey
 } from '../interactions';
+import {
+  SOUNDSCAPE_PRESETS,
+  DRUM_PRESETS,
+  SYNTH_PRESETS,
+  SFX_PRESETS
+} from '../audio/soundLibrary';
+
+const AUDIO_ACTION_TYPE_SET = new Set([
+  'PlayAudioCue',
+  'StopAudioCue',
+  'CrossfadeAudioTrack',
+  'SetAudioEnergy',
+  'MuteAudioBus'
+]);
 
 export default function InteractionBuilderPanel({
   graph,
@@ -56,7 +70,10 @@ export default function InteractionBuilderPanel({
   onStartEyedropper,
   onToggleEyedropperGroupMode,
   onCancelEyedropper,
-  getClipsForTarget
+  getClipsForTarget,
+  audioConfig = null,
+  onAuditionAudioCue = null,
+  onOpenAudioDock = null
 }) {
   const [statesOpen, setStatesOpen] = useState(true);
   const [timelineBridgeOpen, setTimelineBridgeOpen] = useState(false);
@@ -1343,10 +1360,12 @@ export default function InteractionBuilderPanel({
 
                       {(rule.actions || []).map((action, aIdx) => {
                         const isMasterTimelineAction = action.type === 'PlayAnimation' && action.scope === 'timeline';
+                        const isAudioAction = AUDIO_ACTION_TYPE_SET.has(action.type);
                         const actionTargetMissing =
                           action.type !== 'Delay' &&
                           action.type !== 'SetVariable' &&
                           action.type !== 'FocusCamera' &&
+                          !isAudioAction &&
                           !isMasterTimelineAction &&
                           isTargetMissing(action.targetUUID);
                         const actionIsGroup = isGroupTargetKey(action.targetUUID);
@@ -2089,6 +2108,209 @@ export default function InteractionBuilderPanel({
                                   className="w-20 bg-neutral-950 border border-neutral-700 rounded px-1.5 py-0.5 text-[10px] font-mono text-white"
                                 />
                                 <span className="text-[10px] text-neutral-400">seconds before next action</span>
+                              </div>
+                            )}
+
+                            {/* PlayAudioCue — Project Tracks + Built-In Spatial SFX / Soundscapes / Drums / Synths */}
+                            {action.type === 'PlayAudioCue' && (() => {
+                              const projectTracks = Array.isArray(audioConfig?.tracks) ? audioConfig.tracks : [];
+                              return (
+                                <div className="pl-4 space-y-1.5">
+                                  <div className="flex items-center gap-1">
+                                    <select
+                                      value={action.cueId || ''}
+                                      onChange={(e) => updateAction({ cueId: e.target.value })}
+                                      className="flex-1 min-w-0 bg-neutral-950 border border-cyan-500/40 rounded px-1.5 py-1 text-[10px] text-cyan-200"
+                                    >
+                                      <option value="">Select sound or project track...</option>
+                                      {projectTracks.length > 0 && (
+                                        <optgroup label={`Project Audio Tracks (${projectTracks.length})`}>
+                                          {projectTracks.map((trk) => (
+                                            <option key={trk.id} value={trk.binding?.interactionCueId || trk.id}>
+                                              Track: {trk.name} ({trk.category})
+                                            </option>
+                                          ))}
+                                        </optgroup>
+                                      )}
+                                      <optgroup label={`Spatial AR SFX (${SFX_PRESETS.length})`}>
+                                        {SFX_PRESETS.map((p) => (
+                                          <option key={p.id} value={p.id}>
+                                            SFX: {p.name}
+                                          </option>
+                                        ))}
+                                      </optgroup>
+                                      <optgroup label={`Soundscapes (${SOUNDSCAPE_PRESETS.length})`}>
+                                        {SOUNDSCAPE_PRESETS.map((p) => (
+                                          <option key={p.id} value={p.id}>
+                                            Soundscape: {p.name}
+                                          </option>
+                                        ))}
+                                      </optgroup>
+                                      <optgroup label={`Drums & Percussion (${DRUM_PRESETS.length})`}>
+                                        {DRUM_PRESETS.map((p) => (
+                                          <option key={p.id} value={p.id}>
+                                            Drum: {p.name}
+                                          </option>
+                                        ))}
+                                      </optgroup>
+                                      <optgroup label={`Melodic Synths (${SYNTH_PRESETS.length})`}>
+                                        {SYNTH_PRESETS.map((p) => (
+                                          <option key={p.id} value={p.id}>
+                                            Synth: {p.name}
+                                          </option>
+                                        ))}
+                                      </optgroup>
+                                    </select>
+                                    {typeof onAuditionAudioCue === 'function' && (
+                                      <button
+                                        type="button"
+                                        onClick={() => onAuditionAudioCue(action.cueId)}
+                                        disabled={!action.cueId}
+                                        className="px-2 py-1 rounded bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/50 text-cyan-200 text-[10px] font-bold disabled:opacity-40 cursor-pointer flex items-center gap-0.5 shrink-0"
+                                        title="Audition selected sound immediately"
+                                      >
+                                        <span className="material-symbols-outlined text-xs">volume_up</span>
+                                        <span>Test</span>
+                                      </button>
+                                    )}
+                                  </div>
+
+                                  <div className="flex items-center justify-between gap-1.5">
+                                    <select
+                                      value={action.targetUUID || ''}
+                                      onChange={(e) => updateAction({ targetUUID: e.target.value })}
+                                      className="flex-1 bg-neutral-950 border border-neutral-700 rounded px-1.5 py-0.5 text-[10px] text-neutral-300"
+                                      title="Optional 3D object to anchor positional audio"
+                                    >
+                                      <option value="">Spatial Source: Scene (Global)</option>
+                                      {sceneObjects.map((o) => (
+                                        <option key={o.key} value={o.key}>
+                                          Anchor 3D: {o.label}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    {typeof onOpenAudioDock === 'function' && (
+                                      <button
+                                        type="button"
+                                        onClick={onOpenAudioDock}
+                                        className="text-[9px] font-mono text-cyan-400 hover:underline cursor-pointer shrink-0"
+                                      >
+                                        Audio Studio →
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })()}
+
+                            {/* StopAudioCue */}
+                            {action.type === 'StopAudioCue' && (() => {
+                              const projectTracks = Array.isArray(audioConfig?.tracks) ? audioConfig.tracks : [];
+                              return (
+                                <div className="pl-4 flex items-center gap-1.5">
+                                  <span className="text-[10px] text-neutral-400 shrink-0">Stop</span>
+                                  <select
+                                    value={action.cueId || ''}
+                                    onChange={(e) => updateAction({ cueId: e.target.value })}
+                                    className="flex-1 bg-neutral-950 border border-neutral-700 rounded px-1.5 py-1 text-[10px] text-cyan-200"
+                                  >
+                                    <option value="">All Audio Playback</option>
+                                    {projectTracks.map((trk) => (
+                                      <option key={trk.id} value={trk.binding?.interactionCueId || trk.id}>
+                                        Track: {trk.name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                              );
+                            })()}
+
+                            {/* CrossfadeAudioTrack */}
+                            {action.type === 'CrossfadeAudioTrack' && (() => {
+                              const projectTracks = Array.isArray(audioConfig?.tracks) ? audioConfig.tracks : [];
+                              const volPct = Math.round((action.targetVolume ?? 0.8) * 100);
+                              return (
+                                <div className="pl-4 space-y-1">
+                                  <div className="flex items-center gap-1.5">
+                                    <select
+                                      value={action.trackId || ''}
+                                      onChange={(e) => updateAction({ trackId: e.target.value })}
+                                      className="flex-1 bg-neutral-950 border border-cyan-500/40 rounded px-1.5 py-1 text-[10px] text-cyan-200"
+                                    >
+                                      <option value="">
+                                        {projectTracks.length > 0
+                                          ? 'Select project audio track...'
+                                          : 'No tracks yet — add one in Audio Studio'}
+                                      </option>
+                                      {projectTracks.map((trk) => (
+                                        <option key={trk.id} value={trk.id}>
+                                          {trk.name} ({trk.category})
+                                        </option>
+                                      ))}
+                                    </select>
+                                    {projectTracks.length === 0 && typeof onOpenAudioDock === 'function' && (
+                                      <button
+                                        type="button"
+                                        onClick={onOpenAudioDock}
+                                        className="px-2 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/40 text-cyan-200 text-[9px] font-bold cursor-pointer shrink-0"
+                                      >
+                                        + Audio
+                                      </button>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-2">
+                                    <span className="text-[10px] text-neutral-400">Target Vol</span>
+                                    <input
+                                      type="range"
+                                      min="0"
+                                      max="125"
+                                      value={volPct}
+                                      onChange={(e) =>
+                                        updateAction({ targetVolume: Number(e.target.value) / 100 })
+                                      }
+                                      className="flex-1 accent-cyan-400"
+                                    />
+                                    <span className="text-[10px] font-mono text-cyan-300 w-9 text-right">
+                                      {volPct}%
+                                    </span>
+                                  </div>
+                                </div>
+                              );
+                            })()}
+
+                            {/* SetAudioEnergy */}
+                            {action.type === 'SetAudioEnergy' && (() => {
+                              const pct = Math.round((action.level ?? 1.0) * 100);
+                              return (
+                                <div className="pl-4 flex items-center gap-2">
+                                  <span className="text-[10px] text-neutral-400 shrink-0">Energy</span>
+                                  <input
+                                    type="range"
+                                    min="0"
+                                    max="150"
+                                    value={pct}
+                                    onChange={(e) => updateAction({ level: Number(e.target.value) / 100 })}
+                                    className="flex-1 accent-cyan-400"
+                                  />
+                                  <span className="text-[10px] font-mono text-cyan-300 w-10 text-right">
+                                    {pct}%
+                                  </span>
+                                </div>
+                              );
+                            })()}
+
+                            {/* MuteAudioBus */}
+                            {action.type === 'MuteAudioBus' && (
+                              <div className="pl-4 flex items-center gap-1.5">
+                                <span className="text-[10px] text-neutral-400">Master Audio Bus:</span>
+                                <select
+                                  value={action.muted ? 'mute' : 'unmute'}
+                                  onChange={(e) => updateAction({ muted: e.target.value === 'mute' })}
+                                  className="bg-neutral-950 border border-neutral-700 rounded px-2 py-0.5 text-[10px] text-cyan-200"
+                                >
+                                  <option value="mute">Mute All Audio</option>
+                                  <option value="unmute">Unmute All Audio</option>
+                                </select>
                               </div>
                             )}
                           </div>

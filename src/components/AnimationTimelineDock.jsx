@@ -33,9 +33,15 @@ export default function AnimationTimelineDock({
   interactionRules = [],
   interactionSceneObjects = [],
   onConnectClipTrigger,
-  onOpenInteractPanel
+  onOpenInteractPanel,
+  audioConfig = null,
+  audioControllerRef = null,
+  isAudioDockOpen = false,
+  onToggleAudioDock = null
 }) {
   const [dockHeight, setDockHeight] = useState(235);
+  const [syncAudioWithTimeline, setSyncAudioWithTimeline] = useState(true);
+  const [showBeatGrid, setShowBeatGrid] = useState(true);
   const [zoomPxPerSec, setZoomPxPerSec] = useState(140);
   const [expandedTargets, setExpandedTargets] = useState({});
   const [selectedKey, setSelectedKey] = useState(null); // { targetKey, clipId, trackName, keyIndex, time }
@@ -93,6 +99,85 @@ export default function AnimationTimelineDock({
   const playbackSpeed = Number(snapshot?.playbackSpeed ?? 1.0);
   const autoKeyEnabled = Boolean(snapshot?.autoKeyEnabled);
   const targets = useMemo(() => snapshot?.targets || [], [snapshot]);
+
+  const audioTracks = useMemo(
+    () => (Array.isArray(audioConfig?.tracks) ? audioConfig.tracks : []),
+    [audioConfig?.tracks]
+  );
+  const hasAudioScore = Boolean(audioConfig?.enabled && (audioTracks.length > 0 || audioConfig?.bouncedStems?.masterMixUrl));
+  const audioBpm = Math.max(50, Math.min(200, Number(audioConfig?.bpm) || 124));
+
+  const beatGridLines = useMemo(() => {
+    if (!showBeatGrid || !hasAudioScore) return [];
+    const beatSec = 60 / audioBpm;
+    const lines = [];
+    for (let idx = 0; idx * beatSec <= duration + 0.001; idx++) {
+      const t = idx * beatSec;
+      lines.push({
+        time: t,
+        x: TIMELINE_PAD_LEFT + t * zoomPxPerSec,
+        isBar: idx % 4 === 0,
+        barNum: Math.floor(idx / 4) + 1
+      });
+    }
+    return lines;
+  }, [showBeatGrid, hasAudioScore, audioBpm, duration, zoomPxPerSec]);
+
+  const audioLaneHits = useMemo(() => {
+    if (!hasAudioScore || audioTracks.length === 0) return [];
+    const sixteenthSec = 60 / audioBpm / 4;
+    const totalSteps = Math.max(16, Number(audioConfig?.totalSteps) || 16);
+    const loopDur = totalSteps * sixteenthSec;
+    const hits = [];
+    const seen = new Set();
+
+    audioTracks.forEach((trk) => {
+      if (!trk || trk.muted || trk.binding?.mode === 'one_shot_trigger') return;
+      const trkLen = Math.max(4, Number(trk.stepLength) || totalSteps);
+      (trk.steps || []).forEach((st) => {
+        for (let rep = 0; rep * loopDur <= duration; rep++) {
+          const t = rep * loopDur + st.index * sixteenthSec;
+          if (t > duration + 0.001) break;
+          if (st.index >= trkLen) continue;
+          const bucket = `${Math.round(t * 100)}_${trk.category}`;
+          if (seen.has(bucket)) continue;
+          seen.add(bucket);
+          hits.push({
+            id: `${trk.id}_${rep}_${st.index}`,
+            time: t,
+            x: TIMELINE_PAD_LEFT + t * zoomPxPerSec,
+            category: trk.category,
+            trackName: trk.name,
+            trackId: trk.id,
+            velocity: st.velocity ?? 0.85
+          });
+        }
+      });
+    });
+
+    return hits.slice(0, 180);
+  }, [hasAudioScore, audioTracks, audioBpm, audioConfig?.totalSteps, duration, zoomPxPerSec]);
+
+  const handleTimelinePlayToggle = useCallback(() => {
+    const mgr = getActiveManager();
+    if (!mgr) return;
+    const willPlay = !isPlaying;
+    mgr.togglePlay();
+    if (syncAudioWithTimeline && hasAudioScore && audioControllerRef?.current) {
+      if (willPlay) {
+        audioControllerRef.current.play();
+      } else {
+        audioControllerRef.current.pause();
+      }
+    }
+  }, [getActiveManager, isPlaying, syncAudioWithTimeline, hasAudioScore, audioControllerRef]);
+
+  const handleTimelineStop = useCallback(() => {
+    getActiveManager()?.stop();
+    if (syncAudioWithTimeline && audioControllerRef?.current) {
+      audioControllerRef.current.stop();
+    }
+  }, [getActiveManager, syncAudioWithTimeline, audioControllerRef]);
 
   const selectedSceneTarget = useMemo(
     () => (selectedTargetKey ? targets.find((t) => t.targetKey === selectedTargetKey) || null : null),
@@ -464,6 +549,7 @@ export default function AnimationTimelineDock({
   // COLLAPSED COMPACT BAR (Minimized at bottom of viewport)
   // =========================================================================
   if (!isOpen) {
+    if (isAudioDockOpen) return null;
     return (
       <div className="pointer-events-auto absolute bottom-3 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3 py-1.5 rounded-xl bg-neutral-950/92 border border-indigo-500/40 shadow-2xl backdrop-blur-md text-xs text-neutral-200 max-w-[95vw]">
         <button
@@ -481,11 +567,31 @@ export default function AnimationTimelineDock({
           )}
         </button>
 
+        {typeof onToggleAudioDock === 'function' && (
+          <>
+            <div className="w-px h-4 bg-neutral-800" />
+            <button
+              type="button"
+              onClick={() => onToggleAudioDock(true)}
+              className="flex items-center gap-1.5 font-bold text-cyan-300 hover:text-white transition-colors cursor-pointer"
+              title="Open Studio 44 Audio Pane"
+            >
+              <span className="material-symbols-outlined text-base">graphic_eq</span>
+              <span>Audio</span>
+              {audioTracks.length > 0 && (
+                <span className="text-[10px] font-mono px-1.5 py-0.2 rounded-full bg-cyan-500/25 text-cyan-200 border border-cyan-400/40">
+                  {audioTracks.length}
+                </span>
+              )}
+            </button>
+          </>
+        )}
+
         <div className="w-px h-4 bg-neutral-800" />
 
         <button
           type="button"
-          onClick={() => getActiveManager()?.togglePlay()}
+          onClick={handleTimelinePlayToggle}
           className={`w-7 h-7 rounded-lg flex items-center justify-center transition-all cursor-pointer ${
             isPlaying
               ? 'bg-amber-500 text-black shadow-sm'
@@ -500,7 +606,7 @@ export default function AnimationTimelineDock({
 
         <button
           type="button"
-          onClick={() => getActiveManager()?.stop()}
+          onClick={handleTimelineStop}
           className="w-7 h-7 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-neutral-300 flex items-center justify-center cursor-pointer"
           title="Stop & Reset to 0.00s"
         >
@@ -761,7 +867,7 @@ export default function AnimationTimelineDock({
         <div className="flex items-center gap-1">
           <button
             type="button"
-            onClick={() => getActiveManager()?.stop()}
+            onClick={handleTimelineStop}
             className="w-7 h-7 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-neutral-300 flex items-center justify-center cursor-pointer"
             title="Stop & Reset to 0"
           >
@@ -786,7 +892,7 @@ export default function AnimationTimelineDock({
 
           <button
             type="button"
-            onClick={() => getActiveManager()?.togglePlay()}
+            onClick={handleTimelinePlayToggle}
             className={`px-3 h-7 rounded-lg font-bold text-xs flex items-center gap-1 transition-all cursor-pointer ${
               isPlaying
                 ? 'bg-amber-500 hover:bg-amber-400 text-black shadow-md'
@@ -916,6 +1022,39 @@ export default function AnimationTimelineDock({
             <span className={`w-2 h-2 rounded-full ${autoKeyEnabled ? 'bg-rose-500 animate-pulse' : 'bg-neutral-600'}`} />
             <span>Auto-Key</span>
           </button>
+
+          {/* Studio 44 Audio BPM Beat-Grid & Sync Controls */}
+          <button
+            type="button"
+            onClick={() => {
+              setSyncAudioWithTimeline((prev) => !prev);
+              setShowBeatGrid((prev) => !prev);
+            }}
+            className={`px-2 py-1 rounded-lg border text-[10px] font-bold flex items-center gap-1 transition-all cursor-pointer ${
+              syncAudioWithTimeline && hasAudioScore
+                ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200'
+                : 'bg-neutral-950 border-neutral-800 text-neutral-400 hover:text-neutral-200'
+            }`}
+            title="Toggle Studio 44 Audio playback sync & BPM beat grid overlay on timeline"
+          >
+            <span className="material-symbols-outlined text-xs">graphic_eq</span>
+            <span>{audioBpm} BPM</span>
+          </button>
+
+          {typeof onToggleAudioDock === 'function' && (
+            <button
+              type="button"
+              onClick={() => {
+                onToggleOpen?.(false);
+                onToggleAudioDock(true);
+              }}
+              className="px-2 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-200 text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+              title="Open independent Studio 44 Audio pane"
+            >
+              <span className="material-symbols-outlined text-xs">library_music</span>
+              <span>Audio Pane</span>
+            </button>
+          )}
 
           {selectedKey && (
             <button
@@ -1325,6 +1464,36 @@ export default function AnimationTimelineDock({
             }}
             className="flex-1 overflow-y-auto divide-y divide-neutral-900"
           >
+            {/* Studio 44 Audio Score Lane (Outliner Header) */}
+            {hasAudioScore && (
+              <div className="h-8 px-2 flex items-center justify-between gap-1 bg-cyan-950/35 border-l-2 border-l-cyan-400 text-xs">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="material-symbols-outlined text-xs text-cyan-400 shrink-0">
+                    graphic_eq
+                  </span>
+                  <span className="truncate font-semibold text-cyan-200">
+                    {audioConfig?.projectTitle || 'Audio Score'}
+                  </span>
+                  <span className="text-[9px] font-mono px-1 rounded bg-cyan-500/20 text-cyan-200 shrink-0">
+                    {audioBpm} BPM
+                  </span>
+                </div>
+                {typeof onToggleAudioDock === 'function' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onToggleOpen?.(false);
+                      onToggleAudioDock(true);
+                    }}
+                    className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-cyan-500/20 hover:bg-cyan-500/35 text-cyan-200 cursor-pointer shrink-0"
+                    title="Edit audio score in independent Studio 44 Audio pane"
+                  >
+                    Edit
+                  </button>
+                )}
+              </div>
+            )}
+
             {visibleTargets.length === 0 ? (
               <div className="p-3 text-[11px] text-neutral-400 text-center space-y-2">
                 <p className="leading-snug text-neutral-400">
@@ -1677,6 +1846,17 @@ export default function AnimationTimelineDock({
                 />
               ))}
 
+              {/* BPM Beat & Bar Grid Lines synced with Studio 44 Audio */}
+              {beatGridLines.map((bl, idx) => (
+                <div
+                  key={`beat_${idx}`}
+                  style={{ left: `${bl.x}px` }}
+                  className={`absolute top-0 bottom-0 w-px pointer-events-none ${
+                    bl.isBar ? 'bg-cyan-400/25' : 'bg-cyan-500/10'
+                  }`}
+                />
+              ))}
+
               {/* Vertical Playhead Needle + 12px wide draggable grab strip */}
               <div
                 ref={playheadNeedleRef}
@@ -1686,6 +1866,42 @@ export default function AnimationTimelineDock({
               >
                 <div className="w-0.5 h-full bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.9)] pointer-events-none" />
               </div>
+
+              {/* Studio 44 Audio Score Lane (Dope Sheet Beat/Cue Visualization) */}
+              {hasAudioScore && (
+                <div className="h-8 border-b border-cyan-500/20 bg-cyan-950/20 relative">
+                  <div
+                    style={{
+                      left: `${TIMELINE_PAD_LEFT}px`,
+                      width: `${Math.max(24, duration * zoomPxPerSec)}px`
+                    }}
+                    className="absolute top-1 bottom-1 rounded bg-cyan-500/10 border border-cyan-500/25 pointer-events-none"
+                  />
+                  {audioLaneHits.map((hit) => (
+                    <button
+                      key={hit.id}
+                      type="button"
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        getActiveManager()?.seek(hit.time);
+                        audioControllerRef?.current?.triggerCue?.(hit.trackId);
+                      }}
+                      style={{
+                        left: `${hit.x}px`,
+                        height: `${Math.max(8, Math.round(hit.velocity * 18))}px`
+                      }}
+                      className={`absolute bottom-1.5 -translate-x-1/2 w-1.5 rounded-sm z-20 cursor-pointer transition-transform hover:scale-125 ${
+                        hit.category === 'drums'
+                          ? 'bg-amber-400/85 hover:bg-white'
+                          : hit.category === 'soundscape'
+                          ? 'bg-cyan-400/85 hover:bg-white'
+                          : 'bg-purple-400/85 hover:bg-white'
+                      }`}
+                      title={`${hit.trackName} @ ${hit.time.toFixed(2)}s (Click to jump & audition)`}
+                    />
+                  ))}
+                </div>
+              )}
 
               {visibleTargets.map((target) => {
                 const isExpanded = expandedTargets[target.targetKey] !== false;
