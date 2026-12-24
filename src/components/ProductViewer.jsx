@@ -1,5 +1,5 @@
 /* eslint-disable react/no-unknown-property, react/prop-types */
-import React, { useEffect, useRef, useState, useMemo } from 'react';
+import { useEffect, useRef, useState, useMemo } from 'react';
 import * as THREE from 'three';
 import { Canvas, useThree, useFrame } from '@react-three/fiber';
 import { OrbitControls, Html } from '@react-three/drei';
@@ -670,13 +670,118 @@ function SceneContent({
   iframeRef,
   isMuted,
   onAnimationManagerReady,
-  onAnimationSnapshot
+  onAnimationSnapshot,
+  stagePreset = 'studio-dark',
+  cameraBookmark = null,
+  previewRequest = null
 }) {
   const { camera, gl, scene } = useThree();
+  const camTransitionRef = useRef(null);
+
+  const stagePresetConfig = useMemo(() => {
+    switch (stagePreset) {
+      case 'runway-rim':
+        return {
+          bg: '#070a14',
+          ambientMult: 0.65,
+          dir1Mult: 0.9,
+          dir2Mult: 1.15,
+          rimMult: 2.35,
+          rimColorOverride: '#38bdf8',
+          gridColors: [0x0ea5e9, 0x1e1b4b],
+          showShadowDisc: false
+        };
+      case 'daylight':
+        return {
+          bg: '#e6ebf2',
+          ambientMult: 1.35,
+          dir1Mult: 1.25,
+          dir2Mult: 1.1,
+          rimMult: 0.55,
+          rimColorOverride: '#ffffff',
+          gridColors: [0x94a3b8, 0xcbd5e1],
+          showShadowDisc: false
+        };
+      case 'ar-shadow':
+        return {
+          bg: '#dde4ec',
+          ambientMult: 1.2,
+          dir1Mult: 1.05,
+          dir2Mult: 0.9,
+          rimMult: 0.45,
+          rimColorOverride: '#e2e8f0',
+          gridColors: null,
+          showShadowDisc: true
+        };
+      case 'studio-dark':
+      default:
+        return {
+          bg: '#0d1117',
+          ambientMult: 1,
+          dir1Mult: 1,
+          dir2Mult: 1,
+          rimMult: 1,
+          rimColorOverride: null,
+          gridColors: [0x312e81, 0x1e293b],
+          showShadowDisc: false
+        };
+    }
+  }, [stagePreset]);
 
   useEffect(() => {
     cameraRef.current = camera;
   }, [camera, cameraRef]);
+
+  // Cancel any active camera bookmark lerp immediately when the user manually orbits/zooms
+  useEffect(() => {
+    const controls = controlsRef.current;
+    if (!controls || typeof controls.addEventListener !== 'function') return undefined;
+    const cancelTransition = () => {
+      camTransitionRef.current = null;
+    };
+    controls.addEventListener('start', cancelTransition);
+    return () => {
+      controls.removeEventListener('start', cancelTransition);
+      camTransitionRef.current = null;
+    };
+  }, [controlsRef]);
+
+  // Smooth camera bookmark transitions (Front / Detail / Back / Reset)
+  useEffect(() => {
+    if (!cameraBookmark || !cameraBookmark.angle) return undefined;
+
+    const maxDim = modelBoundingData?.maxDim || 1.5;
+    const center = modelBoundingData?.center || new THREE.Vector3(0, 0, 0);
+    const cX = center.x || 0;
+    const cY = center.y || 0;
+    const cZ = center.z || 0;
+    const fovRad = (camera.fov || 45) * (Math.PI / 180);
+    const dist = Math.max(Math.abs(maxDim / 2 / Math.tan(fovRad / 2)) * 1.5, 1.0);
+
+    let targetPos = defaultCamPosRef.current.clone();
+    let targetLook = new THREE.Vector3(cX, cY, cZ);
+
+    if (cameraBookmark.angle === 'front') {
+      targetPos = new THREE.Vector3(cX, cY + maxDim * 0.12, cZ + dist);
+    } else if (cameraBookmark.angle === 'detail') {
+      targetPos = new THREE.Vector3(cX + maxDim * 0.18, cY + maxDim * 0.18, cZ + dist * 0.52);
+      targetLook = new THREE.Vector3(cX, cY + maxDim * 0.08, cZ);
+    } else if (cameraBookmark.angle === 'back') {
+      targetPos = new THREE.Vector3(cX, cY + maxDim * 0.12, cZ - dist);
+    } else if (cameraBookmark.angle === 'reset') {
+      targetPos = defaultCamPosRef.current.clone();
+      targetLook = new THREE.Vector3(cX, cY, cZ);
+    }
+
+    camTransitionRef.current = {
+      targetPos,
+      targetLook
+    };
+
+    return () => {
+      camTransitionRef.current = null;
+    };
+  }, [cameraBookmark, modelBoundingData, camera, defaultCamPosRef]);
 
   // Dynamically frame camera to fit the loaded 3D asset dimensions
   useEffect(() => {
@@ -961,7 +1066,6 @@ function SceneContent({
 
   // Custom Multi-Source Lighting
   const customLights = normCfg?.customLights || [];
-  const hasCustomLights = Array.isArray(customLights) && customLights.some((l) => l && l.visible !== false);
   const customLightsGroup = useMemo(() => {
     if (!Array.isArray(customLights) || customLights.length === 0) return null;
     return createCustomLightsGroup(customLights, THREE, { showVisualBulb: false });
@@ -1661,7 +1765,7 @@ function SceneContent({
       interactionRuntimeRef.current = null;
     }
 
-    if (previewPolicy.hasEnabledRules) {
+    if (previewPolicy.hasInteractions) {
       const runtime = new InteractionRuntime({
         THREE_LIB: THREE,
         resolveObject: resolvePreviewObject,
@@ -1756,8 +1860,90 @@ function SceneContent({
     particleInstance
   ]);
 
+  // Read-only Interaction State & Clip Peek handler (never mutates saved batch config)
+  useEffect(() => {
+    if (!previewRequest || !previewRequest.type) return;
+    const mgr = animManagerRef.current;
+    const runtime = interactionRuntimeRef.current;
+
+    try {
+      if (previewRequest.type === 'reset') {
+        if (runtime?.isPlaying && runtime.activeObjectStates) {
+          runtime.activeObjectStates.forEach((_, targetKey) => {
+            runtime._executeAction(
+              { type: 'SetState', targetUUID: targetKey, stateId: 'default', duration: 0.35 },
+              { targetObjectUUID: targetKey },
+              0
+            );
+          });
+        }
+        if (mgr && typeof mgr.reset === 'function') {
+          mgr.reset();
+        }
+        return;
+      }
+
+      if (previewRequest.type === 'state' && runtime?.isPlaying) {
+        const targetUUID = previewRequest.targetKey || 'scene';
+        runtime._executeAction(
+          {
+            type: 'SetState',
+            targetUUID,
+            stateId: previewRequest.id,
+            duration: 0.45
+          },
+          { targetObjectUUID: targetUUID },
+          0
+        );
+        return;
+      }
+
+      if (previewRequest.type === 'clip') {
+        if (runtime?.isPlaying && runtime.animationBridge) {
+          runtime.animationBridge.play({
+            targetKey: previewRequest.targetKey || 'scene',
+            clipName: previewRequest.clipName || '',
+            mode: 'play',
+            loop: 'once',
+            speed: 1
+          });
+        } else if (mgr) {
+          if (previewRequest.targetKey && mgr.targets?.has(previewRequest.targetKey)) {
+            const entry = mgr.targets.get(previewRequest.targetKey);
+            if (entry && Array.isArray(entry.clips) && previewRequest.clipName) {
+              entry.clips.forEach((c) => {
+                c.enabled = c.name === previewRequest.clipName;
+              });
+            }
+          }
+          mgr.__userPausedPreview = false;
+          if (typeof mgr.reset === 'function') mgr.reset();
+          if (typeof mgr.play === 'function') mgr.play();
+        }
+      }
+    } catch (peekErr) {
+      console.warn('[ProductViewer] Read-only preview notice:', peekErr);
+    }
+  }, [previewRequest]);
+
   useFrame((state, delta) => {
     const dt = Math.min(delta, 0.1);
+    if (camTransitionRef.current && controlsRef.current) {
+      const { targetPos, targetLook } = camTransitionRef.current;
+      const alpha = Math.min(1, dt * 6.5);
+      camera.position.lerp(targetPos, alpha);
+      controlsRef.current.target.lerp(targetLook, alpha);
+      controlsRef.current.update();
+      if (
+        camera.position.distanceTo(targetPos) < 0.005 &&
+        controlsRef.current.target.distanceTo(targetLook) < 0.005
+      ) {
+        camera.position.copy(targetPos);
+        controlsRef.current.target.copy(targetLook);
+        controlsRef.current.update();
+        camTransitionRef.current = null;
+      }
+    }
     const animMgr = animManagerRef.current;
     if (animMgr) {
       animMgr.update(dt);
@@ -1852,7 +2038,7 @@ function SceneContent({
 
   return (
     <>
-      <color attach="background" args={['#0d1117']} />
+      <color attach="background" args={[stagePresetConfig.bg]} />
       {effectiveFogDensity > 0 && (
         <fogExp2 attach="fog" args={[effectiveFogColor, effectiveFogDensity]} />
       )}
@@ -1861,36 +2047,36 @@ function SceneContent({
       <ambientLight
         color={normCfg.ambientColor || 0xffffff}
         intensity={
-          normCfg.ambientIntensity !== undefined
+          (normCfg.ambientIntensity !== undefined
             ? Number(normCfg.ambientIntensity)
-            : 2.2
+            : 2.2) * stagePresetConfig.ambientMult
         }
       />
       <directionalLight
         position={dir1Pos}
         color={normCfg.dir1Color || 0xffffff}
         intensity={
-          normCfg.dir1Intensity !== undefined
+          (normCfg.dir1Intensity !== undefined
             ? Number(normCfg.dir1Intensity)
-            : 2.5
+            : 2.5) * stagePresetConfig.dir1Mult
         }
       />
       <directionalLight
         position={dir2Pos}
         color={normCfg.dir2Color || 0xffffff}
         intensity={
-          normCfg.dir2Intensity !== undefined
+          (normCfg.dir2Intensity !== undefined
             ? Number(normCfg.dir2Intensity)
-            : 1.2
+            : 1.2) * stagePresetConfig.dir2Mult
         }
       />
       <directionalLight
         position={rimPos}
-        color={normCfg.rimColor || 0x818cf8}
+        color={stagePresetConfig.rimColorOverride || normCfg.rimColor || 0x818cf8}
         intensity={
-          normCfg.rimIntensity !== undefined
+          (normCfg.rimIntensity !== undefined
             ? Number(normCfg.rimIntensity)
-            : 1.0
+            : 1.0) * stagePresetConfig.rimMult
         }
       />
 
@@ -1899,8 +2085,19 @@ function SceneContent({
         <primitive object={customLightsGroup} />
       )}
 
-      {/* Floor Grid */}
-      <gridHelper args={[4, 16, 0x312e81, 0x1e293b]} position={[0, gridY, 0]} />
+      {/* Floor Grid or Soft Neutral AR Ground Shadow Disc */}
+      {stagePresetConfig.gridColors && (
+        <gridHelper
+          args={[4, 16, stagePresetConfig.gridColors[0], stagePresetConfig.gridColors[1]]}
+          position={[0, gridY, 0]}
+        />
+      )}
+      {stagePresetConfig.showShadowDisc && (
+        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, gridY + 0.01, 0]}>
+          <circleGeometry args={[Math.max(1.1, (modelBoundingData?.maxDim || 1.2) * 0.95), 48]} />
+          <meshBasicMaterial color="#0f172a" transparent opacity={0.14} depthWrite={false} />
+        </mesh>
+      )}
 
       {/* Declarative OrbitControls */}
       <OrbitControls
@@ -1974,14 +2171,22 @@ export default function ProductViewer({
   videoUrl,
   config = {},
   assetName = '3D Digital Asset',
-  assetId = ''
+  assetId = '',
+  stagePreset = 'studio-dark',
+  cameraBookmark = null,
+  previewRequest = null,
+  posterUrl = '',
+  onModelReady = null,
+  onViewerWarning = null
 }) {
   const [loading, setLoading] = useState(true);
+  const [showDelayedSpinner, setShowDelayedSpinner] = useState(false);
   const [loadingProgress, setLoadingProgress] = useState(0);
   const [loadError, setLoadError] = useState(null);
   const [webglUnavailable, setWebglUnavailable] = useState(() => !isWebGLAvailable());
-  const [autoRotate, setAutoRotate] = useState(false);
-  const [isWireframe, setIsWireframe] = useState(false);
+  const [canvasRetryKey, setCanvasRetryKey] = useState(0);
+  const autoRotate = false;
+  const isWireframe = false;
   const [meshCount, setMeshCount] = useState(0);
   const [isMuted, setIsMuted] = useState(true);
   const [showPip, setShowPip] = useState(false);
@@ -2012,41 +2217,28 @@ export default function ProductViewer({
   const videoElRef = useRef(null);
   const videoTextureRef = useRef(null);
   const iframeRef = useRef(null);
+  const loadStartTimeRef = useRef(0);
 
-  // Toggle Auto-Rotate
-  const toggleAutoRotate = () => {
-    setAutoRotate((prev) => !prev);
-  };
-
-  // Reset Camera View
-  const resetCamera = () => {
-    if (controlsRef.current && cameraRef.current) {
-      controlsRef.current.reset();
-      cameraRef.current.position.copy(defaultCamPosRef.current);
-      controlsRef.current.target.set(0, 0, 0);
-      controlsRef.current.update();
+  // Delay showing the loading indicator (~400ms) so cached/fast models appear smoothly over the poster
+  useEffect(() => {
+    if (!loading) {
+      setShowDelayedSpinner(false);
+      return undefined;
     }
-  };
+    const timerId = setTimeout(() => {
+      setShowDelayedSpinner(true);
+    }, 400);
+    return () => clearTimeout(timerId);
+  }, [loading]);
 
-  // Toggle Wireframe across model
-  const toggleWireframe = () => {
-    setIsWireframe((prev) => {
-      const next = !prev;
-      if (modelRef.current) {
-        modelRef.current.traverse((node) => {
-          if (node.isMesh && node.material) {
-            if (Array.isArray(node.material)) {
-              node.material.forEach((m) => {
-                m.wireframe = next;
-              });
-            } else {
-              node.material.wireframe = next;
-            }
-          }
-        });
-      }
-      return next;
-    });
+  const handleRetryWebGL = () => {
+    if (isWebGLAvailable()) {
+      setLoadError(null);
+      setWebglUnavailable(false);
+      setCanvasRetryKey((k) => k + 1);
+    } else {
+      window.location.reload();
+    }
   };
 
   // Toggle Audio Mute / Unmute
@@ -2195,6 +2387,7 @@ export default function ProductViewer({
     setLoading(true);
     setLoadingProgress(0);
     setLoadError(null);
+    loadStartTimeRef.current = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
     const dracoLoader = new DRACOLoader();
     dracoLoader.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.6/');
@@ -2335,6 +2528,11 @@ export default function ProductViewer({
         setModelBoundingData({ center: framedCenter, size: framedSize, maxDim: framedMaxDim, box: framedBox });
         setMeshCount(totalMeshes);
         setLoading(false);
+        if (typeof onModelReady === 'function') {
+          const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+          const durationMs = Math.max(0, Math.round(now - (loadStartTimeRef.current || now)));
+          onModelReady({ durationMs, meshCount: totalMeshes, assetId });
+        }
       },
       (xhr) => {
         if (xhr.lengthComputable && isMounted) {
@@ -2345,10 +2543,14 @@ export default function ProductViewer({
       (error) => {
         console.error('Error loading 3D model in ProductViewer:', error);
         if (isMounted) {
-          setLoadError('Could not load 3D GLB model. Displaying stylized preview.');
+          const msg = 'Could not load 3D GLB model. Displaying stylized preview.';
+          setLoadError(msg);
           setLoading(false);
           setModelGroup(null);
           setMeshCount(1);
+          if (typeof onViewerWarning === 'function') {
+            onViewerWarning(msg);
+          }
         }
       }
     );
@@ -2396,8 +2598,17 @@ export default function ProductViewer({
       {/* React Three Fiber Canvas */}
       {!webglUnavailable ? (
         <div className="w-full h-full cursor-grab active:cursor-grabbing relative">
-          <WebGLErrorBoundary onError={() => setWebglUnavailable(true)}>
+          <WebGLErrorBoundary
+            key={canvasRetryKey}
+            onError={() => {
+              setWebglUnavailable(true);
+              if (typeof onViewerWarning === 'function') {
+                onViewerWarning('WebGL error boundary intercepted a rendering error.');
+              }
+            }}
+          >
             <Canvas
+              key={canvasRetryKey}
               gl={{ antialias: true, alpha: true, stencil: true, powerPreference: 'default' }}
               camera={{ fov: 45, near: 0.05, far: 100, position: [0, 1.2, 2.5] }}
               onCreated={({ gl }) => {
@@ -2409,12 +2620,16 @@ export default function ProductViewer({
                 const handleContextLost = (event) => {
                   event.preventDefault();
                   setWebglUnavailable(true);
-                  setLoadError(
-                    'WebGL graphics context was temporarily lost. Waiting for browser restoration...'
-                  );
+                  const msg = 'WebGL graphics context was temporarily lost. Click retry to restore the interactive preview.';
+                  setLoadError(msg);
+                  if (typeof onViewerWarning === 'function') {
+                    onViewerWarning(msg);
+                  }
                 };
                 const handleContextRestored = () => {
-                  console.info('[ProductViewer] WebGL context successfully restored.');
+                  if (import.meta.env?.DEV) {
+                    console.info('[ProductViewer] WebGL context successfully restored.');
+                  }
                   setWebglUnavailable(false);
                   setLoadError(null);
                 };
@@ -2440,6 +2655,9 @@ export default function ProductViewer({
                 isMuted={isMuted}
                 onAnimationManagerReady={setAnimManager}
                 onAnimationSnapshot={setAnimSnapshot}
+                stagePreset={stagePreset}
+                cameraBookmark={cameraBookmark}
+                previewRequest={previewRequest}
               />
             </Canvas>
           </WebGLErrorBoundary>
@@ -2593,48 +2811,67 @@ export default function ProductViewer({
         </div>
       )}
 
-      {/* Loading Overlay */}
-      {loading && (
-        <div className="absolute inset-0 bg-black/80 backdrop-blur-sm flex flex-col items-center justify-center z-30 space-y-4">
-          <div className="w-12 h-12 border-3 border-indigo-500/30 border-t-indigo-400 rounded-full animate-spin"></div>
-          <div className="flex flex-col items-center gap-1">
-            <span className="text-xs font-mono font-bold tracking-widest text-indigo-300 uppercase">
-              Loading 3D Canvas
-            </span>
-            <span className="text-[11px] font-mono text-neutral-400">
-              {loadingProgress > 0 ? `${loadingProgress}%` : 'Parsing Geometry & Textures...'}
-            </span>
-          </div>
-          {loadingProgress > 0 && (
-            <div className="w-48 h-1 bg-neutral-800 rounded-full overflow-hidden">
-              <div
-                className="h-full bg-gradient-to-r from-cyan-500 to-indigo-500 transition-all duration-300"
-                style={{ width: `${loadingProgress}%` }}
-              ></div>
+      {/* Immediate Poster Frame while .glb streams in; spinner appears only after ~400ms */}
+      {loading && !webglUnavailable && (
+        <div className="absolute inset-0 bg-[#0b101c]/85 backdrop-blur-xs flex flex-col items-center justify-center z-30">
+          {posterUrl && (
+            <img
+              src={posterUrl}
+              alt={assetName}
+              className="absolute inset-0 w-full h-full object-contain p-8 opacity-90 pointer-events-none select-none"
+            />
+          )}
+          {showDelayedSpinner && (
+            <div className="relative z-10 flex flex-col items-center gap-3 px-5 py-4 rounded-2xl bg-black/75 border border-white/10 backdrop-blur-md shadow-2xl">
+              <div className="w-9 h-9 border-2 border-cyan-500/30 border-t-cyan-400 rounded-full animate-spin"></div>
+              <div className="flex flex-col items-center gap-0.5">
+                <span className="text-[11px] font-mono font-bold tracking-widest text-cyan-300 uppercase">
+                  Preparing 3D Preview
+                </span>
+                <span className="text-[10px] font-mono text-neutral-300">
+                  {loadingProgress > 0 ? `${loadingProgress}%` : 'Streaming Geometry & Finishes...'}
+                </span>
+              </div>
+              {loadingProgress > 0 && (
+                <div className="w-40 h-1 bg-neutral-800 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-gradient-to-r from-cyan-500 to-indigo-500 transition-all duration-300"
+                    style={{ width: `${loadingProgress}%` }}
+                  ></div>
+                </div>
+              )}
             </div>
           )}
         </div>
       )}
 
-      {/* WebGL Context Unavailable Fallback Screen */}
+      {/* WebGL Context Unavailable Fallback Screen (Static Poster + Retry 3D Preview) */}
       {webglUnavailable && (
         <div className="absolute inset-0 flex flex-col items-center justify-center p-6 bg-slate-950/95 backdrop-blur-md z-40 text-center">
-          <div className="w-14 h-14 rounded-full bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center mb-4 text-cyan-400 shadow-lg">
-            <span className="material-symbols-outlined text-3xl">view_in_ar</span>
-          </div>
-          <h4 className="text-base font-bold text-white uppercase tracking-wider mb-2">
-            3D Graphics Context Reset Required
+          {posterUrl ? (
+            <img
+              src={posterUrl}
+              alt={assetName}
+              className="w-44 h-44 sm:w-56 sm:h-56 object-contain mb-4 rounded-2xl border border-white/10 bg-black/40 p-3 shadow-2xl"
+            />
+          ) : (
+            <div className="w-14 h-14 rounded-full bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center mb-4 text-cyan-400 shadow-lg">
+              <span className="material-symbols-outlined text-3xl">view_in_ar</span>
+            </div>
+          )}
+          <h4 className="text-base font-bold text-white uppercase tracking-wider mb-1.5">
+            Interactive 3D Preview Paused
           </h4>
-          <p className="text-xs text-neutral-400 max-w-sm mb-6 leading-relaxed font-mono">
-            Your browser temporarily paused WebGL graphics resources after multiple 3D scene transitions. Reloading the page will restore the interactive 3D viewer.
+          <p className="text-xs text-neutral-400 max-w-sm mb-5 leading-relaxed font-mono">
+            Your browser temporarily paused 3D graphics resources. Click below to restore the interactive preview.
           </p>
           <button
             type="button"
-            onClick={() => window.location.reload()}
+            onClick={handleRetryWebGL}
             className="px-5 py-2.5 bg-gradient-to-r from-cyan-500 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-mono text-xs font-bold rounded-lg uppercase tracking-wider transition-all cursor-pointer shadow-lg hover:shadow-cyan-500/25 active:scale-95 flex items-center gap-2"
           >
             <span className="material-symbols-outlined text-sm">refresh</span>
-            Reload Page
+            Retry 3D Preview
           </button>
         </div>
       )}
