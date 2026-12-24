@@ -14,6 +14,7 @@ import {
   getGroupIdFromKey,
   resolveTargetObjectInScene
 } from '../interactions';
+import { AudioRuntimeEngine } from '../audio';
 import { useAuth } from '../context/AuthContext';
 import { isYouTubeShortUrl, resolveSceneVideoTargets, getVideoTargetMaterialSlots } from '../utils/aframe-components';
 import { registerSurfaceScatterComponent } from '../utils/surfaceScatter';
@@ -54,6 +55,9 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
   const [mediaMuted, setMediaMuted] = useState(false);
   const [liveRiggingConfig, setLiveRiggingConfig] = useState(null);
   const arArmatureManagerRef = useRef(null);
+  const [liveAudioConfig, setLiveAudioConfig] = useState(null);
+  const arAudioRuntimeRef = useRef(null);
+  const arAudioRafRef = useRef(null);
 
   // Real-Time Batch Lighting, Fog, Particles & Scene Synchronization
   // Automatically syncs newly added or modified lights/effects when saved from ARTest or another admin session
@@ -115,6 +119,13 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
       if (incomingInteractions && typeof incomingInteractions === 'object') {
         setLiveInteractionsGraph((prev) =>
           JSON.stringify(prev) !== JSON.stringify(incomingInteractions) ? incomingInteractions : prev
+        );
+      }
+
+      const incomingAudio = bData.audioConfig || bData.ar_config?.audioConfig || null;
+      if (incomingAudio && typeof incomingAudio === 'object') {
+        setLiveAudioConfig((prev) =>
+          JSON.stringify(prev) !== JSON.stringify(incomingAudio) ? incomingAudio : prev
         );
       }
 
@@ -434,6 +445,82 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
     };
   }, [liveRiggingConfig, liveInteractionsGraph, arData, arAnimManager, cameraEnabled, forceShowModel, trackingStatus]);
 
+  // Run the Studio 44 Audio Runtime Engine in ARExperience (synced with MindAR targetFound/targetLost & floating mute button)
+  useEffect(() => {
+    const activeAudio =
+      liveAudioConfig ||
+      arData?.config?.audioConfig ||
+      arData?.audioConfig ||
+      arData?.ar_config?.audioConfig ||
+      null;
+
+    if (arAudioRafRef.current) {
+      cancelAnimationFrame(arAudioRafRef.current);
+      arAudioRafRef.current = null;
+    }
+    if (arAudioRuntimeRef.current) {
+      arAudioRuntimeRef.current.dispose();
+      arAudioRuntimeRef.current = null;
+    }
+
+    if (!activeAudio || !activeAudio.enabled) {
+      return undefined;
+    }
+
+    const runtime = new AudioRuntimeEngine(activeAudio, {
+      THREE_LIB: THREE,
+      startMuted: mediaMuted,
+      syncGlobalMute: true,
+      getCamera: () => {
+        const sceneEl = sceneRef.current || document.querySelector('a-scene');
+        return sceneEl?.camera || document.getElementById('experience-camera')?.getObject3D?.('camera') || null;
+      },
+      resolveTarget: (targetKey) => {
+        const sceneEl = sceneRef.current || document.querySelector('a-scene');
+        const scopeId = forceShowModel && cameraEnabled
+          ? 'force-preview-anchor'
+          : (cameraEnabled ? 'target-entity' : 'preview-anchor');
+        const scopeEl = document.getElementById(scopeId) || sceneEl;
+        const animMgr =
+          document.getElementById('ar-animation-system-experience')?.components?.['ar-animation-system']?.manager ||
+          arAnimManagerRef.current ||
+          null;
+        return resolveTargetObjectInScene(targetKey, { animMgr, scopeEl, sceneRoot: sceneEl?.object3D || null });
+      }
+    });
+
+    if (!runtime.hasPlayableAudio()) {
+      runtime.dispose();
+      return undefined;
+    }
+
+    arAudioRuntimeRef.current = runtime;
+
+    // If marker is already detected or we're in 3D preview mode, start immediately
+    if (trackingStatus === 'DETECTED' || !cameraEnabled || forceShowModel) {
+      runtime.onTargetFound();
+    }
+
+    const tickAudio = () => {
+      if (arAudioRuntimeRef.current === runtime) {
+        runtime.update();
+        arAudioRafRef.current = requestAnimationFrame(tickAudio);
+      }
+    };
+    arAudioRafRef.current = requestAnimationFrame(tickAudio);
+
+    return () => {
+      if (arAudioRafRef.current) {
+        cancelAnimationFrame(arAudioRafRef.current);
+        arAudioRafRef.current = null;
+      }
+      if (arAudioRuntimeRef.current === runtime) {
+        runtime.dispose();
+        arAudioRuntimeRef.current = null;
+      }
+    };
+  }, [liveAudioConfig, arData, cameraEnabled, forceShowModel, trackingStatus, mediaMuted]);
+
   // Run the Interactive State & Trigger Runtime in ARExperience (activates on marker lock or 3D preview)
   useEffect(() => {
     const activeInteractions =
@@ -537,7 +624,8 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
           document.getElementById('ar-animation-system-experience')?.components?.['ar-animation-system']?.manager ||
           arAnimManagerRef.current ||
           null,
-        getArmatureManager: () => arArmatureManagerRef.current
+        getArmatureManager: () => arArmatureManagerRef.current,
+        getAudioEngine: () => arAudioRuntimeRef.current
       });
 
       arInteractionRuntimeRef.current = runtime;
@@ -1741,6 +1829,10 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
         if (animComp && typeof animComp.onTargetFound === 'function') {
           animComp.onTargetFound();
         }
+        // Fade in Studio 44 spatial audio on marker lock
+        if (arAudioRuntimeRef.current) {
+          arAudioRuntimeRef.current.onTargetFound();
+        }
       };
       Promise.resolve().then(syncLightsOnLock);
       requestAnimationFrame(syncLightsOnLock);
@@ -1801,6 +1893,9 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
           }
         }
       });
+      if (arAudioRuntimeRef.current) {
+        arAudioRuntimeRef.current.onTargetLost();
+      }
     };
 
     const onModelLoad = () => {
@@ -2243,6 +2338,9 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
       scene.dispatchEvent(new CustomEvent('set-video-mute', { detail: { muted: nextMuted } }));
     }
     window.dispatchEvent(new CustomEvent('starwear-set-video-mute', { detail: { muted: nextMuted } }));
+    if (arAudioRuntimeRef.current) {
+      arAudioRuntimeRef.current.setMuted(nextMuted);
+    }
     document.querySelectorAll('iframe').forEach((ifr) => {
       try {
         ifr.contentWindow?.postMessage(

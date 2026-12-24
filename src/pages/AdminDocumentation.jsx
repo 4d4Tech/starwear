@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import { useState, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 
 const DOC_SECTIONS = [
@@ -81,6 +81,14 @@ const DOC_SECTIONS = [
     badge: 'GUIDE',
     badgeColor: 'bg-orange-100 text-orange-950 border-orange-300 dark:bg-orange-950/80 dark:text-orange-200 dark:border-orange-700/60 font-bold',
     summary: 'Solutions to camera permission denials, jitter, fabric glare, and mobile browser quirks.'
+  },
+  {
+    id: 'audio-studio',
+    title: '11. Audio Design Engine (Studio 44 Audio)',
+    icon: 'graphic_eq',
+    badge: 'STUDIO 44',
+    badgeColor: 'bg-cyan-100 text-cyan-950 border-cyan-300 dark:bg-cyan-950/80 dark:text-cyan-200 dark:border-cyan-700/60 font-bold',
+    summary: 'Procedural Web Audio synthesizer, 66+ sound & cadence presets, 3D spatial anchoring, WAV stem bouncing, and API-first controller.'
   }
 ];
 
@@ -147,7 +155,67 @@ window.dispatchEvent(
 // Listen to audio status changes emitted by ARExperience
 window.addEventListener('starwear-video-mute-status', (e) => {
   console.log('Video audio is now:', e.detail.muted ? 'MUTED' : 'UNMUTED');
-});`
+});`,
+  audioStudioSchema: `{
+  "schema": "starwear-ar-audio/v2",
+  "enabled": true,
+  "projectTitle": "Obsidian Runway Soundscape",
+  "bpm": 124,
+  "swing": 0.12,
+  "loop": true,
+  "totalSteps": 16,
+  "key": "C",
+  "scale": "minor",
+  "masterVolume": 0.82,
+  "masterFx": {
+    "reverbMix": 0.25,
+    "delayMix": 0.15,
+    "delayFeedback": 0.35,
+    "delayDivision": "8n",
+    "compressorEnabled": true,
+    "limiterThresholdDb": -1.5
+  },
+  "lifecycle": {
+    "onTargetFound": { "action": "fadeInAndPlay", "durationMs": 600 },
+    "onTargetLost": { "action": "fadeOutAndPause", "durationMs": 800 },
+    "autoPlayInPreview": false
+  },
+  "reactiveBindings": [
+    {
+      "id": "react_1",
+      "band": "bass",
+      "threshold": 0.65,
+      "smoothing": 0.8,
+      "targetId": "scatter_1",
+      "property": "emissiveIntensity",
+      "min": 0.2,
+      "max": 2.4
+    }
+  ],
+  "bouncedStems": {
+    "masterMixUrl": "https://.../batches/{batchId}/audio/master-loop.wav",
+    "manifestUrl": "https://.../batches/{batchId}/audio/audio-manifest.json",
+    "bouncedAt": "2026-12-24T16:30:00.000Z",
+    "durationSec": 7.74
+  },
+  "tracks": []
+}`,
+  audioControllerApi: `// Headless API-First Contract (src/audio/AudioEngineController.js)
+// Prepared for upcoming window.StarWeAR.audio / arSceneApi.js exposure
+controller.getConfig()
+controller.loadConfig(audioConfigJson)
+controller.setTransport({ bpm, swing, loop, totalSteps, masterVolume })
+controller.play() / controller.pause() / controller.stop()
+controller.addTrack({ presetId, name, category, customSampleUrl })
+controller.updateTrack(trackId, patch)
+controller.removeTrack(trackId)
+controller.toggleStep(trackId, stepIndex, { velocity, note })
+controller.loadCadencePreset(cadenceId)
+controller.triggerCue(trackIdOrPresetId)
+controller.addReactiveBinding(bindingSpec)
+controller.bounceAndSave(batchId)
+controller.exportManifest()
+controller.subscribe(listener)`
 };
 
 const AdminDocumentation = () => {
@@ -940,7 +1008,7 @@ const AdminDocumentation = () => {
                   <div className="p-3 bg-black/80 rounded-lg border border-outline-variant/30 font-mono text-xs text-secondary">
                     metadata: {'{'}<br />
                     &nbsp;&nbsp;batchId: batchId,<br />
-                    &nbsp;&nbsp;source: 'ar_experience'<br />
+                    &nbsp;&nbsp;source: &apos;ar_experience&apos;<br />
                     {'}'}
                   </div>
                 </div>
@@ -1117,6 +1185,200 @@ const AdminDocumentation = () => {
                     <strong className="text-on-background">Cause:</strong> Apple WebKit policy strictly forbids autoplaying audio without explicit customer touch gestures.<br />
                     <strong className="text-on-background">Solution:</strong> The audio badge in the top bar allows one-tap unmuting, instantly executing <code className="text-primary font-mono font-bold">video.volume = 1.0</code> and <code className="text-primary font-mono font-bold">postMessage unMute</code> for YouTube overlays.
                   </p>
+                </div>
+              </div>
+            </article>
+          )}
+
+          {/* SECTION 11: AUDIO DESIGN ENGINE (STUDIO 44 AUDIO) */}
+          {activeSectionId === 'audio-studio' && (
+            <article className="space-y-6 animate-fade-in">
+              <div className="glass-panel p-6 sm:p-8 rounded-2xl border border-outline-variant/20 shadow-sm space-y-4">
+                <span className="px-3 py-1 rounded-full text-[11px] font-mono font-bold bg-cyan-100 text-cyan-950 dark:bg-cyan-950/80 dark:text-cyan-200 border border-cyan-300 dark:border-cyan-700/60 uppercase shadow-sm">
+                  Studio 44 Audio Engine
+                </span>
+                <h2 className="text-2xl sm:text-3xl font-extrabold text-on-background tracking-tight">
+                  11. Audio Design Engine (Studio 44 Audio)
+                </h2>
+                <p className="text-secondary text-sm leading-relaxed">
+                  Studio 44 Audio is a zero-dependency Web Audio spatial scoring environment integrated across{' '}
+                  <code className="text-primary font-mono font-bold">/ar-test</code>,{' '}
+                  <code className="text-primary font-mono font-bold">ProductViewer.jsx</code>, and{' '}
+                  <code className="text-primary font-mono font-bold">ARExperience.jsx</code>. It scores any wearable
+                  or licensed partner batch with sample-accurate synthesis, 3D positional anchoring, real-time
+                  audio-reactive hooks, and browser-side WAV stem bouncing.
+                </p>
+              </div>
+
+              {/* 11.1 Overview & 3-Layer Architecture */}
+              <div className="glass-panel p-6 rounded-2xl border border-outline-variant/20 shadow-sm space-y-4">
+                <h3 className="text-lg font-bold text-on-background flex items-center gap-2">
+                  <span className="material-symbols-outlined text-primary">layers</span>
+                  11.1 Three-Layer Production Architecture
+                </h3>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+                  <div className="p-4 rounded-xl bg-surface-variant/40 border border-outline-variant/20 space-y-1.5">
+                    <span className="font-mono font-bold text-cyan-600 dark:text-cyan-400">LAYER 1 • AUTHORING</span>
+                    <h4 className="font-bold text-on-background text-sm">Studio 44 (`ar-test` Audio Tab)</h4>
+                    <p className="text-secondary leading-relaxed">
+                      Multi-track step sequencer (16/32/64 steps, 0–75% swing, polyrhythmic step lengths), procedural
+                      sound &amp; cadence browser, per-track filter/pan/FX sends, and live MindAR fade simulation driven
+                      by <code className="font-mono">AudioEngineController.js</code>.
+                    </p>
+                  </div>
+                  <div className="p-4 rounded-xl bg-surface-variant/40 border border-outline-variant/20 space-y-1.5">
+                    <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400">LAYER 2 • PACKAGING</span>
+                    <h4 className="font-bold text-on-background text-sm">Offline WAV Stems &amp; Manifest</h4>
+                    <p className="text-secondary leading-relaxed">
+                      <code className="font-mono">StemBouncer.js</code> renders the full active loop via{' '}
+                      <code className="font-mono">OfflineAudioContext</code> to 16-bit stereo PCM WAV and uploads{' '}
+                      <code className="font-mono">batches/{'{batchId}'}/audio/master-loop.wav</code> and{' '}
+                      <code className="font-mono">audio-manifest.json</code> to Firebase Storage.
+                    </p>
+                  </div>
+                  <div className="p-4 rounded-xl bg-surface-variant/40 border border-outline-variant/20 space-y-1.5">
+                    <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">LAYER 3 • RUNTIME</span>
+                    <h4 className="font-bold text-on-background text-sm">3-Viewer Parity (`AudioRuntimeEngine`)</h4>
+                    <p className="text-secondary leading-relaxed">
+                      Hydrates from <code className="font-mono">ar_config.audioConfig</code> across{' '}
+                      <code className="font-mono">ProductViewer</code> (muted by default with an unmute badge) and{' '}
+                      <code className="font-mono">ARExperience</code> (synced to MindAR lock &amp; floating mute toggle).
+                      Automatically carries over to licensed Partner Portal libraries.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* 11.2 Built-In Sound & Cadence Library Reference */}
+              <div className="glass-panel p-6 rounded-2xl border border-outline-variant/20 shadow-sm space-y-4">
+                <h3 className="text-lg font-bold text-on-background flex items-center gap-2">
+                  <span className="material-symbols-outlined text-primary">library_music</span>
+                  11.2 Built-In Sound &amp; Cadence Library (`src/audio/soundLibrary.js`)
+                </h3>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-outline-variant/30 text-secondary font-mono uppercase">
+                        <th className="py-2.5 pr-4">Category</th>
+                        <th className="py-2.5 pr-4">Count</th>
+                        <th className="py-2.5">Highlights &amp; Usage</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-outline-variant/15 text-secondary">
+                      <tr>
+                        <td className="py-2.5 pr-4 font-bold text-on-background">Soundscapes &amp; Beds</td>
+                        <td className="py-2.5 pr-4 font-mono font-bold text-primary">10</td>
+                        <td className="py-2.5">Obsidian Void, Cyberpunk Rain, Astral Cathedral, Tokyo Neon Hum, Solar Wind, Deep Ocean Sub, Vinyl Loft Warmth, Quantum Shimmer, Desert Mirage, Runway Tension.</td>
+                      </tr>
+                      <tr>
+                        <td className="py-2.5 pr-4 font-bold text-on-background">Drum &amp; Percussion Patches</td>
+                        <td className="py-2.5 pr-4 font-mono font-bold text-primary">14</td>
+                        <td className="py-2.5">4 kicks (808 Sub, Club Punch, Lo-Fi, Industrial Stomp), 4 snares/claps, 4 hats/shakers/clave, 808 Glide Bass, Industrial Metal Hit.</td>
+                      </tr>
+                      <tr>
+                        <td className="py-2.5 pr-4 font-bold text-on-background">Instant Beat/Cadence Templates</td>
+                        <td className="py-2.5 pr-4 font-mono font-bold text-primary">12</td>
+                        <td className="py-2.5">Trap 808 Bounce, Afro-Tech Pulse, UK Garage 2-Step, Drill Cadence, Runway Catwalk Strut, Deep House Drive, Synthwave Nightdrive, Lo-Fi Chill Swing, Classic Boom-Bap, Jersey Club Bounce, Halftime Bass Drop, Minimal Spatial Tech.</td>
+                      </tr>
+                      <tr>
+                        <td className="py-2.5 pr-4 font-bold text-on-background">Melodic Synths &amp; Progressions</td>
+                        <td className="py-2.5 pr-4 font-mono font-bold text-primary">8 + 6</td>
+                        <td className="py-2.5">Sub Saw, Acid 303, Glass Pluck, Neon Arp, Warm Rhodes, Cyber Lead, Brass Swell, Velvet Pad + 6 one-click chord progressions (Dark Luxury, Neon Cyber, Ethereal Lift, Runway Minimal, Phrygian Edge, Dream Pop).</td>
+                      </tr>
+                      <tr>
+                        <td className="py-2.5 pr-4 font-bold text-on-background">Spatial AR SFX &amp; Cues</td>
+                        <td className="py-2.5 pr-4 font-mono font-bold text-primary">16</td>
+                        <td className="py-2.5">Hologram Materialize, Portal Whoosh, Diamond Sparkle, Cyber HUD Lock, Sub Bass Drop, Glass Shimmer, Neon Flicker, Laser Sweep, Velvet Swish, Vault Chime, Glitch Stutter, Energy Charge, Magnetic Snap, Reverse Riser, Heartbeat Pulse, Cosmic Ping.</td>
+                      </tr>
+                      <tr>
+                        <td className="py-2.5 pr-4 font-bold text-on-background">Custom User Samples</td>
+                        <td className="py-2.5 pr-4 font-mono font-bold text-primary">∞</td>
+                        <td className="py-2.5">Admin upload of <code className="font-mono">.mp3</code>, <code className="font-mono">.wav</code>, or <code className="font-mono">.ogg</code> (up to 15 MB) to <code className="font-mono">batches/{'{batchId}'}/audio/samples/</code> with in-memory <code className="font-mono">AudioBuffer</code> caching.</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* 11.3 AR Lifecycle & Spatial Anchoring */}
+              <div className="glass-panel p-6 rounded-2xl border border-outline-variant/20 shadow-sm space-y-3 text-xs text-secondary leading-relaxed">
+                <h3 className="text-lg font-bold text-on-background flex items-center gap-2">
+                  <span className="material-symbols-outlined text-primary">spatial_audio</span>
+                  11.3 AR Lifecycle, 3D Spatial Anchoring &amp; Mobile Autoplay
+                </h3>
+                <ul className="list-disc pl-5 space-y-1.5">
+                  <li>
+                    <strong className="text-on-background">MindAR Smooth Fades:</strong> On <code className="font-mono">targetFound</code>, <code className="font-mono">AudioRuntimeEngine.onTargetFound()</code> ramps gain smoothly over <code className="font-mono">lifecycle.onTargetFound.durationMs</code> and fires any one-shot cue bound to <code className="font-mono">mindar:targetFound</code>. On <code className="font-mono">targetLost</code>, gain ramps down cleanly before pausing.
+                  </li>
+                  <li>
+                    <strong className="text-on-background">3D Positional Anchoring:</strong> Tracks with <code className="font-mono">spatial.enabled = true</code> attach an HRTF Web Audio <code className="font-mono">PannerNode</code> updated each frame to the anchored scene object&apos;s world coordinates relative to the active camera listener.
+                  </li>
+                  <li>
+                    <strong className="text-on-background">Mobile Gesture Unlock &amp; Visibility Safety:</strong> <code className="font-mono">AudioContextManager</code> unlocks iOS Safari / Android Chrome on first touch/pointer gesture, suspends cleanly when backgrounded (<code className="font-mono">document.visibilitychange</code>), and stays synced with the <code className="font-mono">ARExperience</code> mute toggle.
+                  </li>
+                </ul>
+              </div>
+
+              {/* 11.4 Interaction Builder & Audio-Reactive Bindings */}
+              <div className="glass-panel p-6 rounded-2xl border border-outline-variant/20 shadow-sm space-y-3 text-xs text-secondary leading-relaxed">
+                <h3 className="text-lg font-bold text-on-background flex items-center gap-2">
+                  <span className="material-symbols-outlined text-primary">bolt</span>
+                  11.4 Interaction Actions &amp; Audio-Reactive Scene Hooks
+                </h3>
+                <p>
+                  <code className="font-mono font-bold text-on-background">InteractionRuntime.js</code> supports five first-class audio actions:
+                  {' '}<code className="text-primary font-mono font-bold">PlayAudioCue</code>,{' '}
+                  <code className="text-primary font-mono font-bold">StopAudioCue</code>,{' '}
+                  <code className="text-primary font-mono font-bold">CrossfadeAudioTrack</code>,{' '}
+                  <code className="text-primary font-mono font-bold">SetAudioEnergy</code>, and{' '}
+                  <code className="text-primary font-mono font-bold">MuteAudioBus</code>.
+                </p>
+                <p>
+                  Real-time FFT analysis (<code className="font-mono">AudioReactiveAnalyzer.js</code>) splits live output into{' '}
+                  <code className="font-mono">bass</code> (20–250 Hz), <code className="font-mono">mid</code> (250–2k Hz),{' '}
+                  <code className="font-mono">high</code> (2k–12k Hz), <code className="font-mono">rms</code>, and transient{' '}
+                  <code className="font-mono">beatHit</code> to drive <code className="font-mono">emissiveIntensity</code>,{' '}
+                  <code className="font-mono">scalePulse</code>, <code className="font-mono">scatterShimmer</code>, and{' '}
+                  <code className="font-mono">lightIntensity</code> in real time.
+                </p>
+              </div>
+
+              {/* 11.5 Schema v2 & Upcoming API Preview */}
+              <div className="glass-panel p-6 rounded-2xl border border-outline-variant/20 shadow-sm space-y-4">
+                <h3 className="text-lg font-bold text-on-background flex items-center gap-2">
+                  <span className="material-symbols-outlined text-primary">code</span>
+                  11.5 Schema (`starwear-ar-audio/v2`) &amp; API-First Surface
+                </h3>
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-mono font-bold text-secondary uppercase">ar_config.audioConfig JSON Contract</span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy(CODE_EXAMPLES.audioStudioSchema, 'audioStudioSchema')}
+                      className="text-xs font-mono text-primary hover:underline cursor-pointer"
+                    >
+                      {copiedKey === 'audioStudioSchema' ? 'Copied!' : 'Copy JSON'}
+                    </button>
+                  </div>
+                  <pre className="p-4 rounded-xl bg-slate-950 text-cyan-200 text-[11px] font-mono overflow-x-auto border border-white/10">
+                    <code>{CODE_EXAMPLES.audioStudioSchema}</code>
+                  </pre>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-mono font-bold text-secondary uppercase">AudioEngineController API Contract (Next-Phase arSceneApi.js Preview)</span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy(CODE_EXAMPLES.audioControllerApi, 'audioControllerApi')}
+                      className="text-xs font-mono text-primary hover:underline cursor-pointer"
+                    >
+                      {copiedKey === 'audioControllerApi' ? 'Copied!' : 'Copy API'}
+                    </button>
+                  </div>
+                  <pre className="p-4 rounded-xl bg-slate-950 text-indigo-200 text-[11px] font-mono overflow-x-auto border border-white/10">
+                    <code>{CODE_EXAMPLES.audioControllerApi}</code>
+                  </pre>
                 </div>
               </div>
             </article>

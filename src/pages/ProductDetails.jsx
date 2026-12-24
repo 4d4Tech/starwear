@@ -225,7 +225,7 @@ function ProductDetails() {
             'modelPosX', 'modelPosY', 'modelPosZ', 'modelRotSpeed',
             'matMetalness', 'matRoughness', 'matEmissive', 'matEmissiveIntensity',
             'matWireframe', 'matOpacity', 'meshOverrides', 'scatterLayers', 'customModels',
-            'sceneGroups', 'animationConfig', 'riggingConfig', 'interactionsGraph'
+            'sceneGroups', 'animationConfig', 'riggingConfig', 'interactionsGraph', 'audioConfig'
           ];
           keys.forEach((k) => {
             if (data.ar_config?.[k] !== undefined && data.ar_config?.[k] !== null) {
@@ -304,6 +304,12 @@ function ProductDetails() {
                 bLighting.interactionsGraph ||
                 bData?.interactionsGraph ||
                 mergedConfig.interactionsGraph ||
+                null,
+              audioConfig:
+                bData?.ar_config?.audioConfig ||
+                bLighting.audioConfig ||
+                bData?.audioConfig ||
+                mergedConfig.audioConfig ||
                 null
             };
           }

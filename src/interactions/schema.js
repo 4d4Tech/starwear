@@ -50,7 +50,12 @@ export const ACTION_TYPES = [
   { id: 'SetVisibility', label: 'Set Visibility', icon: 'visibility' },
   { id: 'FocusCamera', label: 'Move / Focus Camera', icon: 'videocam' },
   { id: 'SetVariable', label: 'Set Variable', icon: 'data_object' },
-  { id: 'Delay', label: 'Delay / Wait', icon: 'hourglass_empty' }
+  { id: 'Delay', label: 'Delay / Wait', icon: 'hourglass_empty' },
+  { id: 'PlayAudioCue', label: 'Play Spatial Audio Cue', icon: 'volume_up' },
+  { id: 'StopAudioCue', label: 'Stop Audio Cue', icon: 'volume_off' },
+  { id: 'CrossfadeAudioTrack', label: 'Crossfade Audio Track', icon: 'tune' },
+  { id: 'SetAudioEnergy', label: 'Set Audio Energy Level', icon: 'graphic_eq' },
+  { id: 'MuteAudioBus', label: 'Mute / Unmute Audio Bus', icon: 'music_off' }
 ];
 
 export const EASING_OPTIONS = [
@@ -239,6 +244,42 @@ export function createAction(type = 'TransitionState', overrides = {}) {
         id,
         type: 'Delay',
         seconds: Number.isFinite(Number(overrides.seconds)) ? Math.max(0, Number(overrides.seconds)) : 0.5
+      };
+    case 'PlayAudioCue':
+      return {
+        id,
+        type: 'PlayAudioCue',
+        cueId: overrides.cueId ?? 'sfx_diamond_sparkle',
+        targetUUID: overrides.targetUUID ?? ''
+      };
+    case 'StopAudioCue':
+      return {
+        id,
+        type: 'StopAudioCue',
+        cueId: overrides.cueId ?? ''
+      };
+    case 'CrossfadeAudioTrack':
+      return {
+        id,
+        type: 'CrossfadeAudioTrack',
+        trackId: overrides.trackId ?? '',
+        targetVolume: Number.isFinite(Number(overrides.targetVolume))
+          ? Math.min(1.25, Math.max(0, Number(overrides.targetVolume)))
+          : 0.8
+      };
+    case 'SetAudioEnergy':
+      return {
+        id,
+        type: 'SetAudioEnergy',
+        level: Number.isFinite(Number(overrides.level))
+          ? Math.min(1.5, Math.max(0, Number(overrides.level)))
+          : 1.0
+      };
+    case 'MuteAudioBus':
+      return {
+        id,
+        type: 'MuteAudioBus',
+        muted: overrides.muted !== undefined ? Boolean(overrides.muted) : true
       };
     default:
       return {

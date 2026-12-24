@@ -27,6 +27,7 @@ import {
   getGroupIdFromKey,
   resolveTargetObjectInScene
 } from '../interactions';
+import { AudioRuntimeEngine } from '../audio';
 
 // Module-level helper: Parse 3-element vector coordinates from array or whitespace-delimited string
 export function parseVector3(pos, fallback = [0, 0, 0]) {
@@ -671,6 +672,7 @@ function SceneContent({
   isMuted,
   onAnimationManagerReady,
   onAnimationSnapshot,
+  onAudioRuntimeReady = null,
   stagePreset = 'studio-dark',
   cameraBookmark = null,
   previewRequest = null
@@ -855,7 +857,8 @@ function SceneContent({
               : (raw.sceneGroups || subAr.sceneGroups || subCfg.sceneGroups || []),
       animationConfig: raw.animationConfig || subAr.animationConfig || subCfg.animationConfig || subExp.animationConfig || null,
       riggingConfig: raw.riggingConfig || subAr.riggingConfig || subCfg.riggingConfig || subExp.riggingConfig || null,
-      interactionsGraph: raw.interactionsGraph || subAr.interactionsGraph || subCfg.interactionsGraph || subExp.interactionsGraph || null
+      interactionsGraph: raw.interactionsGraph || subAr.interactionsGraph || subCfg.interactionsGraph || subExp.interactionsGraph || null,
+      audioConfig: raw.audioConfig || subAr.audioConfig || subCfg.audioConfig || subExp.audioConfig || null
     };
   }, [config]);
 
@@ -1790,7 +1793,8 @@ function SceneContent({
         getCanvas: () => gl?.domElement || null,
         getAnimationManager: () => animManagerRef.current,
         getArmatureManager: () => previewArmMgr,
-        getRigBridge: () => previewRigBridge
+        getRigBridge: () => previewRigBridge,
+        getAudioEngine: () => audioRuntimeRef.current
       });
       interactionRuntimeRef.current = runtime;
       runtime.start(normCfg?.interactionsGraph, {
@@ -1860,6 +1864,59 @@ function SceneContent({
     particleInstance
   ]);
 
+  const audioRuntimeRef = useRef(null);
+  const audioConfigStr = useMemo(() => {
+    try {
+      return JSON.stringify(normCfg?.audioConfig || null);
+    } catch {
+      return '';
+    }
+  }, [normCfg?.audioConfig]);
+
+  // Hydrate Studio 44 AudioRuntimeEngine (muted by default in ProductViewer with clean unmute toggle)
+  useEffect(() => {
+    if (audioRuntimeRef.current) {
+      audioRuntimeRef.current.dispose();
+      audioRuntimeRef.current = null;
+    }
+
+    const cfg = normCfg?.audioConfig;
+    if (!cfg || !cfg.enabled) {
+      if (typeof onAudioRuntimeReady === 'function') onAudioRuntimeReady(null);
+      return undefined;
+    }
+
+    const runtime = new AudioRuntimeEngine(cfg, {
+      THREE_LIB: THREE,
+      startMuted: true,
+      syncGlobalMute: false,
+      getCamera: () => camera,
+      resolveTarget: (targetKey) =>
+        resolveTargetObjectInScene(targetKey, { animMgr: animManagerRef.current, sceneRoot: scene })
+    });
+
+    if (!runtime.hasPlayableAudio()) {
+      runtime.dispose();
+      if (typeof onAudioRuntimeReady === 'function') onAudioRuntimeReady(null);
+      return undefined;
+    }
+
+    audioRuntimeRef.current = runtime;
+    if (typeof onAudioRuntimeReady === 'function') {
+      onAudioRuntimeReady(runtime);
+    }
+
+    return () => {
+      runtime.dispose();
+      if (audioRuntimeRef.current === runtime) {
+        audioRuntimeRef.current = null;
+      }
+      if (typeof onAudioRuntimeReady === 'function') {
+        onAudioRuntimeReady(null);
+      }
+    };
+  }, [audioConfigStr, camera, scene]);
+
   // Read-only Interaction State & Clip Peek handler (never mutates saved batch config)
   useEffect(() => {
     if (!previewRequest || !previewRequest.type) return;
@@ -1870,10 +1927,9 @@ function SceneContent({
       if (previewRequest.type === 'reset') {
         if (runtime?.isPlaying && runtime.activeObjectStates) {
           runtime.activeObjectStates.forEach((_, targetKey) => {
-            runtime._executeAction(
-              { type: 'SetState', targetUUID: targetKey, stateId: 'default', duration: 0.35 },
-              { targetObjectUUID: targetKey },
-              0
+            runtime._executeSingleAction(
+              { type: 'TransitionState', targetUUID: targetKey, stateId: '__default__', duration: 0.35 },
+              targetKey
             );
           });
         }
@@ -1884,16 +1940,15 @@ function SceneContent({
       }
 
       if (previewRequest.type === 'state' && runtime?.isPlaying) {
-        const targetUUID = previewRequest.targetKey || 'scene';
-        runtime._executeAction(
+        const targetUUID = previewRequest.targetKey || 'SCENE';
+        runtime._executeSingleAction(
           {
-            type: 'SetState',
+            type: 'TransitionState',
             targetUUID,
             stateId: previewRequest.id,
             duration: 0.45
           },
-          { targetObjectUUID: targetUUID },
-          0
+          targetUUID
         );
         return;
       }
@@ -1950,6 +2005,9 @@ function SceneContent({
     }
     if (interactionRuntimeRef.current?.isPlaying) {
       interactionRuntimeRef.current.update(dt);
+    }
+    if (audioRuntimeRef.current) {
+      audioRuntimeRef.current.update(dt);
     }
     const isTargetGoverned = (key) => {
       if (interactionPolicyRef.current?.interactiveTargetKeys?.has(key)) return true;
@@ -2200,6 +2258,18 @@ export default function ProductViewer({
   const [youTubeId, setYouTubeId] = useState('');
   const [animManager, setAnimManager] = useState(null);
   const [animSnapshot, setAnimSnapshot] = useState(null);
+  const [spatialAudioRuntime, setSpatialAudioRuntime] = useState(null);
+  const [spatialAudioMuted, setSpatialAudioMuted] = useState(true);
+
+  const handleToggleSpatialAudio = async () => {
+    if (!spatialAudioRuntime) return;
+    const nextMuted = !spatialAudioMuted;
+    setSpatialAudioMuted(nextMuted);
+    spatialAudioRuntime.setMuted(nextMuted);
+    if (!nextMuted && !spatialAudioRuntime.isPlaying()) {
+      await spatialAudioRuntime.play({ fadeInMs: 300 });
+    }
+  };
 
   const configKey = useMemo(() => {
     try {
@@ -2655,6 +2725,10 @@ export default function ProductViewer({
                 isMuted={isMuted}
                 onAnimationManagerReady={setAnimManager}
                 onAnimationSnapshot={setAnimSnapshot}
+                onAudioRuntimeReady={(rt) => {
+                  setSpatialAudioRuntime(rt);
+                  setSpatialAudioMuted(true);
+                }}
                 stagePreset={stagePreset}
                 cameraBookmark={cameraBookmark}
                 previewRequest={previewRequest}
@@ -2714,6 +2788,24 @@ export default function ProductViewer({
                 <span className="material-symbols-outlined text-xs">restart_alt</span>
               </button>
             </div>
+          )}
+
+          {spatialAudioRuntime && (
+            <button
+              type="button"
+              onClick={handleToggleSpatialAudio}
+              className={`backdrop-blur-md px-2.5 py-1 rounded-full text-[10px] font-mono font-bold border flex items-center gap-1 transition-all cursor-pointer shadow-md ${
+                !spatialAudioMuted
+                  ? 'bg-cyan-950/90 text-cyan-300 border-cyan-400/60'
+                  : 'bg-neutral-900/80 text-neutral-300 hover:text-white border-white/15'
+              }`}
+              title={spatialAudioMuted ? 'Unmute Spatial Audio' : 'Mute Spatial Audio'}
+            >
+              <span className="material-symbols-outlined text-xs">
+                {spatialAudioMuted ? 'volume_off' : 'graphic_eq'}
+              </span>
+              <span>{spatialAudioMuted ? 'Audio Muted' : 'Spatial Audio'}</span>
+            </button>
           )}
 
           {hasActiveVideo && (

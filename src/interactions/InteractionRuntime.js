@@ -44,6 +44,7 @@ export class InteractionRuntime {
     getAnimationManager = null,
     getArmatureManager = null,
     getRigBridge = null,
+    getAudioEngine = null,
     onDisableEditorVisuals = null,
     onRestoreEditorVisuals = null,
     onDebugLog = null,
@@ -57,6 +58,7 @@ export class InteractionRuntime {
     this.getCamera = getCamera || (() => null);
     this.getControls = getControls || (() => null);
     this.getCanvas = getCanvas || (() => null);
+    this.getAudioEngine = getAudioEngine || (() => null);
     this.onDisableEditorVisuals = onDisableEditorVisuals;
     this.onRestoreEditorVisuals = onRestoreEditorVisuals;
     this.onDebugLog = onDebugLog;
@@ -678,6 +680,64 @@ export class InteractionRuntime {
         this.runtimeVariables.set(action.variableName, next);
         this._emitVariablesSnapshot();
         this._log('action', `SetVariable(${action.variableName} = ${String(next)})`, action.operation);
+        break;
+      }
+
+      case 'PlayAudioCue': {
+        const audioEngine = this.getAudioEngine?.();
+        const cueId = action.cueId || '';
+        if (audioEngine && cueId) {
+          if (typeof audioEngine.playCue === 'function') {
+            audioEngine.playCue(cueId, { targetObjectKey: targetKey !== SCENE_TARGET_ID ? targetKey : null });
+          } else if (typeof audioEngine.triggerCue === 'function') {
+            audioEngine.triggerCue(cueId);
+          }
+          this._log('action', `PlayAudioCue(${cueId})`, targetKey !== SCENE_TARGET_ID ? this._label(targetKey) : 'Scene');
+        }
+        break;
+      }
+
+      case 'StopAudioCue': {
+        const audioEngine = this.getAudioEngine?.();
+        if (audioEngine) {
+          if (typeof audioEngine.stopCue === 'function') {
+            audioEngine.stopCue(action.cueId || '');
+          } else if (typeof audioEngine.stop === 'function') {
+            audioEngine.stop();
+          }
+          this._log('action', `StopAudioCue(${action.cueId || 'all'})`, '');
+        }
+        break;
+      }
+
+      case 'CrossfadeAudioTrack': {
+        const audioEngine = this.getAudioEngine?.();
+        if (audioEngine && action.trackId) {
+          if (typeof audioEngine.crossfadeTrack === 'function') {
+            audioEngine.crossfadeTrack(action.trackId, action.targetVolume ?? 0.8);
+          } else if (typeof audioEngine.updateTrack === 'function') {
+            audioEngine.updateTrack(action.trackId, { volume: action.targetVolume ?? 0.8 });
+          }
+          this._log('action', `CrossfadeAudioTrack(${action.trackId})`, `vol=${action.targetVolume ?? 0.8}`);
+        }
+        break;
+      }
+
+      case 'SetAudioEnergy': {
+        const audioEngine = this.getAudioEngine?.();
+        if (audioEngine && typeof audioEngine.setAudioEnergy === 'function') {
+          audioEngine.setAudioEnergy(action.level ?? 1.0);
+          this._log('action', `SetAudioEnergy(${action.level ?? 1.0})`, '');
+        }
+        break;
+      }
+
+      case 'MuteAudioBus': {
+        const audioEngine = this.getAudioEngine?.();
+        if (audioEngine && typeof audioEngine.setMuted === 'function') {
+          audioEngine.setMuted(Boolean(action.muted));
+          this._log('action', `MuteAudioBus(${action.muted ? 'Muted' : 'Unmuted'})`, '');
+        }
         break;
       }
 

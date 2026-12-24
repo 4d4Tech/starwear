@@ -76,6 +76,8 @@ import SaveAsModelTemplateModal from '../components/SaveAsModelTemplateModal';
 import PerformanceHudOverlay from '../components/PerformanceHudOverlay';
 import AssetOptimizerPanel from '../components/AssetOptimizerPanel';
 import InteractionBuilderPanel from '../components/InteractionBuilderPanel';
+import AudioStudioPanel from '../components/audio/AudioStudioPanel';
+import { createDefaultAudioConfig, normalizeAudioConfig } from '../audio';
 import {
   SceneMetricsCollector,
   AssetOptimizerSession,
@@ -938,6 +940,12 @@ const ARTest = () => {
   const [isInteractionPlayMode, setIsInteractionPlayMode] = useState(false);
   const isInteractionPlayModeRef = useRef(false);
   isInteractionPlayModeRef.current = isInteractionPlayMode;
+
+  // Studio 44 Audio Design Engine State (starwear-ar-audio/v2 + API-first headless controller ref)
+  const [audioConfig, setAudioConfig] = useState(() => createDefaultAudioConfig({ enabled: false }));
+  const audioConfigRef = useRef(audioConfig);
+  audioConfigRef.current = audioConfig;
+  const audioControllerRef = useRef(null);
 
   useEffect(() => {
     let unsub = null;
@@ -9793,6 +9801,7 @@ const ARTest = () => {
           ? JSON.parse(JSON.stringify(armatureManagerRef.current.exportStateJSON()))
           : null,
         interactionsGraph: JSON.parse(JSON.stringify(interactionsGraphRef.current || createEmptyInteractionGraph())),
+        audioConfig: JSON.parse(JSON.stringify(audioConfigRef.current || createDefaultAudioConfig({ enabled: false }))),
         deletedMeshNames: [...deletedMeshNames],
         meshOverrides: JSON.parse(JSON.stringify(arData?.config?.meshOverrides || {})),
         modelScale,
@@ -10031,6 +10040,9 @@ const ARTest = () => {
       }
       if (snap.interactionsGraph) {
         setInteractionsGraph(sanitizeInteractionGraph(JSON.parse(JSON.stringify(snap.interactionsGraph))));
+      }
+      if (snap.audioConfig) {
+        setAudioConfig(normalizeAudioConfig(JSON.parse(JSON.stringify(snap.audioConfig))));
       }
       if (snap.deletedMeshNames) {
         deletedMeshNames.forEach((n) => {
@@ -11254,7 +11266,8 @@ const ARTest = () => {
       },
       onVariablesChange: (varsObj) => {
         setInteractionLiveVars(varsObj);
-      }
+      },
+      getAudioEngine: () => audioControllerRef.current
     });
 
     interactionRuntimeRef.current = runtime;
@@ -13750,6 +13763,14 @@ const ARTest = () => {
         setInteractionsGraph(createEmptyInteractionGraph());
       }
 
+      // Populate Saved Studio 44 Audio Design Config if present
+      const loadedAudio = cfg.audioConfig || data.audioConfig || data.arExperience?.audioConfig || null;
+      if (loadedAudio && typeof loadedAudio === 'object') {
+        setAudioConfig(normalizeAudioConfig(loadedAudio));
+      } else {
+        setAudioConfig(createDefaultAudioConfig({ enabled: false }));
+      }
+
       // Populate Scene Groups if configured on batch
       const loadedGroups = cfg.sceneGroups || data.sceneGroups || data.arExperience?.sceneGroups || null;
       if (Array.isArray(loadedGroups)) {
@@ -14074,6 +14095,7 @@ const ARTest = () => {
       animationConfig: getCurrentAnimationConfig(),
       riggingConfig: getCurrentRiggingConfig(),
       interactionsGraph: sanitizeInteractionGraph(interactionsGraphRef.current),
+      audioConfig: normalizeAudioConfig(audioConfigRef.current),
       updatedAt: new Date().toISOString()
     };
   };
@@ -14108,7 +14130,8 @@ const ARTest = () => {
           sceneGroups: currentConfig.sceneGroups || [],
           animationConfig: currentConfig.animationConfig || null,
           riggingConfig: currentConfig.riggingConfig || null,
-          interactionsGraph: currentConfig.interactionsGraph || null
+          interactionsGraph: currentConfig.interactionsGraph || null,
+          audioConfig: currentConfig.audioConfig || null
         };
         const launchBatch = writeBatch(db);
         launchBatch.set(batchRef, syncPayload, { merge: true });
@@ -14576,6 +14599,7 @@ const ARTest = () => {
         animationConfig: getCurrentAnimationConfig(),
         riggingConfig: getCurrentRiggingConfig(),
         interactionsGraph: sanitizeInteractionGraph(interactionsGraphRef.current),
+        audioConfig: normalizeAudioConfig(audioConfigRef.current),
         updatedAt: new Date().toISOString()
       };
 
@@ -14605,6 +14629,7 @@ const ARTest = () => {
         animationConfig: arConfigPayload.animationConfig || null,
         riggingConfig: arConfigPayload.riggingConfig || null,
         interactionsGraph: arConfigPayload.interactionsGraph || null,
+        audioConfig: arConfigPayload.audioConfig || null,
         ambientColor,
         ambientIntensity,
         dir1Color,
@@ -15551,6 +15576,7 @@ const ARTest = () => {
         animationConfig: getCurrentAnimationConfig(),
         riggingConfig: getCurrentRiggingConfig(),
         interactionsGraph: sanitizeInteractionGraph(interactionsGraphRef.current),
+        audioConfig: normalizeAudioConfig(audioConfigRef.current),
         ...(finalThumbnailUrl ? { thumbnailUrl: finalThumbnailUrl, thumbnail_url: finalThumbnailUrl } : {}),
         updatedAt: nowIso
       };
@@ -15584,6 +15610,7 @@ const ARTest = () => {
         animationConfig: arConfigPayload.animationConfig || null,
         riggingConfig: arConfigPayload.riggingConfig || null,
         interactionsGraph: arConfigPayload.interactionsGraph || null,
+        audioConfig: arConfigPayload.audioConfig || null,
         ambientColor,
         ambientIntensity,
         dir1Color,
@@ -16261,7 +16288,8 @@ const ARTest = () => {
       sceneGroups: sceneGroups || [],
       animationConfig: getCurrentAnimationConfig(),
       riggingConfig: getCurrentRiggingConfig(),
-      interactionsGraph: sanitizeInteractionGraph(interactionsGraphRef.current)
+      interactionsGraph: sanitizeInteractionGraph(interactionsGraphRef.current),
+      audioConfig: normalizeAudioConfig(audioConfigRef.current)
     };
   }, [
     meshList,
@@ -17093,6 +17121,21 @@ const ARTest = () => {
                   isInteractionPlayMode ? 'bg-emerald-400 animate-ping' : 'bg-emerald-400/80'
                 }`}
               ></span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('audio')}
+            className={`shrink-0 py-1.5 px-3 rounded-lg font-semibold text-xs transition-all flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${activeTab === 'audio'
+              ? 'bg-neutral-800 text-cyan-300 shadow border border-cyan-500/50'
+              : 'text-neutral-400 hover:text-neutral-200 hover:bg-neutral-900/50'
+              }`}
+            title="Studio 44 Audio Design Engine (Soundscapes, Beats, Spatial AR SFX)"
+          >
+            <span className="material-symbols-outlined text-sm text-cyan-400">graphic_eq</span>
+            <span>Audio</span>
+            {(audioConfig?.enabled && (audioConfig?.tracks?.length || 0) > 0) && (
+              <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 ml-0.5"></span>
             )}
           </button>
         </div>
@@ -30237,6 +30280,44 @@ const ARTest = () => {
               }
               onCancelEyedropper={() => setInteractionEyedropper(null)}
               getClipsForTarget={getInteractionClipsForTarget}
+            />
+          )}
+
+          {/* ========================================================================= */}
+          {/* TAB: STUDIO 44 AUDIO DESIGN ENGINE                                        */}
+          {/* ========================================================================= */}
+          {activeTab === 'audio' && (
+            <AudioStudioPanel
+              audioConfig={audioConfig}
+              onAudioConfigChange={(nextCfg) => setAudioConfig(nextCfg)}
+              batchId={batchId}
+              controllerRef={audioControllerRef}
+              sceneTargets={[
+                ...(additionalGeometries || []).map((g) => ({
+                  key: `geometry:${g.id}`,
+                  label: `Shape: ${g.name || g.type || g.id}`
+                })),
+                ...(customModels || []).map((m) => ({
+                  key: `customModel:${m.id}`,
+                  label: `Model: ${m.name || m.id}`
+                })),
+                ...(custom3DTexts || []).map((t) => ({
+                  key: `text3d:${t.id}`,
+                  label: `Text: ${t.text || t.id}`
+                })),
+                ...(scatterLayers || []).map((s) => ({
+                  key: `scatterLayer:${s.id}`,
+                  label: `Scatter: ${s.name || s.prototype || s.id}`
+                })),
+                ...(customLights || []).map((l) => ({
+                  key: `light:${l.id}`,
+                  label: `Light: ${l.name || l.type || l.id}`
+                })),
+                ...(sceneGroups || []).map((grp) => ({
+                  key: `group:${grp.id}`,
+                  label: `Group: ${grp.name || grp.id}`
+                }))
+              ]}
             />
           )}
         </div>
