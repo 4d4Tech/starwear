@@ -6,7 +6,7 @@ import { useAuth } from '../context/AuthContext';
 export default function Header() {
   const location = useLocation();
   const { getCartCount } = useCart();
-  const { isAdmin, isSuperAdmin, canAccessStudio } = useAuth();
+  const { isAdmin, isSuperAdmin, isClient, canAccessStudio } = useAuth();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [isBumping, setIsBumping] = useState(false);
 
@@ -69,6 +69,16 @@ export default function Header() {
         </Link>
 
         <div className="flex items-center gap-3 sm:gap-4">
+          {/* Partner / Client Portal Link */}
+          <Link
+            to={isClient ? '/portal' : '/portal/collections'}
+            className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-cyan-500/40 bg-cyan-500/10 text-cyan-400 hover:bg-cyan-500 hover:text-slate-950 text-[10px] font-mono font-bold tracking-wider uppercase transition-all shadow-xs"
+            title="StarWeAR Partner & Client AR Portal"
+          >
+            <span className="material-symbols-outlined text-sm">handshake</span>
+            <span>{isClient ? 'MY PORTAL' : 'PARTNER PORTAL'}</span>
+          </Link>
+
           {/* Only Authenticated Admins & Superadmins See Admin Links */}
           {(isAdmin || isSuperAdmin) && (
             <Link 
@@ -147,6 +157,13 @@ export default function Header() {
             <Link className={getMobileLinkClasses('/contact')} to="/contact">
               <span>CONTACT</span>
               <span className="material-symbols-outlined text-xs">arrow_forward</span>
+            </Link>
+            <Link className={getMobileLinkClasses('/portal')} to={isClient ? '/portal' : '/portal/collections'}>
+              <div className="flex items-center gap-2 text-cyan-400">
+                <span className="material-symbols-outlined text-base">handshake</span>
+                <span>{isClient ? 'MY PORTAL' : 'PARTNER PORTAL'}</span>
+              </div>
+              <span className="material-symbols-outlined text-xs text-cyan-400">arrow_forward</span>
             </Link>
             <Link className={getMobileLinkClasses('/cart')} to="/cart">
               <div className="flex items-center gap-2">

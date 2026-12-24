@@ -25,6 +25,16 @@ import ProtectedRoute from './components/ProtectedRoute';
 import AdminLogin from './pages/AdminLogin';
 import AdminDocumentation from './pages/AdminDocumentation';
 import AdminArApiDocs from './pages/AdminArApiDocs';
+import AdminArCatalog from './pages/AdminArCatalog';
+import ClientProtectedRoute from './components/portal/ClientProtectedRoute';
+import PortalLayout from './components/portal/PortalLayout';
+import PortalLogin from './pages/portal/PortalLogin';
+import PortalRegister from './pages/portal/PortalRegister';
+import PortalDashboard from './pages/portal/PortalDashboard';
+import PortalCollections from './pages/portal/PortalCollections';
+import PortalCatalogDetail from './pages/portal/PortalCatalogDetail';
+import PortalARLibrary from './pages/portal/PortalARLibrary';
+import PortalAccount from './pages/portal/PortalAccount';
 
 // Lazy load AR components to prevent aframe/mind-ar from polluting the global scope on other pages
 const ARExperience = lazy(() => import('./pages/ARExperience'));
@@ -73,6 +83,7 @@ function App() {
               <Route path="inventory" element={<AdminInventory />} />
               <Route path="model-templates" element={<AdminModelTemplates />} />
               <Route path="templates" element={<AdminModelTemplates />} />
+              <Route path="ar-catalog" element={<AdminArCatalog />} />
               <Route path="orders" element={<AdminOrders />} />
               <Route path="team" element={<AdminTeam />} />
               <Route path="roles" element={<AdminTeam />} />
@@ -81,6 +92,19 @@ function App() {
               <Route path="documentation" element={<AdminDocumentation />} />
               <Route path="ar-api-docs" element={<AdminArApiDocs />} />
               <Route path="docs/ar-api" element={<AdminArApiDocs />} />
+            </Route>
+          </Route>
+
+          {/* StarWeAR Client & Partner Portal Routes (Additive) */}
+          <Route path="/portal/login" element={<PortalLogin />} />
+          <Route path="/portal/register" element={<PortalRegister />} />
+          <Route path="/portal" element={<PortalLayout />}>
+            <Route path="collections" element={<PortalCollections />} />
+            <Route path="collections/:id" element={<PortalCatalogDetail />} />
+            <Route element={<ClientProtectedRoute />}>
+              <Route index element={<PortalDashboard />} />
+              <Route path="library" element={<PortalARLibrary />} />
+              <Route path="account" element={<PortalAccount />} />
             </Route>
           </Route>
         </Routes>

@@ -346,5 +346,335 @@ exports.assetProxy = onRequest({ cors: true, maxInstances: 10 }, async (req, res
 
 exports.tripoAssetProxy = exports.assetProxy;
 
+// =========================================================================
+// STARWEAR CLIENT & PARTNER PORTAL — AR LICENSE CHECKOUT & FULFILLMENT
+// Strictly additive endpoints; existing storefront checkout is untouched.
+// =========================================================================
+
+const admin = require("firebase-admin");
+const { HttpsError } = require("firebase-functions/v2/https");
+
+const getAdminDb = () => {
+  if (!admin.apps.length) {
+    admin.initializeApp();
+  }
+  return admin.firestore();
+};
+
+const normalizeLicenseTier = (tier) =>
+  String(tier || "standard").toLowerCase() === "commercial" ? "commercial" : "standard";
+
+const resolveServerCatalogPricing = async (db, catalogItemId, licenseTier) => {
+  if (!catalogItemId || typeof catalogItemId !== "string") {
+    throw new HttpsError("invalid-argument", "Missing catalogItemId.");
+  }
+  const snap = await db.collection("ar_catalog_items").doc(catalogItemId).get();
+  if (!snap.exists) {
+    throw new HttpsError("not-found", "Catalog item not found.");
+  }
+  const item = { id: snap.id, ...snap.data() };
+  if (item.published !== true) {
+    throw new HttpsError("failed-precondition", "This AR catalog item is not published.");
+  }
+  const tier = normalizeLicenseTier(licenseTier);
+  const priceCents =
+    tier === "commercial"
+      ? Math.max(100, Math.round(Number(item.pricing?.commercialLicenseCents) || 14900))
+      : Math.max(100, Math.round(Number(item.pricing?.standardLicenseCents) || 4900));
+  const currency = String(item.pricing?.currency || "USD").toUpperCase();
+  return { item, tier, priceCents, currency };
+};
+
+const fulfillClientLicenseAtomically = async ({
+  db,
+  clientUid,
+  clientEmail,
+  catalogItem,
+  licenseTier,
+  priceCents,
+  currency,
+  paymentProvider,
+  paymentEnvironment,
+  providerTransactionId
+}) => {
+  const safeTxId = String(providerTransactionId || "").trim();
+  if (!safeTxId) {
+    throw new HttpsError("invalid-argument", "Missing providerTransactionId.");
+  }
+
+  // Deterministic idempotency key derived from provider + transaction ID
+  const idempotencyDocId = `${paymentProvider}_${safeTxId}`.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 120);
+  const orderRef = db.collection("client_orders").doc(idempotencyDocId);
+  const entitlementId = `ent_${idempotencyDocId}`.slice(0, 120);
+  const entitlementRef = db.collection("client_entitlements").doc(entitlementId);
+
+  // Fetch client profile metadata if available
+  let companyName = "";
+  let resolvedEmail = clientEmail || "";
+  try {
+    const accSnap = await db.collection("client_accounts").doc(clientUid).get();
+    if (accSnap.exists) {
+      companyName = accSnap.data()?.companyName || "";
+      resolvedEmail = resolvedEmail || accSnap.data()?.email || "";
+    }
+  } catch (err) {
+    logger.warn("Client account metadata lookup notice:", err.message);
+  }
+
+  const slugBase = String(catalogItem.title || "ar")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 28) || "ar";
+  const launchSlug = `${slugBase}-${idempotencyDocId.slice(-6).toLowerCase()}`;
+
+  const result = await db.runTransaction(async (tx) => {
+    const existingOrder = await tx.get(orderRef);
+    const existingEnt = await tx.get(entitlementRef);
+    if (existingOrder.exists && existingEnt.exists) {
+      return {
+        alreadyFulfilled: true,
+        order: { id: existingOrder.id, ...existingOrder.data() },
+        entitlement: { id: existingEnt.id, ...existingEnt.data() }
+      };
+    }
+
+    const nowTs = admin.firestore.FieldValue.serverTimestamp();
+    const orderDoc = {
+      id: orderRef.id,
+      clientUid,
+      clientEmail: resolvedEmail,
+      companyName,
+      items: [
+        {
+          catalogItemId: catalogItem.id,
+          title: catalogItem.title || "AR Experience",
+          licenseTier,
+          priceCents
+        }
+      ],
+      totalCents: priceCents,
+      currency,
+      paymentProvider,
+      paymentEnvironment: paymentEnvironment === "sandbox" ? "sandbox" : "live",
+      providerTransactionId: safeTxId,
+      status: "paid",
+      createdAt: nowTs,
+      fulfilledAt: nowTs
+    };
+
+    const entitlementDoc = {
+      id: entitlementRef.id,
+      clientUid,
+      catalogItemId: catalogItem.id,
+      orderId: orderRef.id,
+      licenseTier,
+      status: "active",
+      title: catalogItem.title || "AR Experience",
+      thumbnailUrl: catalogItem.thumbnailUrl || "",
+      previewModelUrl: catalogItem.previewModelUrl || "",
+      sourceBatchId: catalogItem.sourceBatchId || "",
+      arConfigSnapshot: catalogItem.arConfigSnapshot || {},
+      mindTargetUrl: catalogItem.mindTargetUrl || "",
+      markerImageUrl: catalogItem.markerImageUrl || "",
+      launchSlug,
+      brandLabel: "",
+      purchasedAt: nowTs,
+      updatedAt: nowTs
+    };
+
+    tx.set(orderRef, orderDoc, { merge: false });
+    tx.set(entitlementRef, entitlementDoc, { merge: false });
+    return {
+      alreadyFulfilled: false,
+      order: { ...orderDoc, createdAt: new Date().toISOString(), fulfilledAt: new Date().toISOString() },
+      entitlement: { ...entitlementDoc, purchasedAt: new Date().toISOString() }
+    };
+  });
+
+  return result;
+};
+
+exports.createClientLicensePaymentIntent = onCall(async (request) => {
+  if (!request.auth) {
+    throw new HttpsError("unauthenticated", "Partner sign-in is required to purchase AR licenses.");
+  }
+  const { catalogItemId, licenseTier = "standard", paymentEnvironment = "live" } = request.data || {};
+  const db = getAdminDb();
+  const { item, tier, priceCents, currency } = await resolveServerCatalogPricing(db, catalogItemId, licenseTier);
+
+  const stripeClient = getStripe();
+  const intent = await stripeClient.paymentIntents.create({
+    amount: priceCents,
+    currency: currency.toLowerCase(),
+    automatic_payment_methods: { enabled: true },
+    description: `StarWeAR ${tier.toUpperCase()} License — ${item.title}`,
+    metadata: {
+      kind: "client_ar_license",
+      clientUid: request.auth.uid,
+      catalogItemId: item.id,
+      licenseTier: tier,
+      paymentEnvironment: paymentEnvironment === "sandbox" ? "sandbox" : "live"
+    }
+  });
+
+  return {
+    paymentIntentId: intent.id,
+    clientSecret: intent.client_secret,
+    amountCents: priceCents,
+    currency,
+    licenseTier: tier,
+    catalogTitle: item.title
+  };
+});
+
+exports.confirmClientLicenseOrder = onCall(async (request) => {
+  if (!request.auth) {
+    throw new HttpsError("unauthenticated", "Partner sign-in is required to confirm license fulfillment.");
+  }
+  const {
+    paymentIntentId,
+    catalogItemId,
+    licenseTier = "standard",
+    paymentEnvironment = "live",
+    sandboxSimulated = false
+  } = request.data || {};
+
+  const db = getAdminDb();
+  const { item, tier, priceCents, currency } = await resolveServerCatalogPricing(db, catalogItemId, licenseTier);
+
+  let verifiedTxId = String(paymentIntentId || "").trim();
+  const isSandbox = paymentEnvironment === "sandbox";
+
+  if (isSandbox && sandboxSimulated) {
+    // Allow explicit sandbox fulfillment for partner checkout verification without live charges
+    verifiedTxId = verifiedTxId || `pi_sandbox_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  } else {
+    if (!verifiedTxId) {
+      throw new HttpsError("invalid-argument", "Missing Stripe paymentIntentId.");
+    }
+    const stripeClient = getStripe();
+    const intent = await stripeClient.paymentIntents.retrieve(verifiedTxId);
+    if (!intent || intent.status !== "succeeded") {
+      throw new HttpsError(
+        "failed-precondition",
+        `Payment intent is not succeeded (status: ${intent?.status || "unknown"}).`
+      );
+    }
+    if (intent.metadata?.clientUid && intent.metadata.clientUid !== request.auth.uid) {
+      throw new HttpsError("permission-denied", "Payment intent does not belong to this partner account.");
+    }
+    if (Number(intent.amount_received || intent.amount) < priceCents) {
+      throw new HttpsError("failed-precondition", "Payment amount does not match catalog license price.");
+    }
+  }
+
+  const fulfilled = await fulfillClientLicenseAtomically({
+    db,
+    clientUid: request.auth.uid,
+    clientEmail: request.auth.token?.email || "",
+    catalogItem: item,
+    licenseTier: tier,
+    priceCents,
+    currency,
+    paymentProvider: "stripe",
+    paymentEnvironment: isSandbox ? "sandbox" : "live",
+    providerTransactionId: verifiedTxId
+  });
+
+  return {
+    success: true,
+    ...fulfilled
+  };
+});
+
+exports.createClientLicensePayPalOrder = onCall(async (request) => {
+  if (!request.auth) {
+    throw new HttpsError("unauthenticated", "Partner sign-in is required to create a PayPal license order.");
+  }
+  const {
+    catalogItemId,
+    licenseTier = "standard",
+    successUrl,
+    cancelUrl
+  } = request.data || {};
+  const db = getAdminDb();
+  const { item, tier, priceCents, currency } = await resolveServerCatalogPricing(db, catalogItemId, licenseTier);
+  const priceDollars = Number((priceCents / 100).toFixed(2));
+
+  const ppResult = await createPayPalOrder({
+    items: [
+      {
+        name: `${item.title} (${tier === "commercial" ? "Commercial" : "Standard"} AR License)`.slice(0, 120),
+        price: priceDollars,
+        quantity: 1
+      }
+    ],
+    total: priceDollars,
+    currency,
+    successUrl: successUrl || "https://ttl44.com/portal/library",
+    cancelUrl: cancelUrl || `https://ttl44.com/portal/collections/${item.id}`,
+    orderDocId: `client_${request.auth.uid}_${item.id}_${tier}`
+  });
+
+  return {
+    orderId: ppResult.id || ppResult.orderId,
+    id: ppResult.id || ppResult.orderId,
+    approvalUrl: ppResult.approvalUrl || null,
+    amountCents: priceCents,
+    currency,
+    licenseTier: tier
+  };
+});
+
+exports.captureClientLicensePayPalOrder = onCall(async (request) => {
+  if (!request.auth) {
+    throw new HttpsError("unauthenticated", "Partner sign-in is required to capture a PayPal license order.");
+  }
+  const {
+    orderId,
+    catalogItemId,
+    licenseTier = "standard",
+    paymentEnvironment = "live",
+    sandboxSimulated = false
+  } = request.data || {};
+
+  const db = getAdminDb();
+  const { item, tier, priceCents, currency } = await resolveServerCatalogPricing(db, catalogItemId, licenseTier);
+  const isSandbox = paymentEnvironment === "sandbox";
+
+  let verifiedTxId = String(orderId || "").trim();
+  if (isSandbox && sandboxSimulated) {
+    verifiedTxId = verifiedTxId || `pp_sandbox_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  } else {
+    if (!verifiedTxId) {
+      throw new HttpsError("invalid-argument", "Missing PayPal orderId.");
+    }
+    const captureRes = await capturePayPalOrder({ orderId: verifiedTxId });
+    const status = String(captureRes?.status || "").toUpperCase();
+    if (status && status !== "COMPLETED" && status !== "APPROVED") {
+      throw new HttpsError("failed-precondition", `PayPal capture did not complete (status: ${status}).`);
+    }
+  }
+
+  const fulfilled = await fulfillClientLicenseAtomically({
+    db,
+    clientUid: request.auth.uid,
+    clientEmail: request.auth.token?.email || "",
+    catalogItem: item,
+    licenseTier: tier,
+    priceCents,
+    currency,
+    paymentProvider: "paypal",
+    paymentEnvironment: isSandbox ? "sandbox" : "live",
+    providerTransactionId: verifiedTxId
+  });
+
+  return {
+    success: true,
+    ...fulfilled
+  };
+});
+
 
 

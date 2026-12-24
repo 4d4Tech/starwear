@@ -1,10 +1,12 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { 
   onAuthStateChanged, 
-  signInWithEmailAndPassword, 
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  updateProfile,
   signOut as firebaseSignOut 
 } from 'firebase/auth';
-import { doc, getDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { auth, db } from '../firebase';
 
 const AuthContext = createContext();
@@ -23,6 +25,8 @@ export function AuthProvider({ children }) {
   const [isSuperAdmin, setIsSuperAdmin] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
   const [isCreator, setIsCreator] = useState(false);
+  const [isClient, setIsClient] = useState(false);
+  const [clientProfile, setClientProfile] = useState(null);
   const [loading, setLoading] = useState(true);
 
   // Helper function to determine if a user has admin, superadmin, or creator rights
@@ -97,27 +101,48 @@ export function AuthProvider({ children }) {
           }
         }
       }
+      // 5. Check Firestore 'client_accounts' collection (Partner / Client Portal)
+      const clientDocRef = doc(db, 'client_accounts', user.uid);
+      const clientSnap = await getDoc(clientDocRef);
+      if (clientSnap.exists()) {
+        const cData = clientSnap.data();
+        const profile = { uid: user.uid, ...cData };
+        return {
+          isSuper: false,
+          isAdmin: false,
+          isCreator: false,
+          isClient: true,
+          clientProfile: profile,
+          canAccessStudio: Boolean(cData?.features?.studioAccess === true),
+          canAccessARTest: false,
+          type: 'client'
+        };
+      }
     } catch (err) {
       console.error('Error verifying admin permissions:', err);
     }
 
-    return { isSuper: false, isAdmin: false, isCreator: false, canAccessStudio: false, canAccessARTest: false, type: 'user' };
+    return { isSuper: false, isAdmin: false, isCreator: false, isClient: false, clientProfile: null, canAccessStudio: false, canAccessARTest: false, type: 'user' };
   };
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       if (user) {
         setCurrentUser(user);
-        const { isSuper, isAdmin: isAdm, isCreator: isCrt, type } = await verifyRoles(user);
+        const { isSuper, isAdmin: isAdm, isCreator: isCrt, isClient: isCli, clientProfile: cProf, type } = await verifyRoles(user);
         setIsSuperAdmin(isSuper);
         setIsAdmin(isAdm);
         setIsCreator(isCrt);
+        setIsClient(Boolean(isCli));
+        setClientProfile(cProf || null);
         setUserType(type);
       } else {
         setCurrentUser(null);
         setIsSuperAdmin(false);
         setIsAdmin(false);
         setIsCreator(false);
+        setIsClient(false);
+        setClientProfile(null);
         setUserType(null);
       }
       setLoading(false);
@@ -126,16 +151,104 @@ export function AuthProvider({ children }) {
     return () => unsubscribe();
   }, []);
 
+  const refreshClientProfile = useCallback(async (uidOverride = null) => {
+    const targetUid = uidOverride || auth.currentUser?.uid;
+    if (!targetUid) return null;
+    try {
+      const snap = await getDoc(doc(db, 'client_accounts', targetUid));
+      if (snap.exists()) {
+        const profile = { uid: targetUid, ...snap.data() };
+        setClientProfile(profile);
+        setIsClient((prev) => prev || (!isAdmin && !isSuperAdmin));
+        return profile;
+      }
+    } catch (err) {
+      console.warn('[AuthContext] refreshClientProfile error:', err);
+    }
+    return null;
+  }, [isAdmin, isSuperAdmin]);
+
   const login = async (email, password) => {
     const userCredential = await signInWithEmailAndPassword(auth, email, password);
     const user = userCredential.user;
     setCurrentUser(user);
-    const { isSuper, isAdmin: isAdm, isCreator: isCrt, canAccessStudio: canStudio, type } = await verifyRoles(user);
+    const { isSuper, isAdmin: isAdm, isCreator: isCrt, isClient: isCli, clientProfile: cProf, canAccessStudio: canStudio, type } = await verifyRoles(user);
     setIsSuperAdmin(isSuper);
     setIsAdmin(isAdm);
     setIsCreator(isCrt);
+    setIsClient(Boolean(isCli));
+    setClientProfile(cProf || null);
     setUserType(type);
-    return { user, isSuperAdmin: isSuper, isSuperUser: isSuper, isAdmin: isAdm, isCreator: isCrt, canAccessStudio: canStudio, userType: type };
+    return {
+      user,
+      isSuperAdmin: isSuper,
+      isSuperUser: isSuper,
+      isAdmin: isAdm,
+      isCreator: isCrt,
+      isClient: Boolean(isCli),
+      clientProfile: cProf || null,
+      canAccessStudio: canStudio,
+      userType: type
+    };
+  };
+
+  const registerClient = async ({
+    email,
+    password,
+    displayName,
+    companyName,
+    businessType = 'graphic_design',
+    website = ''
+  }) => {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanName = String(displayName || '').trim();
+    const cleanCompany = String(companyName || '').trim();
+    let cleanWebsite = String(website || '').trim();
+    if (cleanWebsite && !/^https?:\/\//i.test(cleanWebsite)) {
+      cleanWebsite = `https://${cleanWebsite}`;
+    }
+
+    let user = auth.currentUser;
+    if (!user || user.email?.toLowerCase() !== cleanEmail) {
+      const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+      user = cred.user;
+    }
+
+    if (cleanName && user.displayName !== cleanName) {
+      try {
+        await updateProfile(user, { displayName: cleanName });
+      } catch (err) {
+        console.warn('[AuthContext] updateProfile notice:', err);
+      }
+    }
+
+    const accountDoc = {
+      uid: user.uid,
+      email: cleanEmail || user.email || '',
+      displayName: cleanName || user.displayName || cleanCompany || 'Partner',
+      companyName: cleanCompany || cleanName || 'Partner Studio',
+      businessType: businessType || 'other',
+      website: cleanWebsite,
+      role: 'client',
+      status: 'active',
+      features: {
+        studioAccess: false,
+        customBranding: false
+      },
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    };
+
+    await setDoc(doc(db, 'client_accounts', user.uid), accountDoc, { merge: false });
+    const profile = { ...accountDoc, createdAt: new Date(), updatedAt: new Date() };
+    setCurrentUser(user);
+    setIsSuperAdmin(false);
+    setIsAdmin(false);
+    setIsCreator(false);
+    setIsClient(true);
+    setClientProfile(profile);
+    setUserType('client');
+    return { user, clientProfile: profile };
   };
 
   const logout = async () => {
@@ -144,11 +257,16 @@ export function AuthProvider({ children }) {
     setIsSuperAdmin(false);
     setIsAdmin(false);
     setIsCreator(false);
+    setIsClient(false);
+    setClientProfile(null);
     setUserType(null);
   };
 
   // Only authenticated admin users (superadmin or admin) have access to Studio 4D4 and AR-Test
-  const canAccessStudio = Boolean(currentUser && (isSuperAdmin || isAdmin));
+  // Forward-compatible studioAccess flag defaults to false for all client accounts
+  const canAccessStudio = Boolean(
+    currentUser && (isSuperAdmin || isAdmin || (isClient && clientProfile?.features?.studioAccess === true))
+  );
   const canAccessARTest = Boolean(currentUser && (isSuperAdmin || isAdmin));
 
   const isSuperUser = Boolean(currentUser && isSuperAdmin);
@@ -160,10 +278,14 @@ export function AuthProvider({ children }) {
     isSuperAdmin,
     isSuperUser,
     isCreator,
+    isClient,
+    clientProfile,
     canAccessStudio,
     canAccessARTest,
     loading,
     login,
+    registerClient,
+    refreshClientProfile,
     logout
   };
 

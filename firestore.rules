@@ -111,6 +111,158 @@ service cloud.firestore {
       allow read, update, delete: if isAdmin();
     }
 
+    // ===============================================================
+    // StarWeAR Client & Partner Portal — Assumed Data Model & Validators
+    // ===============================================================
+    //
+    // Collection: client_accounts/{uid}
+    //   - uid: string (required, immutable, == document id, 1..128 chars)
+    //   - email: string (required, immutable for clients, valid email, 3..254 chars)
+    //   - displayName: string (required, 1..120 chars)
+    //   - companyName: string (required, 1..160 chars)
+    //   - businessType: string (required, enum: graphic_design | apparel_brand | artist_creative | agency | other)
+    //   - website: string | null (optional, empty string or http(s):// URL, <= 300 chars)
+    //   - role: string (required, immutable for clients, 'client')
+    //   - status: string (required, immutable for clients, enum: active | suspended; 'active' on self-create)
+    //   - features: map (required, immutable for clients, keys: studioAccess bool, customBranding bool; both false on self-create)
+    //   - createdAt: timestamp (required, immutable for clients)
+    //   - updatedAt: timestamp (required)
+    //
+    // Collection: ar_catalog_items/{itemId}
+    //   - Curated AR experiences published by StarWeAR admins (publicly readable when published == true; admin-only writes)
+    //
+    // Collection: client_entitlements/{entitlementId}
+    //   - Owned AR experiences fulfilled server-side via Admin SDK Cloud Functions or admin grants
+    //   - Client owners may read their own entitlements (clientUid == auth.uid) and update only brandLabel (<= 120 chars) + updatedAt (timestamp)
+    //
+    // Collection: client_orders/{orderId}
+    //   - Client portal AR license orders created/updated server-side via payment fulfillment Cloud Functions
+    //   - Client owners may only read their own orders (clientUid == auth.uid); all writes restricted to admins
+    // ===============================================================
+
+    function isValidClientPortalEmail(email) {
+      return email is string &&
+        email.size() >= 3 &&
+        email.size() <= 254 &&
+        email.matches('^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    function isValidOptionalClientWebsite(data) {
+      return !('website' in data) ||
+        data.website == null ||
+        (
+          data.website is string &&
+          (
+            data.website == '' ||
+            (
+              data.website.size() <= 300 &&
+              (data.website.matches('^https://.*') || data.website.matches('^http://.*'))
+            )
+          )
+        );
+    }
+
+    function isValidClientAccount(data, uid) {
+      return data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'companyName', 'businessType',
+          'website', 'role', 'status', 'features', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasAll([
+          'uid', 'email', 'displayName', 'companyName', 'businessType',
+          'role', 'status', 'features', 'createdAt', 'updatedAt'
+        ]) &&
+        data.uid is string && data.uid == uid && data.uid.size() > 0 && data.uid.size() <= 128 &&
+        isValidClientPortalEmail(data.email) &&
+        data.displayName is string && data.displayName.size() > 0 && data.displayName.size() <= 120 &&
+        data.companyName is string && data.companyName.size() > 0 && data.companyName.size() <= 160 &&
+        data.businessType is string &&
+        data.businessType in ['graphic_design', 'apparel_brand', 'artist_creative', 'agency', 'other'] &&
+        isValidOptionalClientWebsite(data) &&
+        data.role is string && data.role == 'client' &&
+        data.status is string && data.status in ['active', 'suspended'] &&
+        data.features is map &&
+        data.features.keys().hasOnly(['studioAccess', 'customBranding']) &&
+        data.features.keys().hasAll(['studioAccess', 'customBranding']) &&
+        data.features.studioAccess is bool &&
+        data.features.customBranding is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidClientEntitlementUpdate() {
+      let changedKeys = request.resource.data.diff(resource.data).affectedKeys();
+      return changedKeys.hasOnly(['brandLabel', 'updatedAt']) &&
+        request.resource.data.clientUid == resource.data.clientUid &&
+        (
+          !('brandLabel' in request.resource.data) ||
+          (request.resource.data.brandLabel is string && request.resource.data.brandLabel.size() <= 120)
+        ) &&
+        (
+          !changedKeys.hasAny(['updatedAt']) ||
+          request.resource.data.updatedAt is timestamp
+        );
+    }
+
+    // Client & Partner Accounts
+    match /client_accounts/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow create: if isAdmin() || (
+        isOwner(uid) &&
+        isValidClientAccount(request.resource.data, uid) &&
+        request.resource.data.uid == uid &&
+        request.resource.data.role == 'client' &&
+        request.resource.data.status == 'active' &&
+        request.resource.data.features is map &&
+        request.resource.data.features.studioAccess == false &&
+        request.resource.data.features.customBranding == false &&
+        (
+          !(request.auth.token.email is string) ||
+          request.resource.data.email.lower() == request.auth.token.email.lower()
+        )
+      );
+      allow update: if isAdmin() || (
+        isOwner(uid) &&
+        isValidClientAccount(request.resource.data, uid) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'displayName', 'companyName', 'businessType', 'website', 'updatedAt'
+        ]) &&
+        request.resource.data.uid == resource.data.uid &&
+        request.resource.data.email == resource.data.email &&
+        request.resource.data.role == resource.data.role &&
+        request.resource.data.status == resource.data.status &&
+        request.resource.data.features == resource.data.features &&
+        request.resource.data.createdAt == resource.data.createdAt
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Curated AR Catalog Items (Published items browseable; admin-only writes)
+    match /ar_catalog_items/{itemId} {
+      allow read: if isAdmin() || resource.data.published == true;
+      allow create, update, delete: if isAdmin();
+    }
+
+    // Client AR Library Entitlements (Fulfilled server-side; client can only update brandLabel)
+    match /client_entitlements/{entitlementId} {
+      allow read: if isAdmin() || (
+        isAuthenticated() && resource.data.clientUid == request.auth.uid
+      );
+      allow update: if isAdmin() || (
+        isAuthenticated() &&
+        resource.data.clientUid == request.auth.uid &&
+        isValidClientEntitlementUpdate()
+      );
+      allow create, delete: if isAdmin();
+    }
+
+    // Client AR License Orders (Fulfilled server-side; read-only for owning client)
+    match /client_orders/{orderId} {
+      allow read: if isAdmin() || (
+        isAuthenticated() && resource.data.clientUid == request.auth.uid
+      );
+      allow create, update, delete: if isAdmin();
+    }
+
     // Default Fallback
     match /{document=**} {
       allow read: if true;

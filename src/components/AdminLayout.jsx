@@ -82,6 +82,10 @@ const AdminLayout = () => {
             <span className="material-symbols-outlined">category</span>
             <span>MODEL TEMPLATES</span>
           </Link>
+          <Link to="/admin/ar-catalog" className={getLinkClass('/admin/ar-catalog')}>
+            <span className="material-symbols-outlined text-cyan-500">view_in_ar</span>
+            <span>AR CATALOG</span>
+          </Link>
           {isSuperAdmin && (
             <Link to="/admin/team" className={getLinkClass('/admin/team')}>
               <span className="material-symbols-outlined">manage_accounts</span>
