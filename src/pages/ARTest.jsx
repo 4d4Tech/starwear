@@ -11324,6 +11324,14 @@ const ARTest = () => {
     }
   }, [enterInteractionPlayMode, exitInteractionPlayMode]);
 
+  const handleReplayInteractionDebugLogEntry = useCallback((entry) => {
+    const runtime = interactionRuntimeRef.current;
+    if (!runtime || !runtime.isPlaying || !entry) {
+      return { ok: false, reason: 'Play Mode is not active' };
+    }
+    return runtime.replayDebugLogEntry(entry);
+  }, []);
+
   // Shortcut: Ctrl/Cmd + P toggles Play Mode (plus Escape exits Play Mode)
   useEffect(() => {
     const onPlayModeShortcut = (e) => {
@@ -30255,7 +30263,11 @@ const ARTest = () => {
               eyedropperContext={interactionEyedropper}
               debugLog={interactionDebugLog}
               runtimeVariables={interactionLiveVars}
-              onClearDebugLog={() => setInteractionDebugLog([])}
+              onClearDebugLog={() => {
+                interactionRuntimeRef.current?.clearDebugLog?.();
+                setInteractionDebugLog([]);
+              }}
+              onReplayDebugLogEntry={handleReplayInteractionDebugLogEntry}
               onSelectTargetKey={handleSelectInteractionTargetKey}
               onOpenGroupsTab={() => setActiveTab('groups')}
               onOpenTimeline={handleOpenTimelineForInteraction}

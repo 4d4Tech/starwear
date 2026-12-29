@@ -310,13 +310,14 @@ export class AnimationBridge {
     startTime = 0,
     endTime = null,
     crossfadeDuration = 0.3,
+    forceRestart = false,
     _notifyTargetUUID = null
   } = {}) {
     // =========================================================================
     // MODE A: MASTER TIMELINE CONTROL (`scope === 'timeline'`)
     // =========================================================================
     if (scope === 'timeline') {
-      return this._playMasterTimeline({ mode, loop, speed, reverse, startTime, endTime });
+      return this._playMasterTimeline({ mode, loop, speed, reverse, startTime, endTime, forceRestart });
     }
 
     if (!targetUUID) return { ok: false, reason: 'Missing targetUUID' };
@@ -378,7 +379,7 @@ export class AnimationBridge {
             : clipDur;
         const safeSpeed = Math.max(0.05, Number(speed) || 1);
         const isRev = Boolean(reverse);
-        const isRestart = mode === 'restart';
+        const isRestart = mode === 'restart' || Boolean(forceRestart);
 
         // Isolate this triggered clip as the active enabled clip on this target
         // and mark this target as interaction-controlled so AnimationManager's master clock never fights it
@@ -468,6 +469,7 @@ export class AnimationBridge {
           startTime,
           endTime,
           crossfadeDuration,
+          forceRestart,
           _notifyTargetUUID: i === 0 ? targetUUID : m.key
         });
         if (res.ok) {
@@ -555,7 +557,15 @@ export class AnimationBridge {
   /**
    * Controls the entire synchronized Master Animation Timeline during Play Mode.
    */
-  _playMasterTimeline({ mode = 'play', loop = 'repeat', speed = 1, reverse = false, startTime = 0, endTime = null }) {
+  _playMasterTimeline({
+    mode = 'play',
+    loop = 'repeat',
+    speed = 1,
+    reverse = false,
+    startTime = 0,
+    endTime = null,
+    forceRestart = false
+  }) {
     const mgr = typeof this.getAnimationManager === 'function' ? this.getAnimationManager() : null;
     if (!mgr) return { ok: false, reason: 'Animation Timeline manager is not active' };
 
@@ -630,7 +640,10 @@ export class AnimationBridge {
     const prevTime = this._masterTimelineCtrl && !this._masterTimelineCtrl.finishedFired
       ? this._masterTimelineCtrl.time
       : null;
-    const initTime = mode === 'restart' || prevTime === null ? (isRev ? safeEnd : safeStart) : prevTime;
+    const initTime =
+      mode === 'restart' || Boolean(forceRestart) || prevTime === null
+        ? (isRev ? safeEnd : safeStart)
+        : prevTime;
 
     this._masterTimelineCtrl = {
       mgr,

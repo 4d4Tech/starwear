@@ -291,9 +291,64 @@ export class InteractionRuntime {
         return;
       }
 
-      this._log('event', `${triggerType}(${this._label(targetKey)})`, `Executing ${rule.actions.length} action(s)`);
+      this._log(
+        'event',
+        `${triggerType}(${this._label(targetKey)})`,
+        `Executing ${rule.actions.length} action(s)`,
+        rule.actions?.length > 0
+          ? {
+              kind: 'rule',
+              rule: cloneReplayData(rule),
+              triggerType,
+              targetKey
+            }
+          : null
+      );
       this._executeActionChain(rule, 0, chainDepth + 1);
     }
+  }
+
+  /**
+   * Replays a previously logged event or action entry directly in the active Play Mode scene
+   * without appending duplicate entries to the Live Debug Log.
+   */
+  replayDebugLogEntry(entryOrId) {
+    if (!this.isPlaying) {
+      return { ok: false, reason: 'Play Mode is not active' };
+    }
+
+    const entry =
+      typeof entryOrId === 'object' && entryOrId !== null
+        ? this.debugLog.find((e) => e.id === entryOrId.id) || entryOrId
+        : this.debugLog.find((e) => e.id === entryOrId);
+
+    const replay = entry?.replay;
+    if (!replay) {
+      return { ok: false, reason: 'Log entry is not playable' };
+    }
+
+    this._frameChainCount = 0;
+
+    if (replay.kind === 'rule' && replay.rule) {
+      this._executeActionChain(replay.rule, 0, 1, {
+        silent: true,
+        forceRestartAnimations: true
+      });
+      return { ok: true, kind: 'rule' };
+    }
+
+    if (replay.kind === 'action' && replay.action) {
+      return this._executeSingleAction(replay.action, replay.fallbackTargetKey, {
+        silent: true,
+        forceRestartAnimations: true
+      });
+    }
+
+    return { ok: false, reason: 'Unsupported replay entry' };
+  }
+
+  clearDebugLog() {
+    this.debugLog = [];
   }
 
   /**
@@ -328,10 +383,12 @@ export class InteractionRuntime {
     return true;
   }
 
-  _executeActionChain(rule, startIndex, chainDepth) {
+  _executeActionChain(rule, startIndex, chainDepth, { silent = false, forceRestartAnimations = false } = {}) {
     if (!this.isPlaying) return;
     if (chainDepth > MAX_CHAIN_DEPTH) {
-      this._log('warn', 'Loop guard halted action chain', `maxChainDepth (${MAX_CHAIN_DEPTH}) reached`);
+      if (!silent) {
+        this._log('warn', 'Loop guard halted action chain', `maxChainDepth (${MAX_CHAIN_DEPTH}) reached`);
+      }
       return;
     }
 
@@ -343,74 +400,87 @@ export class InteractionRuntime {
 
       if (action.type === 'Delay') {
         const delayMs = Math.max(0, (Number(action.seconds) || 0) * 1000);
-        this._log('action', `Delay(${(delayMs / 1000).toFixed(2)}s)`, 'Pausing action chain');
+        if (!silent) {
+          this._log('action', `Delay(${(delayMs / 1000).toFixed(2)}s)`, 'Pausing action chain');
+        }
         const timerId = setTimeout(() => {
           this.pendingTimers.delete(timerId);
           if (!this.isPlaying) return;
-          this._executeActionChain(rule, i + 1, chainDepth);
+          this._executeActionChain(rule, i + 1, chainDepth, { silent, forceRestartAnimations });
         }, delayMs);
         this.pendingTimers.add(timerId);
         return;
       }
 
-      this._executeSingleAction(action, rule.targetObjectUUID);
+      this._executeSingleAction(action, rule.targetObjectUUID, { silent, forceRestartAnimations });
     }
   }
 
-  _executeSingleAction(action, fallbackTargetKey) {
+  _executeSingleAction(action, fallbackTargetKey, { silent = false, forceRestartAnimations = false } = {}) {
     const targetKey = action.targetUUID || fallbackTargetKey;
     const isGroup = isGroupTargetKey(targetKey);
+    const makeActionReplay = () => ({
+      kind: 'action',
+      action: cloneReplayData(action),
+      fallbackTargetKey
+    });
 
     switch (action.type) {
       case 'TransitionState': {
         if (isGroup) {
           const members = this.resolveGroupMembers(targetKey) || [];
           if (members.length === 0) {
-            this._log('warn', `Missing/Empty Group (${this._label(targetKey)})`, 'Skipped TransitionState');
-            return;
+            if (!silent) this._log('warn', `Missing/Empty Group (${this._label(targetKey)})`, 'Skipped TransitionState');
+            return { ok: false, reason: 'Missing or empty group' };
           }
           this.sandbox.ensureGroupSnapshot(targetKey, members);
           const props = this._resolveGroupStateProperties(targetKey, action.stateId, members);
           if (!props) {
-            this._log('warn', `Missing Group State (${action.stateId})`, `On ${this._label(targetKey)}`);
-            return;
+            if (!silent) this._log('warn', `Missing Group State (${action.stateId})`, `On ${this._label(targetKey)}`);
+            return { ok: false, reason: 'Missing group state' };
           }
           this.activeObjectStates.set(targetKey, action.stateId);
-          this._log(
-            'action',
-            `TransitionState(${this._label(targetKey)}, "${this._getStateName(action.stateId)}")`,
-            `${members.length} members • ${action.duration}s${action.stagger > 0 ? ` • stagger ${action.stagger}s` : ''}`
-          );
+          if (!silent) {
+            this._log(
+              'action',
+              `TransitionState(${this._label(targetKey)}, "${this._getStateName(action.stateId)}")`,
+              `${members.length} members • ${action.duration}s${action.stagger > 0 ? ` • stagger ${action.stagger}s` : ''}`,
+              makeActionReplay()
+            );
+          }
           this.transitionManager.transitionGroupToState(targetKey, members, props, {
             duration: action.duration,
             easing: action.easing,
             stagger: action.stagger || 0
           });
-          return;
+          return { ok: true };
         }
 
         const obj = this.resolveObject(targetKey);
         if (!obj) {
-          this._log('warn', `Missing Target (${targetKey})`, 'Skipped TransitionState');
-          return;
+          if (!silent) this._log('warn', `Missing Target (${targetKey})`, 'Skipped TransitionState');
+          return { ok: false, reason: 'Missing target' };
         }
         this.sandbox.ensureSnapshot(targetKey, obj);
         const props = this._resolveStateProperties(targetKey, action.stateId);
         if (!props) {
-          this._log('warn', `Missing State (${action.stateId})`, `On ${this._label(targetKey)}`);
-          return;
+          if (!silent) this._log('warn', `Missing State (${action.stateId})`, `On ${this._label(targetKey)}`);
+          return { ok: false, reason: 'Missing state' };
         }
         this.activeObjectStates.set(targetKey, action.stateId);
-        this._log(
-          'action',
-          `TransitionState(${this._label(targetKey)}, "${this._getStateName(action.stateId)}")`,
-          `${action.duration}s • ${action.easing}`
-        );
+        if (!silent) {
+          this._log(
+            'action',
+            `TransitionState(${this._label(targetKey)}, "${this._getStateName(action.stateId)}")`,
+            `${action.duration}s • ${action.easing}`,
+            makeActionReplay()
+          );
+        }
         this.transitionManager.transitionObjectToState(targetKey, obj, props, {
           duration: action.duration,
           easing: action.easing
         });
-        break;
+        return { ok: true };
       }
 
       case 'ToggleState': {
@@ -422,51 +492,57 @@ export class InteractionRuntime {
         if (isGroup) {
           const members = this.resolveGroupMembers(targetKey) || [];
           if (members.length === 0) {
-            this._log('warn', `Missing/Empty Group (${this._label(targetKey)})`, 'Skipped ToggleState');
-            return;
+            if (!silent) this._log('warn', `Missing/Empty Group (${this._label(targetKey)})`, 'Skipped ToggleState');
+            return { ok: false, reason: 'Missing or empty group' };
           }
           this.sandbox.ensureGroupSnapshot(targetKey, members);
           const props = this._resolveGroupStateProperties(targetKey, nextStateId, members);
           if (!props) {
-            this._log('warn', `Missing Group State (${nextStateId})`, `On ${this._label(targetKey)}`);
-            return;
+            if (!silent) this._log('warn', `Missing Group State (${nextStateId})`, `On ${this._label(targetKey)}`);
+            return { ok: false, reason: 'Missing group state' };
           }
           this.activeObjectStates.set(targetKey, nextStateId);
-          this._log(
-            'action',
-            `ToggleState(${this._label(targetKey)} → "${this._getStateName(nextStateId)}")`,
-            `${members.length} members • ${action.duration}s${action.stagger > 0 ? ` • stagger ${action.stagger}s` : ''}`
-          );
+          if (!silent) {
+            this._log(
+              'action',
+              `ToggleState(${this._label(targetKey)} → "${this._getStateName(nextStateId)}")`,
+              `${members.length} members • ${action.duration}s${action.stagger > 0 ? ` • stagger ${action.stagger}s` : ''}`,
+              makeActionReplay()
+            );
+          }
           this.transitionManager.transitionGroupToState(targetKey, members, props, {
             duration: action.duration,
             easing: action.easing,
             stagger: action.stagger || 0
           });
-          return;
+          return { ok: true };
         }
 
         const obj = this.resolveObject(targetKey);
         if (!obj) {
-          this._log('warn', `Missing Target (${targetKey})`, 'Skipped ToggleState');
-          return;
+          if (!silent) this._log('warn', `Missing Target (${targetKey})`, 'Skipped ToggleState');
+          return { ok: false, reason: 'Missing target' };
         }
         this.sandbox.ensureSnapshot(targetKey, obj);
         const props = this._resolveStateProperties(targetKey, nextStateId);
         if (!props) {
-          this._log('warn', `Missing State (${nextStateId})`, `On ${this._label(targetKey)}`);
-          return;
+          if (!silent) this._log('warn', `Missing State (${nextStateId})`, `On ${this._label(targetKey)}`);
+          return { ok: false, reason: 'Missing state' };
         }
         this.activeObjectStates.set(targetKey, nextStateId);
-        this._log(
-          'action',
-          `ToggleState(${this._label(targetKey)} → "${this._getStateName(nextStateId)}")`,
-          `${action.duration}s • ${action.easing}`
-        );
+        if (!silent) {
+          this._log(
+            'action',
+            `ToggleState(${this._label(targetKey)} → "${this._getStateName(nextStateId)}")`,
+            `${action.duration}s • ${action.easing}`,
+            makeActionReplay()
+          );
+        }
         this.transitionManager.transitionObjectToState(targetKey, obj, props, {
           duration: action.duration,
           easing: action.easing
         });
-        break;
+        return { ok: true };
       }
 
       case 'PlayAnimation': {
@@ -480,8 +556,8 @@ export class InteractionRuntime {
           } else {
             const obj = this.resolveObject(targetKey);
             if (!obj && targetKey !== SCENE_TARGET_ID) {
-              this._log('warn', `Missing Target (${targetKey})`, 'Skipped PlayAnimation');
-              return;
+              if (!silent) this._log('warn', `Missing Target (${targetKey})`, 'Skipped PlayAnimation');
+              return { ok: false, reason: 'Missing target' };
             }
             if (obj) this.sandbox.ensureSnapshot(targetKey, obj);
           }
@@ -498,24 +574,30 @@ export class InteractionRuntime {
           reverse: Boolean(action.reverse),
           startTime: action.startTime ?? 0,
           endTime: action.endTime ?? null,
-          crossfadeDuration: action.crossfadeDuration ?? 0.3
+          crossfadeDuration: action.crossfadeDuration ?? 0.3,
+          forceRestart: Boolean(forceRestartAnimations)
         });
         if (res.ok) {
-          this._log(
-            'action',
-            isMasterTimeline
-              ? `Timeline(${res.clipName})`
-              : `PlayAnimation(${this._label(targetKey)}, "${res.clipName}")`,
-            `${action.mode || 'play'} • ${action.loop || 'repeat'}${action.speed && action.speed !== 1 ? ` • ${action.speed}x` : ''}`
-          );
-        } else {
+          if (!silent) {
+            this._log(
+              'action',
+              isMasterTimeline
+                ? `Timeline(${res.clipName})`
+                : `PlayAnimation(${this._label(targetKey)}, "${res.clipName}")`,
+              `${action.mode || 'play'} • ${action.loop || 'repeat'}${action.speed && action.speed !== 1 ? ` • ${action.speed}x` : ''}`,
+              makeActionReplay()
+            );
+          }
+          return { ok: true };
+        }
+        if (!silent) {
           this._log(
             'warn',
             `PlayAnimation failed on ${isMasterTimeline ? 'Master Timeline' : this._label(targetKey)}`,
             res.reason
           );
         }
-        break;
+        return { ok: false, reason: res.reason };
       }
 
       case 'SwapMaterial': {
@@ -549,27 +631,36 @@ export class InteractionRuntime {
         if (isGroup) {
           const members = this.resolveGroupMembers(targetKey) || [];
           if (members.length === 0) {
-            this._log('warn', `Missing/Empty Group (${this._label(targetKey)})`, 'Skipped SwapMaterial');
-            return;
+            if (!silent) this._log('warn', `Missing/Empty Group (${this._label(targetKey)})`, 'Skipped SwapMaterial');
+            return { ok: false, reason: 'Missing or empty group' };
           }
           this.sandbox.ensureGroupSnapshot(targetKey, members);
           let detail = '';
           for (let i = 0; i < members.length; i++) {
             detail = applyMaterialToObject(members[i].object);
           }
-          this._log('action', `SwapMaterial(${this._label(targetKey)})`, `${members.length} members • ${detail}`);
-          return;
+          if (!silent) {
+            this._log(
+              'action',
+              `SwapMaterial(${this._label(targetKey)})`,
+              `${members.length} members • ${detail}`,
+              makeActionReplay()
+            );
+          }
+          return { ok: true };
         }
 
         const obj = this.resolveObject(targetKey);
         if (!obj) {
-          this._log('warn', `Missing Target (${targetKey})`, 'Skipped SwapMaterial');
-          return;
+          if (!silent) this._log('warn', `Missing Target (${targetKey})`, 'Skipped SwapMaterial');
+          return { ok: false, reason: 'Missing target' };
         }
         this.sandbox.ensureSnapshot(targetKey, obj);
         const detail = applyMaterialToObject(obj);
-        this._log('action', `SwapMaterial(${this._label(targetKey)})`, detail);
-        break;
+        if (!silent) {
+          this._log('action', `SwapMaterial(${this._label(targetKey)})`, detail, makeActionReplay());
+        }
+        return { ok: true };
       }
 
       case 'SetVisibility': {
@@ -577,8 +668,8 @@ export class InteractionRuntime {
         if (isGroup) {
           const members = this.resolveGroupMembers(targetKey) || [];
           if (members.length === 0) {
-            this._log('warn', `Missing/Empty Group (${this._label(targetKey)})`, 'Skipped SetVisibility');
-            return;
+            if (!silent) this._log('warn', `Missing/Empty Group (${this._label(targetKey)})`, 'Skipped SetVisibility');
+            return { ok: false, reason: 'Missing or empty group' };
           }
           this.sandbox.ensureGroupSnapshot(targetKey, members);
           const anyVisible = members.some((m) => m.object?.visible !== false);
@@ -586,31 +677,41 @@ export class InteractionRuntime {
           for (let i = 0; i < members.length; i++) {
             if (members[i].object) members[i].object.visible = nextVis;
           }
-          this._log(
-            'action',
-            `SetVisibility(${this._label(targetKey)})`,
-            `${members.length} members → ${nextVis ? 'Visible' : 'Hidden'}`
-          );
-          return;
+          if (!silent) {
+            this._log(
+              'action',
+              `SetVisibility(${this._label(targetKey)})`,
+              `${members.length} members → ${nextVis ? 'Visible' : 'Hidden'}`,
+              makeActionReplay()
+            );
+          }
+          return { ok: true };
         }
 
         const obj = this.resolveObject(targetKey);
         if (!obj) {
-          this._log('warn', `Missing Target (${targetKey})`, 'Skipped SetVisibility');
-          return;
+          if (!silent) this._log('warn', `Missing Target (${targetKey})`, 'Skipped SetVisibility');
+          return { ok: false, reason: 'Missing target' };
         }
         this.sandbox.ensureSnapshot(targetKey, obj);
         if (mode === 'show') obj.visible = true;
         else if (mode === 'hide') obj.visible = false;
         else obj.visible = !obj.visible;
-        this._log('action', `SetVisibility(${this._label(targetKey)})`, obj.visible ? 'Visible' : 'Hidden');
-        break;
+        if (!silent) {
+          this._log(
+            'action',
+            `SetVisibility(${this._label(targetKey)})`,
+            obj.visible ? 'Visible' : 'Hidden',
+            makeActionReplay()
+          );
+        }
+        return { ok: true };
       }
 
       case 'FocusCamera': {
         const camera = this.getCamera();
         const controls = this.getControls();
-        if (!camera) return;
+        if (!camera) return { ok: false, reason: 'Camera unavailable' };
 
         let targetPos = action.targetPosition;
         let targetLookAt = action.targetLookAt;
@@ -654,19 +755,22 @@ export class InteractionRuntime {
         }
 
         if (targetPos || targetLookAt) {
-          this._log('action', 'FocusCamera', `${action.duration ?? 0.8}s`);
+          if (!silent) {
+            this._log('action', 'FocusCamera', `${action.duration ?? 0.8}s`, makeActionReplay());
+          }
           this.transitionManager.transitionCamera(camera, controls, {
             targetPosition: targetPos,
             targetLookAt,
             duration: action.duration ?? 0.8,
             easing: action.easing || 'easeInOutCubic'
           });
+          return { ok: true };
         }
-        break;
+        return { ok: false, reason: 'No camera target' };
       }
 
       case 'SetVariable': {
-        if (!action.variableName) return;
+        if (!action.variableName) return { ok: false, reason: 'Missing variable name' };
         const prev = this.runtimeVariables.get(action.variableName);
         let next = prev;
         if (action.operation === 'toggle') {
@@ -679,8 +783,15 @@ export class InteractionRuntime {
         }
         this.runtimeVariables.set(action.variableName, next);
         this._emitVariablesSnapshot();
-        this._log('action', `SetVariable(${action.variableName} = ${String(next)})`, action.operation);
-        break;
+        if (!silent) {
+          this._log(
+            'action',
+            `SetVariable(${action.variableName} = ${String(next)})`,
+            action.operation,
+            makeActionReplay()
+          );
+        }
+        return { ok: true };
       }
 
       case 'PlayAudioCue': {
@@ -692,9 +803,17 @@ export class InteractionRuntime {
           } else if (typeof audioEngine.triggerCue === 'function') {
             audioEngine.triggerCue(cueId);
           }
-          this._log('action', `PlayAudioCue(${cueId})`, targetKey !== SCENE_TARGET_ID ? this._label(targetKey) : 'Scene');
+          if (!silent) {
+            this._log(
+              'action',
+              `PlayAudioCue(${cueId})`,
+              targetKey !== SCENE_TARGET_ID ? this._label(targetKey) : 'Scene',
+              makeActionReplay()
+            );
+          }
+          return { ok: true };
         }
-        break;
+        return { ok: false, reason: 'Audio engine or cue unavailable' };
       }
 
       case 'StopAudioCue': {
@@ -705,9 +824,12 @@ export class InteractionRuntime {
           } else if (typeof audioEngine.stop === 'function') {
             audioEngine.stop();
           }
-          this._log('action', `StopAudioCue(${action.cueId || 'all'})`, '');
+          if (!silent) {
+            this._log('action', `StopAudioCue(${action.cueId || 'all'})`, '', makeActionReplay());
+          }
+          return { ok: true };
         }
-        break;
+        return { ok: false, reason: 'Audio engine unavailable' };
       }
 
       case 'CrossfadeAudioTrack': {
@@ -718,31 +840,50 @@ export class InteractionRuntime {
           } else if (typeof audioEngine.updateTrack === 'function') {
             audioEngine.updateTrack(action.trackId, { volume: action.targetVolume ?? 0.8 });
           }
-          this._log('action', `CrossfadeAudioTrack(${action.trackId})`, `vol=${action.targetVolume ?? 0.8}`);
+          if (!silent) {
+            this._log(
+              'action',
+              `CrossfadeAudioTrack(${action.trackId})`,
+              `vol=${action.targetVolume ?? 0.8}`,
+              makeActionReplay()
+            );
+          }
+          return { ok: true };
         }
-        break;
+        return { ok: false, reason: 'Audio engine or track unavailable' };
       }
 
       case 'SetAudioEnergy': {
         const audioEngine = this.getAudioEngine?.();
         if (audioEngine && typeof audioEngine.setAudioEnergy === 'function') {
           audioEngine.setAudioEnergy(action.level ?? 1.0);
-          this._log('action', `SetAudioEnergy(${action.level ?? 1.0})`, '');
+          if (!silent) {
+            this._log('action', `SetAudioEnergy(${action.level ?? 1.0})`, '', makeActionReplay());
+          }
+          return { ok: true };
         }
-        break;
+        return { ok: false, reason: 'Audio energy control unavailable' };
       }
 
       case 'MuteAudioBus': {
         const audioEngine = this.getAudioEngine?.();
         if (audioEngine && typeof audioEngine.setMuted === 'function') {
           audioEngine.setMuted(Boolean(action.muted));
-          this._log('action', `MuteAudioBus(${action.muted ? 'Muted' : 'Unmuted'})`, '');
+          if (!silent) {
+            this._log(
+              'action',
+              `MuteAudioBus(${action.muted ? 'Muted' : 'Unmuted'})`,
+              '',
+              makeActionReplay()
+            );
+          }
+          return { ok: true };
         }
-        break;
+        return { ok: false, reason: 'Audio mute control unavailable' };
       }
 
       default:
-        break;
+        return { ok: false, reason: `Unsupported action type: ${action.type}` };
     }
   }
 
@@ -1068,7 +1209,7 @@ export class InteractionRuntime {
     this.onVariablesChange(obj);
   }
 
-  _log(level, summary, detail = '') {
+  _log(level, summary, detail = '', replay = null) {
     const now = new Date();
     const mm = String(now.getMinutes()).padStart(2, '0');
     const ss = String(now.getSeconds()).padStart(2, '0');
@@ -1079,7 +1220,9 @@ export class InteractionRuntime {
       timeLabel: `${mm}:${ss}.${ds}`,
       level,
       summary,
-      detail
+      detail,
+      playable: Boolean(replay),
+      replay: replay || null
     };
     this.debugLog.push(entry);
     if (this.debugLog.length > MAX_DEBUG_LOG_ENTRIES) {
@@ -1088,6 +1231,15 @@ export class InteractionRuntime {
     if (typeof this.onDebugLog === 'function') {
       this.onDebugLog(entry, this.debugLog);
     }
+  }
+}
+
+function cloneReplayData(data) {
+  if (!data || typeof data !== 'object') return null;
+  try {
+    return JSON.parse(JSON.stringify(data));
+  } catch {
+    return data;
   }
 }
 

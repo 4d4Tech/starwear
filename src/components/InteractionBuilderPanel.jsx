@@ -1,5 +1,5 @@
 /* eslint-disable react/prop-types */
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useRef, useEffect } from 'react';
 import {
   ACTION_TYPES,
   CONDITION_OPERATORS,
@@ -47,6 +47,7 @@ export default function InteractionBuilderPanel({
   debugLog = [],
   runtimeVariables = {},
   onClearDebugLog,
+  onReplayDebugLogEntry,
   onSelectTargetKey,
   onOpenGroupsTab,
   onOpenTimeline,
@@ -88,6 +89,31 @@ export default function InteractionBuilderPanel({
   const [newVarDefault, setNewVarDefault] = useState('false');
   const [newBookmarkName, setNewBookmarkName] = useState('');
   const [addMemberSelectKey, setAddMemberSelectKey] = useState('');
+  const [replayingLogId, setReplayingLogId] = useState(null);
+  const replayFlashTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (replayFlashTimerRef.current) {
+        clearTimeout(replayFlashTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleDebugLogItemClick = (entry) => {
+    if (!entry || (!entry.playable && !entry.replay)) return;
+    const res = onReplayDebugLogEntry?.(entry);
+    if (res?.ok !== false) {
+      setReplayingLogId(entry.id);
+      if (replayFlashTimerRef.current) {
+        clearTimeout(replayFlashTimerRef.current);
+      }
+      replayFlashTimerRef.current = setTimeout(() => {
+        setReplayingLogId((prev) => (prev === entry.id ? null : prev));
+        replayFlashTimerRef.current = null;
+      }, 550);
+    }
+  };
 
   const { groupItems, individualItems, objectMap } = useMemo(() => {
     const groups = [];
@@ -341,29 +367,39 @@ export default function InteractionBuilderPanel({
         )}
 
         <div className="rounded-xl bg-neutral-950 border border-neutral-800 overflow-hidden">
-          <div className="px-3 py-2 bg-neutral-900/90 border-b border-neutral-800 flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-neutral-300 flex items-center gap-1.5">
-              <span className="material-symbols-outlined text-sm text-emerald-400">terminal</span>
-              Live Debug Log
-            </span>
+          <div className="px-3 py-2 bg-neutral-900/90 border-b border-neutral-800 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-neutral-300 flex items-center gap-1.5">
+                <span className="material-symbols-outlined text-sm text-emerald-400" aria-hidden="true">terminal</span>
+                Live Debug Log
+              </span>
+              {debugLog.some((entry) => entry.playable || entry.replay) && (
+                <div className="text-[9px] text-neutral-400 mt-0.5">
+                  Click any action or event item to play it in the scene
+                </div>
+              )}
+            </div>
             <button
               type="button"
               onClick={onClearDebugLog}
-              className="text-[10px] text-neutral-400 hover:text-white px-2 py-0.5 rounded bg-neutral-800 hover:bg-neutral-700 cursor-pointer"
+              className="text-[10px] text-neutral-400 hover:text-white px-2 py-0.5 rounded bg-neutral-800 hover:bg-neutral-700 cursor-pointer shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400"
             >
               Clear
             </button>
           </div>
-          <div className="max-h-[420px] overflow-y-auto p-2 space-y-1 font-mono text-[10px]">
+          <div className="max-h-[420px] overflow-y-auto p-2 font-mono text-[10px]">
             {debugLog.length === 0 ? (
               <div className="text-neutral-500 text-center py-6">
                 Waiting for triggers to fire...
               </div>
             ) : (
-              [...debugLog].reverse().map((entry) => (
-                <div
-                  key={entry.id}
-                  className={`px-2 py-1.5 rounded border ${
+              <ul role="list" className="space-y-1">
+                {[...debugLog].reverse().map((entry) => {
+                  const isPlayable = Boolean(
+                    (entry.playable || entry.replay) && typeof onReplayDebugLogEntry === 'function'
+                  );
+                  const isReplaying = replayingLogId === entry.id;
+                  const toneClasses =
                     entry.level === 'warn'
                       ? 'bg-amber-950/35 border-amber-500/35 text-amber-200'
                       : entry.level === 'event'
@@ -372,18 +408,72 @@ export default function InteractionBuilderPanel({
                           ? 'bg-emerald-950/30 border-emerald-500/25 text-emerald-200'
                           : entry.level === 'muted'
                             ? 'bg-neutral-900/60 border-neutral-800 text-neutral-500'
-                            : 'bg-neutral-900/80 border-neutral-800 text-neutral-300'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold truncate">{entry.summary}</span>
-                    <span className="text-[9px] text-neutral-500 shrink-0">[{entry.timeLabel}]</span>
-                  </div>
-                  {entry.detail && (
-                    <div className="text-[9px] opacity-80 truncate mt-0.5">{entry.detail}</div>
-                  )}
-                </div>
-              ))
+                            : 'bg-neutral-900/80 border-neutral-800 text-neutral-300';
+
+                  if (isPlayable) {
+                    const interactiveToneClasses =
+                      entry.level === 'event'
+                        ? 'hover:bg-indigo-900/50 hover:border-indigo-400/70 focus-visible:outline-indigo-400'
+                        : 'hover:bg-emerald-900/45 hover:border-emerald-400/70 focus-visible:outline-emerald-400';
+                    const activePulseClasses = isReplaying
+                      ? entry.level === 'event'
+                        ? 'ring-1 ring-indigo-400 border-indigo-400 bg-indigo-900/55'
+                        : 'ring-1 ring-emerald-400 border-emerald-400 bg-emerald-900/55'
+                      : '';
+
+                    return (
+                      <li key={entry.id}>
+                        <button
+                          type="button"
+                          onClick={() => handleDebugLogItemClick(entry)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.stopPropagation();
+                            }
+                          }}
+                          title="Click to play in scene"
+                          className={`group w-full text-left px-2 py-1.5 min-h-[28px] rounded border transition-[background-color,border-color,transform] duration-150 cursor-pointer active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-1 ${toneClasses} ${interactiveToneClasses} ${activePulseClasses}`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="flex items-center gap-1.5 min-w-0">
+                              <span
+                                className={`material-symbols-outlined text-[13px] shrink-0 transition-opacity ${
+                                  isReplaying
+                                    ? 'opacity-100 text-white'
+                                    : 'opacity-70 group-hover:opacity-100 group-focus-visible:opacity-100'
+                                }`}
+                                aria-hidden="true"
+                              >
+                                {isReplaying ? 'replay' : 'play_arrow'}
+                              </span>
+                              <span className="font-bold truncate">{entry.summary}</span>
+                              <span className="sr-only"> — Play in scene</span>
+                            </span>
+                            <span className="text-[9px] text-neutral-400 shrink-0">[{entry.timeLabel}]</span>
+                          </div>
+                          {entry.detail && (
+                            <div className="text-[9px] opacity-80 truncate mt-0.5 pl-[18px]">{entry.detail}</div>
+                          )}
+                        </button>
+                      </li>
+                    );
+                  }
+
+                  return (
+                    <li key={entry.id}>
+                      <div className={`px-2 py-1.5 rounded border ${toneClasses}`}>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold truncate">{entry.summary}</span>
+                          <span className="text-[9px] text-neutral-500 shrink-0">[{entry.timeLabel}]</span>
+                        </div>
+                        {entry.detail && (
+                          <div className="text-[9px] opacity-80 truncate mt-0.5">{entry.detail}</div>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
             )}
           </div>
         </div>
