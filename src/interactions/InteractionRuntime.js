@@ -87,6 +87,8 @@ export class InteractionRuntime {
     this.proximityInside = new Map();
     /** @type {Set<ReturnType<typeof setTimeout>>} */
     this.pendingTimers = new Set();
+    /** @type {Array<{ targetKey: string, clipName: string, onReady: Function }>} */
+    this._pendingAnimationWaiters = [];
     /** @type {Array<object>} */
     this.debugLog = [];
     this._logCounter = 0;
@@ -137,6 +139,7 @@ export class InteractionRuntime {
     this.activeObjectStates.clear();
     this.proximityInside.clear();
     this.debugLog = [];
+    this._pendingAnimationWaiters = [];
     this._lastHoveredKeys.clear();
     this._frameChainCount = 0;
 
@@ -202,6 +205,7 @@ export class InteractionRuntime {
     this.isPlaying = false;
     this._detachDomListeners();
     this._clearPendingTimers();
+    this._pendingAnimationWaiters = [];
     this.transitionManager.cancelAll();
     this.animationBridge.resetPlayModeAnimations();
 
@@ -383,7 +387,12 @@ export class InteractionRuntime {
     return true;
   }
 
-  _executeActionChain(rule, startIndex, chainDepth, { silent = false, forceRestartAnimations = false } = {}) {
+  _executeActionChain(
+    rule,
+    startIndex,
+    chainDepth,
+    { silent = false, forceRestartAnimations = false, execState = null } = {}
+  ) {
     if (!this.isPlaying) return;
     if (chainDepth > MAX_CHAIN_DEPTH) {
       if (!silent) {
@@ -392,31 +401,140 @@ export class InteractionRuntime {
       return;
     }
 
+    const state = execState || {
+      scheduledActionIds: new Set(),
+      completedActionIds: new Set(),
+      waiters: new Map(),
+      lastActionId: ''
+    };
+
+    const markActionDone = (actionId) => {
+      if (!actionId || state.completedActionIds.has(actionId)) return;
+      state.completedActionIds.add(actionId);
+      const callbacks = state.waiters.get(actionId);
+      if (callbacks && callbacks.length > 0) {
+        state.waiters.delete(actionId);
+        for (let w = 0; w < callbacks.length; w++) {
+          callbacks[w]();
+        }
+      }
+    };
+
+    const whenActionDone = (actionId, cb) => {
+      if (!actionId || state.completedActionIds.has(actionId)) {
+        cb();
+        return;
+      }
+      let list = state.waiters.get(actionId);
+      if (!list) {
+        list = [];
+        state.waiters.set(actionId, list);
+      }
+      list.push(cb);
+    };
+
     const actions = rule.actions || [];
     for (let i = startIndex; i < actions.length; i++) {
       if (!this.isPlaying) return;
       const action = actions[i];
       if (!action) continue;
+      const actionId = action.id || `__idx_${i}`;
 
       if (action.type === 'Delay') {
         const delayMs = Math.max(0, (Number(action.seconds) || 0) * 1000);
+        state.scheduledActionIds.add(actionId);
+        state.lastActionId = actionId;
         if (!silent) {
           this._log('action', `Delay(${(delayMs / 1000).toFixed(2)}s)`, 'Pausing action chain');
         }
         const timerId = setTimeout(() => {
           this.pendingTimers.delete(timerId);
           if (!this.isPlaying) return;
-          this._executeActionChain(rule, i + 1, chainDepth, { silent, forceRestartAnimations });
+          markActionDone(actionId);
+          this._executeActionChain(rule, i + 1, chainDepth, {
+            silent,
+            forceRestartAnimations,
+            execState: state
+          });
         }, delayMs);
         this.pendingTimers.add(timerId);
         return;
       }
 
-      this._executeSingleAction(action, rule.targetObjectUUID, { silent, forceRestartAnimations });
+      const prevActionId = state.lastActionId;
+      state.scheduledActionIds.add(actionId);
+      state.lastActionId = actionId;
+
+      const delayMode = action.delayMode || 'immediate';
+      const delayMs = Math.max(0, Number(action.delayMs) || 0);
+
+      const runNow = () => {
+        if (!this.isPlaying) return;
+        let doneCalled = false;
+        const handleDone = () => {
+          if (doneCalled) return;
+          doneCalled = true;
+          markActionDone(actionId);
+        };
+        const res = this._executeSingleAction(action, rule.targetObjectUUID, {
+          silent,
+          forceRestartAnimations,
+          onComplete: handleDone
+        });
+        if (!res?.asyncPending) {
+          handleDone();
+        }
+      };
+
+      const scheduleAfterOptionalMs = () => {
+        if (!this.isPlaying) return;
+        if (delayMs > 0) {
+          const timerId = setTimeout(() => {
+            this.pendingTimers.delete(timerId);
+            if (!this.isPlaying) return;
+            runNow();
+          }, delayMs);
+          this.pendingTimers.add(timerId);
+        } else {
+          runNow();
+        }
+      };
+
+      if (delayMode === 'delay') {
+        scheduleAfterOptionalMs();
+      } else if (delayMode === 'afterAction') {
+        const targetWaitId = action.waitForActionId || prevActionId;
+        if (targetWaitId && state.scheduledActionIds.has(targetWaitId) && targetWaitId !== actionId) {
+          whenActionDone(targetWaitId, scheduleAfterOptionalMs);
+        } else {
+          scheduleAfterOptionalMs();
+        }
+      } else if (delayMode === 'afterAnimation') {
+        this._registerAnimationWaiter({
+          targetKey: action.waitForAnimationTarget || '',
+          clipName: action.waitForAnimationClip || '',
+          onReady: scheduleAfterOptionalMs
+        });
+      } else {
+        runNow();
+      }
     }
   }
 
-  _executeSingleAction(action, fallbackTargetKey, { silent = false, forceRestartAnimations = false } = {}) {
+  _registerAnimationWaiter({ targetKey = '', clipName = '', onReady }) {
+    if (typeof onReady !== 'function') return;
+    this._pendingAnimationWaiters.push({
+      targetKey: String(targetKey || ''),
+      clipName: String(clipName || '').trim().toLowerCase(),
+      onReady
+    });
+  }
+
+  _executeSingleAction(
+    action,
+    fallbackTargetKey,
+    { silent = false, forceRestartAnimations = false, onComplete = null } = {}
+  ) {
     const targetKey = action.targetUUID || fallbackTargetKey;
     const isGroup = isGroupTargetKey(targetKey);
     const makeActionReplay = () => ({
@@ -451,9 +569,10 @@ export class InteractionRuntime {
           this.transitionManager.transitionGroupToState(targetKey, members, props, {
             duration: action.duration,
             easing: action.easing,
-            stagger: action.stagger || 0
+            stagger: action.stagger || 0,
+            onComplete
           });
-          return { ok: true };
+          return { ok: true, asyncPending: typeof onComplete === 'function' };
         }
 
         const obj = this.resolveObject(targetKey);
@@ -478,9 +597,10 @@ export class InteractionRuntime {
         }
         this.transitionManager.transitionObjectToState(targetKey, obj, props, {
           duration: action.duration,
-          easing: action.easing
+          easing: action.easing,
+          onComplete
         });
-        return { ok: true };
+        return { ok: true, asyncPending: typeof onComplete === 'function' };
       }
 
       case 'ToggleState': {
@@ -513,9 +633,10 @@ export class InteractionRuntime {
           this.transitionManager.transitionGroupToState(targetKey, members, props, {
             duration: action.duration,
             easing: action.easing,
-            stagger: action.stagger || 0
+            stagger: action.stagger || 0,
+            onComplete
           });
-          return { ok: true };
+          return { ok: true, asyncPending: typeof onComplete === 'function' };
         }
 
         const obj = this.resolveObject(targetKey);
@@ -540,9 +661,10 @@ export class InteractionRuntime {
         }
         this.transitionManager.transitionObjectToState(targetKey, obj, props, {
           duration: action.duration,
-          easing: action.easing
+          easing: action.easing,
+          onComplete
         });
-        return { ok: true };
+        return { ok: true, asyncPending: typeof onComplete === 'function' };
       }
 
       case 'PlayAnimation': {
@@ -575,7 +697,8 @@ export class InteractionRuntime {
           startTime: action.startTime ?? 0,
           endTime: action.endTime ?? null,
           crossfadeDuration: action.crossfadeDuration ?? 0.3,
-          forceRestart: Boolean(forceRestartAnimations)
+          forceRestart: Boolean(forceRestartAnimations),
+          onComplete
         });
         if (res.ok) {
           if (!silent) {
@@ -588,7 +711,7 @@ export class InteractionRuntime {
               makeActionReplay()
             );
           }
-          return { ok: true };
+          return { ok: true, asyncPending: Boolean(res.asyncPending) };
         }
         if (!silent) {
           this._log(
@@ -762,9 +885,10 @@ export class InteractionRuntime {
             targetPosition: targetPos,
             targetLookAt,
             duration: action.duration ?? 0.8,
-            easing: action.easing || 'easeInOutCubic'
+            easing: action.easing || 'easeInOutCubic',
+            onComplete
           });
-          return { ok: true };
+          return { ok: true, asyncPending: typeof onComplete === 'function' };
         }
         return { ok: false, reason: 'No camera target' };
       }
@@ -914,6 +1038,25 @@ export class InteractionRuntime {
 
   _handleAnimationFinished(targetKey, clipName) {
     if (!this.isPlaying) return;
+    if (this._pendingAnimationWaiters.length > 0) {
+      const normalizedClip = String(clipName || '').trim().toLowerCase();
+      const matched = [];
+      const remaining = [];
+      for (let i = 0; i < this._pendingAnimationWaiters.length; i++) {
+        const w = this._pendingAnimationWaiters[i];
+        const targetMatches = !w.targetKey || w.targetKey === targetKey;
+        const clipMatches = !w.clipName || w.clipName === normalizedClip;
+        if (targetMatches && clipMatches) {
+          matched.push(w);
+        } else {
+          remaining.push(w);
+        }
+      }
+      this._pendingAnimationWaiters = remaining;
+      for (let i = 0; i < matched.length; i++) {
+        matched[i].onReady();
+      }
+    }
     this.dispatchTrigger('onAnimationFinish', targetKey, { clipName }, 0);
   }
 

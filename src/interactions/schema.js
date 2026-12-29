@@ -58,6 +58,32 @@ export const ACTION_TYPES = [
   { id: 'MuteAudioBus', label: 'Mute / Unmute Audio Bus', icon: 'music_off' }
 ];
 
+export const ACTION_DELAY_MODES = [
+  { id: 'immediate', label: 'Immediately' },
+  { id: 'delay', label: 'After delay (ms)' },
+  { id: 'afterAction', label: 'After action finishes' },
+  { id: 'afterAnimation', label: 'After animation finishes' }
+];
+
+const VALID_ACTION_DELAY_MODES = new Set(ACTION_DELAY_MODES.map((m) => m.id));
+
+function sanitizeActionTiming(overrides = {}) {
+  const rawMode = overrides.delayMode;
+  const rawDelayMs = Number(overrides.delayMs);
+  const delayMs = Number.isFinite(rawDelayMs) ? Math.max(0, Math.round(rawDelayMs)) : 0;
+  let delayMode = VALID_ACTION_DELAY_MODES.has(rawMode) ? rawMode : 'immediate';
+  if (!rawMode && delayMs > 0) {
+    delayMode = 'delay';
+  }
+  return {
+    delayMode,
+    delayMs,
+    waitForActionId: String(overrides.waitForActionId ?? ''),
+    waitForAnimationTarget: String(overrides.waitForAnimationTarget ?? ''),
+    waitForAnimationClip: String(overrides.waitForAnimationClip ?? '')
+  };
+}
+
 export const EASING_OPTIONS = [
   { id: 'linear', label: 'Linear' },
   { id: 'easeInOutQuad', label: 'Ease In/Out Quad' },
@@ -159,6 +185,7 @@ export function sanitizeStateProperties(props = {}) {
 
 export function createAction(type = 'TransitionState', overrides = {}) {
   const id = overrides.id || generateInteractionId('act');
+  const timing = sanitizeActionTiming(overrides);
   switch (type) {
     case 'TransitionState':
       return {
@@ -168,7 +195,8 @@ export function createAction(type = 'TransitionState', overrides = {}) {
         stateId: overrides.stateId ?? DEFAULT_STATE_ID,
         duration: Number.isFinite(Number(overrides.duration)) ? Math.max(0, Number(overrides.duration)) : 0.5,
         easing: overrides.easing || 'easeInOutCubic',
-        stagger: Number.isFinite(Number(overrides.stagger)) ? Math.max(0, Number(overrides.stagger)) : 0
+        stagger: Number.isFinite(Number(overrides.stagger)) ? Math.max(0, Number(overrides.stagger)) : 0,
+        ...timing
       };
     case 'ToggleState':
       return {
@@ -179,7 +207,8 @@ export function createAction(type = 'TransitionState', overrides = {}) {
         stateBId: overrides.stateBId ?? '',
         duration: Number.isFinite(Number(overrides.duration)) ? Math.max(0, Number(overrides.duration)) : 0.5,
         easing: overrides.easing || 'easeInOutCubic',
-        stagger: Number.isFinite(Number(overrides.stagger)) ? Math.max(0, Number(overrides.stagger)) : 0
+        stagger: Number.isFinite(Number(overrides.stagger)) ? Math.max(0, Number(overrides.stagger)) : 0,
+        ...timing
       };
     case 'PlayAnimation':
       return {
@@ -200,7 +229,8 @@ export function createAction(type = 'TransitionState', overrides = {}) {
             : null,
         crossfadeDuration: Number.isFinite(Number(overrides.crossfadeDuration))
           ? Math.max(0, Number(overrides.crossfadeDuration))
-          : 0.3
+          : 0.3,
+        ...timing
       };
     case 'SwapMaterial':
       return {
@@ -211,14 +241,16 @@ export function createAction(type = 'TransitionState', overrides = {}) {
         color: overrides.color ?? '',
         roughness: overrides.roughness ?? null,
         metalness: overrides.metalness ?? null,
-        emissive: overrides.emissive ?? ''
+        emissive: overrides.emissive ?? '',
+        ...timing
       };
     case 'SetVisibility':
       return {
         id,
         type: 'SetVisibility',
         targetUUID: overrides.targetUUID ?? '',
-        mode: overrides.mode || 'toggle'
+        mode: overrides.mode || 'toggle',
+        ...timing
       };
     case 'FocusCamera':
       return {
@@ -229,7 +261,8 @@ export function createAction(type = 'TransitionState', overrides = {}) {
         targetPosition: Array.isArray(overrides.targetPosition) ? [...overrides.targetPosition] : null,
         targetLookAt: Array.isArray(overrides.targetLookAt) ? [...overrides.targetLookAt] : null,
         duration: Number.isFinite(Number(overrides.duration)) ? Math.max(0, Number(overrides.duration)) : 0.8,
-        easing: overrides.easing || 'easeInOutCubic'
+        easing: overrides.easing || 'easeInOutCubic',
+        ...timing
       };
     case 'SetVariable':
       return {
@@ -237,7 +270,8 @@ export function createAction(type = 'TransitionState', overrides = {}) {
         type: 'SetVariable',
         variableName: overrides.variableName ?? '',
         operation: overrides.operation || 'toggle',
-        value: overrides.value !== undefined ? overrides.value : true
+        value: overrides.value !== undefined ? overrides.value : true,
+        ...timing
       };
     case 'Delay':
       return {
@@ -250,13 +284,15 @@ export function createAction(type = 'TransitionState', overrides = {}) {
         id,
         type: 'PlayAudioCue',
         cueId: overrides.cueId ?? 'sfx_diamond_sparkle',
-        targetUUID: overrides.targetUUID ?? ''
+        targetUUID: overrides.targetUUID ?? '',
+        ...timing
       };
     case 'StopAudioCue':
       return {
         id,
         type: 'StopAudioCue',
-        cueId: overrides.cueId ?? ''
+        cueId: overrides.cueId ?? '',
+        ...timing
       };
     case 'CrossfadeAudioTrack':
       return {
@@ -265,7 +301,8 @@ export function createAction(type = 'TransitionState', overrides = {}) {
         trackId: overrides.trackId ?? '',
         targetVolume: Number.isFinite(Number(overrides.targetVolume))
           ? Math.min(1.25, Math.max(0, Number(overrides.targetVolume)))
-          : 0.8
+          : 0.8,
+        ...timing
       };
     case 'SetAudioEnergy':
       return {
@@ -273,13 +310,15 @@ export function createAction(type = 'TransitionState', overrides = {}) {
         type: 'SetAudioEnergy',
         level: Number.isFinite(Number(overrides.level))
           ? Math.min(1.5, Math.max(0, Number(overrides.level)))
-          : 1.0
+          : 1.0,
+        ...timing
       };
     case 'MuteAudioBus':
       return {
         id,
         type: 'MuteAudioBus',
-        muted: overrides.muted !== undefined ? Boolean(overrides.muted) : true
+        muted: overrides.muted !== undefined ? Boolean(overrides.muted) : true,
+        ...timing
       };
     default:
       return {
@@ -289,7 +328,8 @@ export function createAction(type = 'TransitionState', overrides = {}) {
         stateId: overrides.stateId ?? DEFAULT_STATE_ID,
         duration: 0.5,
         easing: 'easeInOutCubic',
-        stagger: 0
+        stagger: 0,
+        ...timing
       };
   }
 }

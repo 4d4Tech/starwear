@@ -311,13 +311,14 @@ export class AnimationBridge {
     endTime = null,
     crossfadeDuration = 0.3,
     forceRestart = false,
+    onComplete = null,
     _notifyTargetUUID = null
   } = {}) {
     // =========================================================================
     // MODE A: MASTER TIMELINE CONTROL (`scope === 'timeline'`)
     // =========================================================================
     if (scope === 'timeline') {
-      return this._playMasterTimeline({ mode, loop, speed, reverse, startTime, endTime, forceRestart });
+      return this._playMasterTimeline({ mode, loop, speed, reverse, startTime, endTime, forceRestart, onComplete });
     }
 
     if (!targetUUID) return { ok: false, reason: 'Missing targetUUID' };
@@ -348,6 +349,7 @@ export class AnimationBridge {
           } else if (typeof mgr.restoreRestPose === 'function') {
             mgr.restoreRestPose(targetKeyInMgr);
           }
+          if (typeof onComplete === 'function') onComplete();
           return { ok: true, clipName: targetRec?.name || clipName || 'all' };
         }
 
@@ -355,6 +357,7 @@ export class AnimationBridge {
           if (existingCtrl) {
             existingCtrl.playing = false;
           }
+          if (typeof onComplete === 'function') onComplete();
           return { ok: true, clipName: targetRec?.name || existingCtrl?.clipName || 'all' };
         }
 
@@ -364,8 +367,16 @@ export class AnimationBridge {
             existingCtrl.time = existingCtrl.reverse ? existingCtrl.endTime : existingCtrl.startTime;
             existingCtrl.finishedFired = false;
           }
+          if (!existingCtrl.playing) {
+            if (typeof onComplete === 'function') onComplete();
+          } else if (typeof onComplete === 'function') {
+            existingCtrl.onComplete = onComplete;
+            existingCtrl.completeFired = false;
+            existingCtrl.pingPongBounced = false;
+          }
           return {
             ok: true,
+            asyncPending: existingCtrl.playing && typeof onComplete === 'function',
             clipName: `${targetRec.name || targetRec.id} (${existingCtrl.playing ? 'resumed' : 'paused'})`
           };
         }
@@ -434,7 +445,10 @@ export class AnimationBridge {
           dir: isRev ? -1 : 1,
           playing: true,
           finishedFired: false,
-          crossfadeUntilMs
+          crossfadeUntilMs,
+          onComplete: typeof onComplete === 'function' ? onComplete : null,
+          completeFired: false,
+          pingPongBounced: false
         };
 
         this._activeTimelineClips.set(targetKeyInMgr, ctrl);
@@ -444,7 +458,7 @@ export class AnimationBridge {
           this._evaluateSingleManagedClip(mgr, entry, targetRec, initialTime);
         }
 
-        return { ok: true, clipName: ctrl.clipName };
+        return { ok: true, asyncPending: typeof onComplete === 'function', clipName: ctrl.clipName };
       }
     }
 
@@ -454,9 +468,30 @@ export class AnimationBridge {
     if (isGroupTargetKey(targetUUID) && typeof this.resolveGroupMembers === 'function') {
       const members = this.resolveGroupMembers(targetUUID) || [];
       let succeededCount = 0;
+      let asyncMembers = 0;
+      let completedAsyncMembers = 0;
+      let loopDone = false;
+      let outerDoneFired = false;
+      const fireOuterDone = () => {
+        if (outerDoneFired) return;
+        outerDoneFired = true;
+        if (typeof onComplete === 'function') onComplete();
+      };
       let lastClipName = clipName || 'member clips';
       for (let i = 0; i < members.length; i++) {
         const m = members[i];
+        let memberHandled = false;
+        const memberOnComplete =
+          typeof onComplete === 'function'
+            ? () => {
+                if (memberHandled) return;
+                memberHandled = true;
+                completedAsyncMembers++;
+                if (loopDone && completedAsyncMembers >= asyncMembers) {
+                  fireOuterDone();
+                }
+              }
+            : null;
         const res = this.playAnimation({
           scope: 'clip',
           targetUUID: m.key,
@@ -470,15 +505,29 @@ export class AnimationBridge {
           endTime,
           crossfadeDuration,
           forceRestart,
+          onComplete: memberOnComplete,
           _notifyTargetUUID: i === 0 ? targetUUID : m.key
         });
         if (res.ok) {
           succeededCount++;
+          if (res.asyncPending) {
+            asyncMembers++;
+          } else if (memberOnComplete && !memberHandled) {
+            memberHandled = true;
+          }
           if (res.clipName) lastClipName = res.clipName;
         }
       }
+      loopDone = true;
       if (succeededCount > 0) {
-        return { ok: true, clipName: `${lastClipName} (${succeededCount} member${succeededCount === 1 ? '' : 's'})` };
+        if (typeof onComplete === 'function' && (asyncMembers === 0 || completedAsyncMembers >= asyncMembers)) {
+          fireOuterDone();
+        }
+        return {
+          ok: true,
+          asyncPending: typeof onComplete === 'function' && asyncMembers > 0 && !outerDoneFired,
+          clipName: `${lastClipName} (${succeededCount} member${succeededCount === 1 ? '' : 's'})`
+        };
       }
       return { ok: false, reason: `No animation clips found on group "${targetUUID}" or its members` };
     }
@@ -505,17 +554,28 @@ export class AnimationBridge {
     if (mode === 'stop') {
       fb.mixer.stopAllAction();
       fb.activeAction = null;
+      if (typeof onComplete === 'function') onComplete();
       return { ok: true, clipName: clipName || 'all' };
     }
 
     if (mode === 'pause') {
       if (fb.activeAction) fb.activeAction.paused = true;
+      if (typeof onComplete === 'function') onComplete();
       return { ok: true, clipName: clipName || 'all' };
     }
 
     if (mode === 'toggle' && fb.activeAction) {
       fb.activeAction.paused = !fb.activeAction.paused;
-      return { ok: true, clipName: clipName || fb.activeAction.getClip?.()?.name || 'clip' };
+      if (fb.activeAction.paused) {
+        if (typeof onComplete === 'function') onComplete();
+      } else if (typeof onComplete === 'function') {
+        this._bindCompletionListener(fb.mixer, fb.activeAction, onComplete);
+      }
+      return {
+        ok: true,
+        asyncPending: !fb.activeAction.paused && typeof onComplete === 'function',
+        clipName: clipName || fb.activeAction.getClip?.()?.name || 'clip'
+      };
     }
 
     const clip = clipName
@@ -540,6 +600,9 @@ export class AnimationBridge {
     action.paused = false;
 
     this._bindFinishedListener(fb.mixer, notifyKey, action, clip.name);
+    if (typeof onComplete === 'function') {
+      this._bindCompletionListener(fb.mixer, action, onComplete);
+    }
 
     if (mode === 'crossfade' && fb.activeAction && fb.activeAction !== action) {
       action.reset().play();
@@ -551,7 +614,7 @@ export class AnimationBridge {
       action.play();
     }
     fb.activeAction = action;
-    return { ok: true, clipName: clip.name };
+    return { ok: true, asyncPending: typeof onComplete === 'function', clipName: clip.name };
   }
 
   /**
@@ -564,7 +627,8 @@ export class AnimationBridge {
     reverse = false,
     startTime = 0,
     endTime = null,
-    forceRestart = false
+    forceRestart = false,
+    onComplete = null
   }) {
     const mgr = typeof this.getAnimationManager === 'function' ? this.getAnimationManager() : null;
     if (!mgr) return { ok: false, reason: 'Animation Timeline manager is not active' };
@@ -598,12 +662,14 @@ export class AnimationBridge {
       this._masterTimelineCtrl = null;
       if (typeof mgr.pause === 'function') mgr.pause();
       if (typeof mgr.seek === 'function') mgr.seek(safeStart);
+      if (typeof onComplete === 'function') onComplete();
       return { ok: true, clipName: 'Master Timeline (stopped)' };
     }
 
     if (mode === 'pause') {
       if (this._masterTimelineCtrl) this._masterTimelineCtrl.playing = false;
       if (typeof mgr.pause === 'function') mgr.pause();
+      if (typeof onComplete === 'function') onComplete();
       return { ok: true, clipName: 'Master Timeline (paused)' };
     }
 
@@ -613,6 +679,7 @@ export class AnimationBridge {
         this._masterTimelineCtrl.playing = false;
       }
       if (typeof mgr.seek === 'function') mgr.seek(safeStart);
+      if (typeof onComplete === 'function') onComplete();
       return { ok: true, clipName: `Master Timeline @ ${safeStart.toFixed(2)}s` };
     }
 
@@ -624,8 +691,16 @@ export class AnimationBridge {
           : this._masterTimelineCtrl.startTime;
         this._masterTimelineCtrl.finishedFired = false;
       }
+      if (!this._masterTimelineCtrl.playing) {
+        if (typeof onComplete === 'function') onComplete();
+      } else if (typeof onComplete === 'function') {
+        this._masterTimelineCtrl.onComplete = onComplete;
+        this._masterTimelineCtrl.completeFired = false;
+        this._masterTimelineCtrl.pingPongBounced = false;
+      }
       return {
         ok: true,
+        asyncPending: this._masterTimelineCtrl.playing && typeof onComplete === 'function',
         clipName: `Master Timeline (${this._masterTimelineCtrl.playing ? 'playing' : 'paused'})`
       };
     }
@@ -655,7 +730,10 @@ export class AnimationBridge {
       reverse: isRev,
       dir: isRev ? -1 : 1,
       playing: true,
-      finishedFired: false
+      finishedFired: false,
+      onComplete: typeof onComplete === 'function' ? onComplete : null,
+      completeFired: false,
+      pingPongBounced: false
     };
 
     if (typeof mgr.seek === 'function') {
@@ -664,6 +742,7 @@ export class AnimationBridge {
 
     return {
       ok: true,
+      asyncPending: typeof onComplete === 'function',
       clipName:
         safeStart > 0 || safeEnd < totalDur
           ? `Master Timeline (${safeStart.toFixed(1)}s–${safeEnd.toFixed(1)}s)`
@@ -700,7 +779,26 @@ export class AnimationBridge {
       }
     };
     mixer.addEventListener('finished', handler);
-    this._mixerListeners.push({ mixer, handler });
+    this._mixerListeners.push({ mixer, event: 'finished', handler });
+  }
+
+  _bindCompletionListener(mixer, expectedAction, onComplete) {
+    if (!mixer || typeof mixer.addEventListener !== 'function' || typeof onComplete !== 'function') return;
+    let fired = false;
+    const handler = (event) => {
+      if (fired) return;
+      if (expectedAction && event?.action && event.action !== expectedAction) return;
+      fired = true;
+      if (typeof mixer.removeEventListener === 'function') {
+        mixer.removeEventListener('finished', handler);
+        mixer.removeEventListener('loop', handler);
+      }
+      onComplete();
+    };
+    mixer.addEventListener('finished', handler);
+    mixer.addEventListener('loop', handler);
+    this._mixerListeners.push({ mixer, event: 'finished', handler });
+    this._mixerListeners.push({ mixer, event: 'loop', handler });
   }
 
   /**
@@ -716,35 +814,48 @@ export class AnimationBridge {
       const span = Math.max(0.01, c.endTime - c.startTime);
       let nextTime = c.time + dt * c.speed * c.dir;
 
+      let cycleDone = false;
       if (c.loop === 'repeat') {
         if (nextTime >= c.endTime) {
           nextTime = c.startTime + ((nextTime - c.startTime) % span);
+          cycleDone = true;
         } else if (nextTime < c.startTime) {
           nextTime = c.endTime - ((c.startTime - nextTime) % span);
+          cycleDone = true;
         }
       } else if (c.loop === 'pingpong') {
         if (nextTime >= c.endTime) {
           nextTime = c.endTime;
           c.dir = -1;
+          if (c.pingPongBounced) cycleDone = true;
+          else c.pingPongBounced = true;
         } else if (nextTime <= c.startTime) {
           nextTime = c.startTime;
           c.dir = 1;
+          if (c.pingPongBounced) cycleDone = true;
+          else c.pingPongBounced = true;
         }
       } else if (c.loop === 'once') {
         if (c.dir > 0 && nextTime >= c.endTime - 1e-5) {
           nextTime = c.endTime;
           c.playing = false;
           c.finishedFired = true;
+          cycleDone = true;
         } else if (c.dir < 0 && nextTime <= c.startTime + 1e-5) {
           nextTime = c.startTime;
           c.playing = false;
           c.finishedFired = true;
+          cycleDone = true;
         }
       }
 
       c.time = nextTime;
       if (typeof c.mgr.seek === 'function') {
         c.mgr.seek(nextTime);
+      }
+      if (cycleDone && !c.completeFired && typeof c.onComplete === 'function') {
+        c.completeFired = true;
+        c.onComplete();
       }
       if (c.finishedFired && typeof this.onAnimationFinished === 'function') {
         this.onAnimationFinished(SCENE_TARGET_ID, 'Timeline');
@@ -754,6 +865,7 @@ export class AnimationBridge {
     // 2. Advance independent per-clip timeline controllers
     if (this._activeTimelineClips.size > 0) {
       const finishedCallbacks = [];
+      const completionCallbacks = [];
       this._activeTimelineClips.forEach((ctrl) => {
         if (!ctrl.playing) return;
 
@@ -779,39 +891,55 @@ export class AnimationBridge {
 
         const span = Math.max(0.01, ctrl.endTime - ctrl.startTime);
         let nextTime = ctrl.time + dt * ctrl.speed * ctrl.dir;
+        let cycleDone = false;
 
         if (ctrl.loop === 'repeat') {
           if (nextTime >= ctrl.endTime) {
             nextTime = ctrl.startTime + ((nextTime - ctrl.startTime) % span);
+            cycleDone = true;
           } else if (nextTime < ctrl.startTime) {
             nextTime = ctrl.endTime - ((ctrl.startTime - nextTime) % span);
+            cycleDone = true;
           }
         } else if (ctrl.loop === 'pingpong') {
           if (nextTime >= ctrl.endTime) {
             nextTime = ctrl.endTime;
             ctrl.dir = -1;
+            if (ctrl.pingPongBounced) cycleDone = true;
+            else ctrl.pingPongBounced = true;
           } else if (nextTime <= ctrl.startTime) {
             nextTime = ctrl.startTime;
             ctrl.dir = 1;
+            if (ctrl.pingPongBounced) cycleDone = true;
+            else ctrl.pingPongBounced = true;
           }
         } else if (ctrl.loop === 'once') {
           if (ctrl.dir > 0 && nextTime >= ctrl.endTime - 1e-5) {
             nextTime = ctrl.endTime;
             ctrl.playing = false;
             ctrl.finishedFired = true;
+            cycleDone = true;
             finishedCallbacks.push({ targetUUID: ctrl.notifyKey, clipName: ctrl.clipName });
           } else if (ctrl.dir < 0 && nextTime <= ctrl.startTime + 1e-5) {
             nextTime = ctrl.startTime;
             ctrl.playing = false;
             ctrl.finishedFired = true;
+            cycleDone = true;
             finishedCallbacks.push({ targetUUID: ctrl.notifyKey, clipName: ctrl.clipName });
           }
         }
 
         ctrl.time = nextTime;
         this._evaluateSingleManagedClip(ctrl.mgr, ctrl.entry, ctrl.clipRec, nextTime);
+        if (cycleDone && !ctrl.completeFired && typeof ctrl.onComplete === 'function') {
+          ctrl.completeFired = true;
+          completionCallbacks.push(ctrl.onComplete);
+        }
       });
 
+      for (let i = 0; i < completionCallbacks.length; i++) {
+        completionCallbacks[i]();
+      }
       for (let i = 0; i < finishedCallbacks.length; i++) {
         if (typeof this.onAnimationFinished === 'function') {
           this.onAnimationFinished(finishedCallbacks[i].targetUUID, finishedCallbacks[i].clipName);
@@ -833,9 +961,9 @@ export class AnimationBridge {
    */
   resetPlayModeAnimations() {
     for (let i = 0; i < this._mixerListeners.length; i++) {
-      const { mixer, handler } = this._mixerListeners[i];
+      const { mixer, event, handler } = this._mixerListeners[i];
       if (mixer && typeof mixer.removeEventListener === 'function') {
-        mixer.removeEventListener('finished', handler);
+        mixer.removeEventListener(event || 'finished', handler);
       }
     }
     this._mixerListeners.length = 0;

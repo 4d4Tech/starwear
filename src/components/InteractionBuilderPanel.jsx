@@ -1,6 +1,7 @@
 /* eslint-disable react/prop-types */
 import { useState, useMemo, useRef, useEffect } from 'react';
 import {
+  ACTION_DELAY_MODES,
   ACTION_TYPES,
   CONDITION_OPERATORS,
   DEFAULT_STATE_ID,
@@ -196,6 +197,63 @@ export default function InteractionBuilderPanel({
   const getObjectName = (targetKey) => {
     if (targetKey === SCENE_TARGET_ID) return 'Scene (Global)';
     return objectMap.get(targetKey)?.label || targetKey || 'Unassigned';
+  };
+
+  const describeActionForDelay = (act, idx) => {
+    const def = ACTION_TYPES.find((t) => t.id === act.type);
+    const baseLabel = def?.label || act.type;
+    if (act.type === 'PlayAnimation') {
+      if (act.scope === 'timeline') return `#${idx + 1}. Master Timeline`;
+      const clipLabel = act.clipName || 'Active Clip';
+      return `#${idx + 1}. Animation: ${clipLabel}`;
+    }
+    if (act.type === 'TransitionState') {
+      const stateName =
+        act.stateId === DEFAULT_STATE_ID
+          ? 'Default'
+          : (graph?.states || []).find((s) => s.id === act.stateId)?.name || 'State';
+      return `#${idx + 1}. ${getObjectName(act.targetUUID)} → ${stateName}`;
+    }
+    if (act.type === 'ToggleState') {
+      return `#${idx + 1}. Toggle ${getObjectName(act.targetUUID)}`;
+    }
+    if (act.type === 'PlayAudioCue') {
+      return `#${idx + 1}. Audio: ${act.cueId || 'Cue'}`;
+    }
+    if (act.type === 'Delay') {
+      return `#${idx + 1}. Delay (${act.seconds ?? 0.5}s)`;
+    }
+    if (act.type === 'FocusCamera') {
+      const bm = act.cameraBookmarkId
+        ? (graph?.cameraBookmarks || []).find((b) => b.id === act.cameraBookmarkId)?.name
+        : '';
+      return `#${idx + 1}. Focus Camera${bm ? ` (${bm})` : ''}`;
+    }
+    if (act.type === 'SetVariable') {
+      return `#${idx + 1}. Set ${act.variableName || 'Variable'}`;
+    }
+    if (act.targetUUID) {
+      return `#${idx + 1}. ${baseLabel} (${getObjectName(act.targetUUID)})`;
+    }
+    return `#${idx + 1}. ${baseLabel}`;
+  };
+
+  const formatDelayBadge = (act, earlierActions) => {
+    const mode = act.delayMode || 'immediate';
+    const ms = Math.max(0, Number(act.delayMs) || 0);
+    if (mode === 'delay') {
+      return ms >= 1000 ? `+${(ms / 1000).toFixed(ms % 1000 === 0 ? 0 : 2)}s` : `+${ms}ms`;
+    }
+    if (mode === 'afterAction') {
+      const refIdx = earlierActions.findIndex((a) => a.id === act.waitForActionId);
+      const refText = refIdx >= 0 ? `After #${refIdx + 1}` : 'After prev';
+      return ms > 0 ? `${refText} +${ms}ms` : refText;
+    }
+    if (mode === 'afterAnimation') {
+      const clipText = act.waitForAnimationClip ? `"${act.waitForAnimationClip}"` : 'anim';
+      return ms > 0 ? `After ${clipText} +${ms}ms` : `After ${clipText}`;
+    }
+    return null;
   };
 
   const renderTargetOptions = () => (
@@ -1471,17 +1529,32 @@ export default function InteractionBuilderPanel({
                         };
 
                         const replaceActionType = (newType) => {
+                          const preservedTiming =
+                            newType === 'Delay'
+                              ? {}
+                              : {
+                                  delayMode: action.delayMode || 'immediate',
+                                  delayMs: action.delayMs ?? 0,
+                                  waitForActionId: action.waitForActionId || '',
+                                  waitForAnimationTarget: action.waitForAnimationTarget || '',
+                                  waitForAnimationClip: action.waitForAnimationClip || ''
+                                };
                           const nextAction = createAction(newType, {
                             id: action.id,
                             targetUUID:
                               action.targetUUID ||
                               (rule.targetObjectUUID !== SCENE_TARGET_ID
                                 ? rule.targetObjectUUID
-                                : selectedTargetKey || sceneObjects[0]?.key || '')
+                                : selectedTargetKey || sceneObjects[0]?.key || ''),
+                            ...preservedTiming
                           });
                           const next = rule.actions.map((a, idx) => (idx === aIdx ? nextAction : a));
                           onUpdateRule?.(rule.id, { actions: next });
                         };
+
+                        const earlierActions = (rule.actions || []).slice(0, aIdx);
+                        const delayBadge = action.type !== 'Delay' ? formatDelayBadge(action, earlierActions) : null;
+                        const timingControlPrefix = `action-timing-${rule.id}-${action.id || aIdx}`;
 
                         return (
                           <div
@@ -2403,6 +2476,272 @@ export default function InteractionBuilderPanel({
                                 </select>
                               </div>
                             )}
+
+                            {/* Per-Action Timing / Start Delay Controls */}
+                            {action.type !== 'Delay' && (() => {
+                              const currentDelayMode = action.delayMode || 'immediate';
+                              const currentDelayMs = Math.max(0, Number(action.delayMs) || 0);
+                              const waitActionMissing =
+                                currentDelayMode === 'afterAction' &&
+                                Boolean(action.waitForActionId) &&
+                                !earlierActions.some((ea) => ea.id === action.waitForActionId);
+                              const matchedAnimValue =
+                                currentDelayMode === 'afterAnimation' && action.waitForAnimationClip
+                                  ? timelineClips.find(
+                                      (tc) =>
+                                        tc.clipName === action.waitForAnimationClip &&
+                                        (!action.waitForAnimationTarget ||
+                                          tc.targetKey === action.waitForAnimationTarget)
+                                    )
+                                  : null;
+
+                              return (
+                                <div className="pl-4 pt-1.5 mt-1 border-t border-neutral-800/80 space-y-1.5">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <label
+                                      htmlFor={`${timingControlPrefix}-mode`}
+                                      className="text-[9px] font-semibold text-neutral-400 flex items-center gap-1 shrink-0"
+                                    >
+                                      <span
+                                        className="material-symbols-outlined text-[12px] text-amber-400/90"
+                                        aria-hidden="true"
+                                      >
+                                        schedule
+                                      </span>
+                                      <span>Start:</span>
+                                    </label>
+                                    <select
+                                      id={`${timingControlPrefix}-mode`}
+                                      value={currentDelayMode}
+                                      onChange={(e) => {
+                                        const nextMode = e.target.value;
+                                        if (nextMode === 'immediate') {
+                                          updateAction({ delayMode: 'immediate', delayMs: 0 });
+                                        } else if (nextMode === 'delay') {
+                                          updateAction({
+                                            delayMode: 'delay',
+                                            delayMs: currentDelayMs > 0 ? currentDelayMs : 500
+                                          });
+                                        } else if (nextMode === 'afterAction') {
+                                          const defaultWaitId =
+                                            earlierActions.some((ea) => ea.id === action.waitForActionId)
+                                              ? action.waitForActionId
+                                              : earlierActions[earlierActions.length - 1]?.id || '';
+                                          updateAction({
+                                            delayMode: 'afterAction',
+                                            waitForActionId: defaultWaitId
+                                          });
+                                        } else if (nextMode === 'afterAnimation') {
+                                          const firstClip = timelineClips[0] || null;
+                                          updateAction({
+                                            delayMode: 'afterAnimation',
+                                            waitForAnimationTarget:
+                                              action.waitForAnimationTarget || firstClip?.targetKey || '',
+                                            waitForAnimationClip:
+                                              action.waitForAnimationClip || firstClip?.clipName || ''
+                                          });
+                                        }
+                                      }}
+                                      className="flex-1 min-w-[115px] bg-neutral-950 border border-neutral-700 rounded px-1.5 py-0.5 text-[10px] text-neutral-200 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber-400"
+                                    >
+                                      {ACTION_DELAY_MODES.map((m) => (
+                                        <option
+                                          key={m.id}
+                                          value={m.id}
+                                          disabled={m.id === 'afterAction' && earlierActions.length === 0}
+                                        >
+                                          {m.id === 'afterAction' && earlierActions.length === 0
+                                            ? `${m.label} (needs earlier action)`
+                                            : m.label}
+                                        </option>
+                                      ))}
+                                    </select>
+
+                                    {currentDelayMode === 'delay' && (
+                                      <div className="flex items-center gap-1 shrink-0">
+                                        <label htmlFor={`${timingControlPrefix}-ms`} className="sr-only">
+                                          Delay in milliseconds
+                                        </label>
+                                        <input
+                                          id={`${timingControlPrefix}-ms`}
+                                          type="number"
+                                          inputMode="numeric"
+                                          min="0"
+                                          step="50"
+                                          value={currentDelayMs}
+                                          onChange={(e) =>
+                                            updateAction({
+                                              delayMs: Math.max(0, Math.round(Number(e.target.value) || 0))
+                                            })
+                                          }
+                                          className="w-16 bg-neutral-950 border border-amber-500/45 rounded px-1.5 py-0.5 text-[10px] font-mono text-amber-200 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber-400"
+                                        />
+                                        <span className="text-[9px] font-mono text-neutral-400">ms</span>
+                                      </div>
+                                    )}
+
+                                    {delayBadge && (
+                                      <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-200 shrink-0">
+                                        {delayBadge}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  {currentDelayMode === 'afterAction' && (
+                                    <div className="space-y-1">
+                                      <div className="flex items-center gap-1.5 flex-wrap">
+                                        <label
+                                          htmlFor={`${timingControlPrefix}-wait-action`}
+                                          className="text-[9px] text-neutral-400 shrink-0"
+                                        >
+                                          Wait for:
+                                        </label>
+                                        <select
+                                          id={`${timingControlPrefix}-wait-action`}
+                                          value={action.waitForActionId || ''}
+                                          onChange={(e) => updateAction({ waitForActionId: e.target.value })}
+                                          className={`flex-1 min-w-[120px] bg-neutral-950 border rounded px-1.5 py-0.5 text-[10px] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber-400 ${
+                                            waitActionMissing
+                                              ? 'border-amber-500/70 text-amber-200'
+                                              : 'border-neutral-700 text-amber-100'
+                                          }`}
+                                        >
+                                          {earlierActions.length === 0 ? (
+                                            <option value="">No earlier actions in this rule</option>
+                                          ) : (
+                                            <>
+                                              <option value="">Previous action (#{earlierActions.length})</option>
+                                              {waitActionMissing && (
+                                                <option value={action.waitForActionId}>
+                                                  ⚠ Action moved/removed (runs immediately)
+                                                </option>
+                                              )}
+                                              {earlierActions.map((ea, eaIdx) => (
+                                                <option key={ea.id || eaIdx} value={ea.id}>
+                                                  {describeActionForDelay(ea, eaIdx)}
+                                                </option>
+                                              ))}
+                                            </>
+                                          )}
+                                        </select>
+                                        <div className="flex items-center gap-1 shrink-0" title="Optional extra delay in ms after the action finishes">
+                                          <label
+                                            htmlFor={`${timingControlPrefix}-after-ms`}
+                                            className="text-[9px] text-neutral-500"
+                                          >
+                                            +
+                                          </label>
+                                          <input
+                                            id={`${timingControlPrefix}-after-ms`}
+                                            type="number"
+                                            inputMode="numeric"
+                                            min="0"
+                                            step="50"
+                                            value={currentDelayMs}
+                                            onChange={(e) =>
+                                              updateAction({
+                                                delayMs: Math.max(0, Math.round(Number(e.target.value) || 0))
+                                              })
+                                            }
+                                            className="w-14 bg-neutral-950 border border-neutral-700 rounded px-1 py-0.5 text-[10px] font-mono text-amber-200 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber-400"
+                                          />
+                                          <span className="text-[9px] font-mono text-neutral-400">ms</span>
+                                        </div>
+                                      </div>
+                                      {waitActionMissing && (
+                                        <div className="text-[9px] text-amber-300/90">
+                                          Referenced action is no longer above this step; choose another earlier action.
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
+
+                                  {currentDelayMode === 'afterAnimation' && (
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <label
+                                        htmlFor={`${timingControlPrefix}-wait-anim`}
+                                        className="text-[9px] text-neutral-400 shrink-0"
+                                      >
+                                        Clip:
+                                      </label>
+                                      {timelineClips.length > 0 ? (
+                                        <select
+                                          id={`${timingControlPrefix}-wait-anim`}
+                                          value={
+                                            matchedAnimValue
+                                              ? `${matchedAnimValue.targetKey}::${matchedAnimValue.clipName}`
+                                              : ''
+                                          }
+                                          onChange={(e) => {
+                                            const raw = e.target.value;
+                                            if (!raw) {
+                                              updateAction({
+                                                waitForAnimationTarget: '',
+                                                waitForAnimationClip: ''
+                                              });
+                                              return;
+                                            }
+                                            const sep = raw.indexOf('::');
+                                            updateAction({
+                                              waitForAnimationTarget: raw.slice(0, sep),
+                                              waitForAnimationClip: raw.slice(sep + 2)
+                                            });
+                                          }}
+                                          className="flex-1 min-w-[120px] bg-neutral-950 border border-fuchsia-500/45 rounded px-1.5 py-0.5 text-[10px] text-fuchsia-200 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fuchsia-400"
+                                        >
+                                          <option value="">Any Animation Finishes</option>
+                                          {timelineClips.map((tc) => (
+                                            <option
+                                              key={`wait::${tc.targetKey}::${tc.clipId}`}
+                                              value={`${tc.targetKey}::${tc.clipName}`}
+                                            >
+                                              {tc.targetLabel} → {tc.clipName} ({tc.duration.toFixed(1)}s)
+                                            </option>
+                                          ))}
+                                        </select>
+                                      ) : (
+                                        <input
+                                          id={`${timingControlPrefix}-wait-anim`}
+                                          type="text"
+                                          value={action.waitForAnimationClip || ''}
+                                          onChange={(e) =>
+                                            updateAction({
+                                              waitForAnimationTarget: '',
+                                              waitForAnimationClip: e.target.value
+                                            })
+                                          }
+                                          placeholder="Any clip (or exact clip name)"
+                                          className="flex-1 min-w-[120px] bg-neutral-950 border border-neutral-700 rounded px-1.5 py-0.5 text-[10px] text-fuchsia-100 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fuchsia-400"
+                                        />
+                                      )}
+                                      <div className="flex items-center gap-1 shrink-0" title="Optional extra delay in ms after the animation finishes">
+                                        <label
+                                          htmlFor={`${timingControlPrefix}-anim-ms`}
+                                          className="text-[9px] text-neutral-500"
+                                        >
+                                          +
+                                        </label>
+                                        <input
+                                          id={`${timingControlPrefix}-anim-ms`}
+                                          type="number"
+                                          inputMode="numeric"
+                                          min="0"
+                                          step="50"
+                                          value={currentDelayMs}
+                                          onChange={(e) =>
+                                            updateAction({
+                                              delayMs: Math.max(0, Math.round(Number(e.target.value) || 0))
+                                            })
+                                          }
+                                          className="w-14 bg-neutral-950 border border-neutral-700 rounded px-1 py-0.5 text-[10px] font-mono text-amber-200 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber-400"
+                                        />
+                                        <span className="text-[9px] font-mono text-neutral-400">ms</span>
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })()}
                           </div>
                         );
                       })}
