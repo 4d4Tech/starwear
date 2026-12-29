@@ -992,34 +992,63 @@ export function createAdvancedExtrudeGeometry(rawPoints, options = {}, THREE_LIB
       posArray.push(bx * cosT - by * sinT, bx * sinT + by * cosT, -depth * 0.5);
     }
 
-    // Connect Outer Walls (oriented outward away from volume)
-    for (let i = 0; i < M; i++) {
-      const next = (i + 1) % M;
-      indexArray.push(i, M + i, next);
-      indexArray.push(next, M + i, M + next);
-    }
-
-    // Connect Inner Walls (oriented inward facing the cavity)
     const oIn = 2 * M;
-    for (let i = 0; i < M; i++) {
-      const next = (i + 1) % M;
-      indexArray.push(oIn + i, oIn + next, oIn + M + i);
-      indexArray.push(oIn + next, oIn + M + next, oIn + M + i);
-    }
 
-    // Connect Front Rim Wall (oriented +Z outward)
+    // Connect Front Rim Wall (oriented +Z outward) — Group 0 (Caps / Rims)
+    const capIndexStart = indexArray.length;
     for (let i = 0; i < M; i++) {
       const next = (i + 1) % M;
       indexArray.push(i, next, oIn + i);
       indexArray.push(next, oIn + next, oIn + i);
     }
 
-    // Connect Back Rim Wall (oriented -Z outward)
+    // Connect Back Rim Wall (oriented -Z outward) — Group 0 (Caps / Rims)
     for (let i = 0; i < M; i++) {
       const next = (i + 1) % M;
       indexArray.push(M + i, oIn + M + i, M + next);
       indexArray.push(M + next, oIn + M + i, oIn + M + next);
     }
+    const capIndexCount = indexArray.length - capIndexStart;
+
+    // Connect Outer Walls (oriented outward away from volume) — Group 1 (Sides / Bevels)
+    const sideIndexStart = indexArray.length;
+    for (let i = 0; i < M; i++) {
+      const next = (i + 1) % M;
+      indexArray.push(i, M + i, next);
+      indexArray.push(next, M + i, M + next);
+    }
+
+    // Connect Inner Walls (oriented inward facing the cavity) — Group 1 (Sides / Bevels)
+    for (let i = 0; i < M; i++) {
+      const next = (i + 1) % M;
+      indexArray.push(oIn + i, oIn + next, oIn + M + i);
+      indexArray.push(oIn + next, oIn + M + next, oIn + M + i);
+    }
+    const sideIndexCount = indexArray.length - sideIndexStart;
+
+    const geom = new THREE_LIB.BufferGeometry();
+    geom.setAttribute('position', new THREE_LIB.Float32BufferAttribute(posArray, 3));
+    geom.setIndex(indexArray);
+    if (capIndexCount > 0) geom.addGroup(capIndexStart, capIndexCount, 0);
+    if (sideIndexCount > 0) geom.addGroup(sideIndexStart, sideIndexCount, 1);
+
+    let merged = geom;
+    try {
+      merged = mergeVertices(geom, 1e-4);
+    } catch (err) {
+      console.warn('[vectorMeshEngine] mergeVertices fallback:', err);
+    }
+
+    if (hasNaNPositions(merged)) {
+      merged.dispose();
+      return new THREE_LIB.BoxGeometry(width, height, depth);
+    }
+
+    merged.computeVertexNormals();
+    if (!preserveOrigin && typeof merged.center === 'function') {
+      merged.center();
+    }
+    return merged;
   } else {
     // Solid Extrusion with Taper and Twist
     const cosT = Math.cos(twistRad);
@@ -1035,44 +1064,48 @@ export function createAdvancedExtrudeGeometry(rawPoints, options = {}, THREE_LIB
       posArray.push(bx * cosT - by * sinT, bx * sinT + by * cosT, -depth * 0.5);
     }
 
-    // Side Walls connecting Front and Back (oriented outward away from shape)
+    // Front & Back Caps — Group 0 (Caps)
+    const capIndexStart = indexArray.length;
+    const tris = triangulatePolygonEarcut(boundaryPts, THREE_LIB);
+    for (const t of tris) {
+      indexArray.push(t.a, t.b, t.c);
+    }
+    for (const t of tris) {
+      indexArray.push(M + t.a, M + t.c, M + t.b);
+    }
+    const capIndexCount = indexArray.length - capIndexStart;
+
+    // Side Walls connecting Front and Back — Group 1 (Sides / Bevels)
+    const sideIndexStart = indexArray.length;
     for (let i = 0; i < M; i++) {
       const next = (i + 1) % M;
       indexArray.push(i, M + i, next);
       indexArray.push(next, M + i, M + next);
     }
+    const sideIndexCount = indexArray.length - sideIndexStart;
 
-    // Front Cap (Z = depth / 2, CCW facing +Z outward)
-    const tris = triangulatePolygonEarcut(boundaryPts, THREE_LIB);
-    for (const t of tris) {
-      indexArray.push(t.a, t.b, t.c);
+    const geom = new THREE_LIB.BufferGeometry();
+    geom.setAttribute('position', new THREE_LIB.Float32BufferAttribute(posArray, 3));
+    geom.setIndex(indexArray);
+    if (capIndexCount > 0) geom.addGroup(capIndexStart, capIndexCount, 0);
+    if (sideIndexCount > 0) geom.addGroup(sideIndexStart, sideIndexCount, 1);
+
+    let merged = geom;
+    try {
+      merged = mergeVertices(geom, 1e-4);
+    } catch (err) {
+      console.warn('[vectorMeshEngine] mergeVertices fallback:', err);
     }
 
-    // Back Cap (Z = -depth / 2, reversed facing -Z outward)
-    for (const t of tris) {
-      indexArray.push(M + t.a, M + t.c, M + t.b);
+    if (hasNaNPositions(merged)) {
+      merged.dispose();
+      return new THREE_LIB.BoxGeometry(width, height, depth);
     }
-  }
 
-  const geom = new THREE_LIB.BufferGeometry();
-  geom.setAttribute('position', new THREE_LIB.Float32BufferAttribute(posArray, 3));
-  geom.setIndex(indexArray);
-
-  let merged = geom;
-  try {
-    merged = mergeVertices(geom, 1e-4);
-  } catch (err) {
-    console.warn('[vectorMeshEngine] mergeVertices fallback:', err);
+    merged.computeVertexNormals();
+    if (!preserveOrigin && typeof merged.center === 'function') {
+      merged.center();
+    }
+    return merged;
   }
-
-  if (hasNaNPositions(merged)) {
-    merged.dispose();
-    return new THREE_LIB.BoxGeometry(width, height, depth);
-  }
-
-  merged.computeVertexNormals();
-  if (!preserveOrigin && typeof merged.center === 'function') {
-    merged.center();
-  }
-  return merged;
 }

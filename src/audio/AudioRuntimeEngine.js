@@ -35,6 +35,7 @@ export class AudioRuntimeEngine {
     this._isPlaying = false;
     this._energyMultiplier = 1.0;
     this._fadeTimer = null;
+    this._pendingPlayRequest = null;
     this._disposed = false;
 
     this._runtimeGain = null;
@@ -60,6 +61,13 @@ export class AudioRuntimeEngine {
         this.setMuted(muted);
       });
     }
+
+    this._unsubUnlock = audioContextManager.onUnlock(() => {
+      if (this._disposed || this._muted || !this._pendingPlayRequest) return;
+      const req = this._pendingPlayRequest;
+      this._pendingPlayRequest = null;
+      this.play(req);
+    });
   }
 
   hasPlayableAudio() {
@@ -181,13 +189,20 @@ export class AudioRuntimeEngine {
     }
   }
 
-  async play({ fadeInMs = 0 } = {}) {
+  async play({ fadeInMs = 0, triggerTargetFoundOneShots = false } = {}) {
     if (this._disposed || !this.hasPlayableAudio()) return false;
     const ctx = this._ensureGraph();
     if (!ctx) return false;
 
-    await audioContextManager.unlock();
+    const unlocked = await audioContextManager.unlock();
     if (this._disposed) return false;
+    if (!unlocked || ctx.state !== 'running') {
+      // Browser autoplay policy blocked AudioContext until a user gesture — resume automatically once unlocked
+      this._pendingPlayRequest = { fadeInMs, triggerTargetFoundOneShots };
+      return false;
+    }
+
+    this._pendingPlayRequest = null;
 
     // Cancel pending targetLost pause timer
     if (this._fadeTimer) {
@@ -227,10 +242,19 @@ export class AudioRuntimeEngine {
       this._runtimeGain.gain.setTargetAtTime(targetGain, now, 0.03);
     }
 
+    if (triggerTargetFoundOneShots && !this._muted) {
+      (this._config.tracks || []).forEach((t) => {
+        if (t.binding?.mode === 'one_shot_trigger' && t.binding?.triggerEvent === 'mindar:targetFound') {
+          this.playCue(t.id);
+        }
+      });
+    }
+
     return true;
   }
 
   pause({ fadeOutMs = 0 } = {}) {
+    this._pendingPlayRequest = null;
     if (!this._isPlaying) return;
     const ctx = audioContextManager.getContext();
 
@@ -255,6 +279,7 @@ export class AudioRuntimeEngine {
   }
 
   stop() {
+    this._pendingPlayRequest = null;
     if (this._fadeTimer) {
       clearTimeout(this._fadeTimer);
       this._fadeTimer = null;
@@ -281,17 +306,16 @@ export class AudioRuntimeEngine {
     const foundCfg = this._config.lifecycle?.onTargetFound || { action: 'fadeInAndPlay', durationMs: 600 };
 
     if (foundCfg.action === 'fadeInAndPlay') {
-      await this.play({ fadeInMs: foundCfg.durationMs ?? 600 });
+      await this.play({ fadeInMs: foundCfg.durationMs ?? 600, triggerTargetFoundOneShots: true });
     } else if (foundCfg.action === 'playImmediate') {
-      await this.play({ fadeInMs: 0 });
+      await this.play({ fadeInMs: 0, triggerTargetFoundOneShots: true });
+    } else if (!this._muted) {
+      (this._config.tracks || []).forEach((t) => {
+        if (t.binding?.mode === 'one_shot_trigger' && t.binding?.triggerEvent === 'mindar:targetFound') {
+          this.playCue(t.id);
+        }
+      });
     }
-
-    // Trigger one-shot tracks bound to `mindar:targetFound`
-    (this._config.tracks || []).forEach((t) => {
-      if (t.binding?.mode === 'one_shot_trigger' && t.binding?.triggerEvent === 'mindar:targetFound') {
-        this.playCue(t.id);
-      }
-    });
   }
 
   onTargetLost() {
@@ -432,6 +456,10 @@ export class AudioRuntimeEngine {
     if (this._unsubGlobalMute) {
       this._unsubGlobalMute();
       this._unsubGlobalMute = null;
+    }
+    if (this._unsubUnlock) {
+      this._unsubUnlock();
+      this._unsubUnlock = null;
     }
     this._spatialNodes.forEach(({ panner }) => {
       try {

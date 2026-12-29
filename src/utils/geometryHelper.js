@@ -832,7 +832,8 @@ export function createProceduralPatternTexture(patternType, options = {}, THREE_
   const secondaryColor = options.patternSecondaryColor || options.secondaryColor || '#b91c1c';
   const opacity = typeof options.patternOpacity === 'number' && !isNaN(options.patternOpacity) ? Math.min(Math.max(options.patternOpacity, 0), 1) : 0.65;
 
-  const cacheKey = `${type}_${scale}_${color}_${secondaryColor}_${opacity}`;
+  const libTag = THREE_LIB === THREE ? 'three' : 'aframe';
+  const cacheKey = `${libTag}_${type}_${scale}_${color}_${secondaryColor}_${opacity}`;
   if (patternTextureCache.has(cacheKey)) {
     return patternTextureCache.get(cacheKey);
   }
@@ -1094,6 +1095,7 @@ export function createProceduralPatternTexture(patternType, options = {}, THREE_
     texture.colorSpace = THREE_LIB.SRGBColorSpace;
   }
   texture.needsUpdate = true;
+  texture.userData = { ...(texture.userData || {}), __isCachedPatternTexture: true };
 
   patternTextureCache.set(cacheKey, texture);
   return texture;
@@ -1452,37 +1454,55 @@ export function createPrimitiveThreeGeometry(type, params, THREE_LIB = THREE) {
   return ensureCompatibleBufferGeometry(geom, THREE_LIB);
 }
 
+export function hasDualToneBevelMaterial(options = {}) {
+  if (!options || typeof options !== 'object') return false;
+  const bevelColor = options.bevelColor || options.params?.bevelColor;
+  const bevelMetalness = options.bevelMetalness !== undefined ? options.bevelMetalness : options.params?.bevelMetalness;
+  const bevelRoughness = options.bevelRoughness !== undefined ? options.bevelRoughness : options.params?.bevelRoughness;
+  return Boolean(
+    (typeof bevelColor === 'string' && bevelColor.trim().length > 0) ||
+    (bevelMetalness !== undefined && bevelMetalness !== null) ||
+    (bevelRoughness !== undefined && bevelRoughness !== null)
+  );
+}
+
+export function resolveBevelMaterialProps(options = {}) {
+  const bevelColor = options?.bevelColor || options?.params?.bevelColor || '#e2e8f0';
+  const rawMetal = options?.bevelMetalness !== undefined ? options?.bevelMetalness : options?.params?.bevelMetalness;
+  const rawRough = options?.bevelRoughness !== undefined ? options?.bevelRoughness : options?.params?.bevelRoughness;
+  return {
+    color: bevelColor,
+    metalness: rawMetal !== undefined && rawMetal !== null && Number.isFinite(Number(rawMetal)) ? Number(rawMetal) : 0.95,
+    roughness: rawRough !== undefined && rawRough !== null && Number.isFinite(Number(rawRough)) ? Number(rawRough) : 0.1
+  };
+}
+
 export function createPrimitiveMaterial(options = {}, THREE_LIB = THREE) {
   // Dual-Material Cap/Bevel Shading (Enamel Badges, Dual-Tone Metallic Logos)
-  // Three.js ExtrudeGeometry assigns index 0 to front/back caps and index 1 to sides/bevels
-  const hasBevelMaterial = Boolean(
-    options.bevelColor ||
-    options.params?.bevelColor ||
-    options.bevelMetalness !== undefined ||
-    options.params?.bevelMetalness !== undefined ||
-    options.bevelRoughness !== undefined ||
-    options.params?.bevelRoughness !== undefined
-  );
+  // Three.js ExtrudeGeometry & Polyhedral Round Bevel assign index 0 to faces/caps and index 1 to sides/bevels
+  const hasBevelMaterial = hasDualToneBevelMaterial(options);
 
   if (hasBevelMaterial && !options._isSideMaterial && !options._forceSingle) {
     const capMat = createPrimitiveMaterial({ ...options, _isSideMaterial: true }, THREE_LIB);
-    const sideColor = options.bevelColor || options.params?.bevelColor || '#e2e8f0';
-    const sideMetalness = options.bevelMetalness !== undefined
-      ? Number(options.bevelMetalness)
-      : (options.params?.bevelMetalness !== undefined ? Number(options.params.bevelMetalness) : 0.95);
-    const sideRoughness = options.bevelRoughness !== undefined
-      ? Number(options.bevelRoughness)
-      : (options.params?.bevelRoughness !== undefined ? Number(options.params.bevelRoughness) : 0.1);
+    if (capMat && capMat.userData) capMat.userData.__isCapMaterial = true;
 
+    const bevelProps = resolveBevelMaterialProps(options);
     const sideMat = createPrimitiveMaterial({
       ...options,
       _isSideMaterial: true,
-      color: sideColor,
-      metalness: sideMetalness,
-      roughness: sideRoughness,
+      color: bevelProps.color,
+      metalness: bevelProps.metalness,
+      roughness: bevelProps.roughness,
       pattern: 'none',
-      textureUrl: null
+      textureUrl: null,
+      normalMap: null,
+      normalMapUrl: null,
+      displacementMap: null,
+      displacementMapUrl: null,
+      emissiveMap: null,
+      emissiveMapUrl: null
     }, THREE_LIB);
+    if (sideMat && sideMat.userData) sideMat.userData.__isBevelMaterial = true;
 
     return [capMat, sideMat];
   }

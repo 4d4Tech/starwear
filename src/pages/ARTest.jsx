@@ -16441,6 +16441,7 @@ const ARTest = () => {
     scatterLayers,
     sceneGroups,
     interactionsGraph,
+    audioConfig,
     getCurrentAnimationConfig,
     getCurrentRiggingConfig,
     rigSnapshot.revision,
@@ -20452,12 +20453,26 @@ const ARTest = () => {
                                             <span className="material-symbols-outlined text-xs text-purple-400">palette</span>
                                             <span>Dual-Tone Bevel Material</span>
                                           </span>
-                                          {(currentGeom.params?.bevelColor || currentGeom.bevelColor) && (
+                                          {(currentGeom.params?.bevelColor ||
+                                            currentGeom.bevelColor ||
+                                            currentGeom.params?.bevelMetalness !== undefined ||
+                                            currentGeom.bevelMetalness !== undefined ||
+                                            currentGeom.params?.bevelRoughness !== undefined ||
+                                            currentGeom.bevelRoughness !== undefined) && (
                                             <button
                                               type="button"
                                               onClick={() => {
-                                                handleUpdateGeometryParam(currentGeom.id, 'bevelColor', null);
-                                                handleUpdateGeometry(currentGeom.id, { bevelColor: null });
+                                                handleUpdateGeometry(currentGeom.id, {
+                                                  bevelColor: null,
+                                                  bevelMetalness: undefined,
+                                                  bevelRoughness: undefined,
+                                                  params: {
+                                                    ...(currentGeom.params || {}),
+                                                    bevelColor: null,
+                                                    bevelMetalness: undefined,
+                                                    bevelRoughness: undefined
+                                                  }
+                                                });
                                               }}
                                               className="text-[9px] text-red-400 hover:text-red-300 cursor-pointer"
                                             >
@@ -20473,8 +20488,11 @@ const ARTest = () => {
                                                 type="color"
                                                 value={currentGeom.params?.bevelColor || currentGeom.bevelColor || '#e2e8f0'}
                                                 onChange={(e) => {
-                                                  handleUpdateGeometryParam(currentGeom.id, 'bevelColor', e.target.value);
-                                                  handleUpdateGeometry(currentGeom.id, { bevelColor: e.target.value });
+                                                  const col = e.target.value;
+                                                  handleUpdateGeometry(currentGeom.id, {
+                                                    bevelColor: col,
+                                                    params: { ...(currentGeom.params || {}), bevelColor: col }
+                                                  });
                                                 }}
                                                 className="w-7 h-6 rounded border border-neutral-700 bg-transparent cursor-pointer"
                                               />
@@ -20488,8 +20506,10 @@ const ARTest = () => {
                                               label="Bevel Metal"
                                               value={currentGeom.params?.bevelMetalness ?? currentGeom.bevelMetalness ?? 0.95}
                                               onChange={(val) => {
-                                                handleUpdateGeometryParam(currentGeom.id, 'bevelMetalness', val);
-                                                handleUpdateGeometry(currentGeom.id, { bevelMetalness: val });
+                                                handleUpdateGeometry(currentGeom.id, {
+                                                  bevelMetalness: val,
+                                                  params: { ...(currentGeom.params || {}), bevelMetalness: val }
+                                                });
                                               }}
                                               min={0.0}
                                               max={1.0}
@@ -20502,8 +20522,10 @@ const ARTest = () => {
                                           label="Bevel Roughness"
                                           value={currentGeom.params?.bevelRoughness ?? currentGeom.bevelRoughness ?? 0.1}
                                           onChange={(val) => {
-                                            handleUpdateGeometryParam(currentGeom.id, 'bevelRoughness', val);
-                                            handleUpdateGeometry(currentGeom.id, { bevelRoughness: val });
+                                            handleUpdateGeometry(currentGeom.id, {
+                                              bevelRoughness: val,
+                                              params: { ...(currentGeom.params || {}), bevelRoughness: val }
+                                            });
                                           }}
                                           min={0.0}
                                           max={1.0}
@@ -21103,6 +21125,20 @@ const ARTest = () => {
                                           color="sky"
                                         />
                                       </div>
+                                      <NumberSliderInput
+                                        label="Bevel Roughness"
+                                        value={currentGeom.params?.bevelRoughness ?? currentGeom.bevelRoughness ?? 0.1}
+                                        onChange={(val) => {
+                                          handleUpdateGeometry(currentGeom.id, {
+                                            bevelRoughness: val,
+                                            params: { ...(currentGeom.params || {}), bevelRoughness: val }
+                                          });
+                                        }}
+                                        min={0.0}
+                                        max={1.0}
+                                        step={0.05}
+                                        color="sky"
+                                      />
                                     </div>
                                   )}
                                 </div>

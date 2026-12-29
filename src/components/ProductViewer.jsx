@@ -27,7 +27,7 @@ import {
   getGroupIdFromKey,
   resolveTargetObjectInScene
 } from '../interactions';
-import { AudioRuntimeEngine } from '../audio';
+import { AudioRuntimeEngine, audioContextManager } from '../audio';
 
 // Module-level helper: Parse 3-element vector coordinates from array or whitespace-delimited string
 export function parseVector3(pos, fallback = [0, 0, 0]) {
@@ -1873,40 +1873,73 @@ function SceneContent({
     }
   }, [normCfg?.audioConfig]);
 
-  // Hydrate Studio 44 AudioRuntimeEngine (muted by default in ProductViewer with clean unmute toggle)
+  const hasInteractionAudioActions = useMemo(() => {
+    const rules = normCfg?.interactionsGraph?.rules;
+    if (!Array.isArray(rules)) return false;
+    const audioTypes = new Set([
+      'PlayAudioCue',
+      'StopAudioCue',
+      'CrossfadeAudioTrack',
+      'SetAudioEnergy',
+      'MuteAudioBus'
+    ]);
+    return rules.some(
+      (r) => r && r.enabled !== false && Array.isArray(r.actions) && r.actions.some((a) => a && audioTypes.has(a.type))
+    );
+  }, [interactionsGraphStr]);
+
+  // Hydrate Studio 44 AudioRuntimeEngine (supports both configured tracks/stems AND interaction PlayAudioCue actions)
   useEffect(() => {
     if (audioRuntimeRef.current) {
       audioRuntimeRef.current.dispose();
       audioRuntimeRef.current = null;
     }
 
-    const cfg = normCfg?.audioConfig;
-    if (!cfg || !cfg.enabled) {
+    const cfg = normCfg?.audioConfig || null;
+    const hasTracksOrStem = Boolean(
+      cfg &&
+      ((Array.isArray(cfg.tracks) && cfg.tracks.length > 0) || cfg.bouncedStems?.masterMixUrl)
+    );
+    const hasConfiguredAudio = Boolean(cfg && cfg.enabled && hasTracksOrStem);
+
+    if (!hasConfiguredAudio && !hasInteractionAudioActions) {
       if (typeof onAudioRuntimeReady === 'function') onAudioRuntimeReady(null);
       return undefined;
     }
 
-    const runtime = new AudioRuntimeEngine(cfg, {
+    const runtime = new AudioRuntimeEngine(hasConfiguredAudio ? cfg : { ...(cfg || {}), enabled: false }, {
       THREE_LIB: THREE,
-      startMuted: true,
+      startMuted: false,
       syncGlobalMute: false,
       getCamera: () => camera,
       resolveTarget: (targetKey) =>
         resolveTargetObjectInScene(targetKey, { animMgr: animManagerRef.current, sceneRoot: scene })
     });
 
-    if (!runtime.hasPlayableAudio()) {
-      runtime.dispose();
-      if (typeof onAudioRuntimeReady === 'function') onAudioRuntimeReady(null);
-      return undefined;
+    audioRuntimeRef.current = runtime;
+
+    // Attempt immediate playback if AudioContext is already unlocked; otherwise AudioRuntimeEngine defers cleanly until first gesture
+    let cancelled = false;
+    if (hasConfiguredAudio && runtime.hasPlayableAudio()) {
+      if (audioContextManager.isMuted()) {
+        audioContextManager.setGlobalMute(false);
+      }
+      runtime.play({ fadeInMs: 250, triggerTargetFoundOneShots: true }).then((started) => {
+        if (!cancelled && typeof onAudioRuntimeReady === 'function') {
+          onAudioRuntimeReady(runtime, { started, hasBackgroundAudio: true });
+        }
+      });
     }
 
-    audioRuntimeRef.current = runtime;
     if (typeof onAudioRuntimeReady === 'function') {
-      onAudioRuntimeReady(runtime);
+      onAudioRuntimeReady(runtime, {
+        started: runtime.isPlaying(),
+        hasBackgroundAudio: hasConfiguredAudio && runtime.hasPlayableAudio()
+      });
     }
 
     return () => {
+      cancelled = true;
       runtime.dispose();
       if (audioRuntimeRef.current === runtime) {
         audioRuntimeRef.current = null;
@@ -1915,7 +1948,7 @@ function SceneContent({
         onAudioRuntimeReady(null);
       }
     };
-  }, [audioConfigStr, camera, scene]);
+  }, [audioConfigStr, hasInteractionAudioActions, camera, scene]);
 
   // Read-only Interaction State & Clip Peek handler (never mutates saved batch config)
   useEffect(() => {
@@ -2259,15 +2292,60 @@ export default function ProductViewer({
   const [animManager, setAnimManager] = useState(null);
   const [animSnapshot, setAnimSnapshot] = useState(null);
   const [spatialAudioRuntime, setSpatialAudioRuntime] = useState(null);
-  const [spatialAudioMuted, setSpatialAudioMuted] = useState(true);
+  const [spatialAudioMuted, setSpatialAudioMuted] = useState(false);
+  const [spatialAudioNeedsGesture, setSpatialAudioNeedsGesture] = useState(false);
+  const userExplicitlyMutedRef = useRef(false);
 
-  const handleToggleSpatialAudio = async () => {
+  useEffect(() => {
+    if (!spatialAudioRuntime) {
+      setSpatialAudioNeedsGesture(false);
+      return undefined;
+    }
+    const syncAudioState = () => {
+      const unlocked = audioContextManager.getState() === 'running';
+      if (unlocked && !userExplicitlyMutedRef.current) {
+        setSpatialAudioNeedsGesture(false);
+        if (spatialAudioRuntime.hasPlayableAudio() && !spatialAudioRuntime.isPlaying() && !spatialAudioRuntime.isMuted()) {
+          spatialAudioRuntime.play({ fadeInMs: 250, triggerTargetFoundOneShots: true });
+        }
+      }
+    };
+    const unsub = audioContextManager.onUnlock(syncAudioState);
+    return () => unsub();
+  }, [spatialAudioRuntime]);
+
+  const handleToggleSpatialAudio = async (e) => {
+    e?.stopPropagation?.();
     if (!spatialAudioRuntime) return;
+    if (spatialAudioNeedsGesture && !spatialAudioMuted) {
+      // First click unlocks browser Web Audio and starts playback immediately
+      if (audioContextManager.isMuted()) {
+        audioContextManager.setGlobalMute(false);
+      }
+      await audioContextManager.unlock();
+      spatialAudioRuntime.setMuted(false);
+      userExplicitlyMutedRef.current = false;
+      setSpatialAudioMuted(false);
+      setSpatialAudioNeedsGesture(false);
+      if (spatialAudioRuntime.hasPlayableAudio() && !spatialAudioRuntime.isPlaying()) {
+        await spatialAudioRuntime.play({ fadeInMs: 250, triggerTargetFoundOneShots: true });
+      }
+      return;
+    }
+
     const nextMuted = !spatialAudioMuted;
+    userExplicitlyMutedRef.current = nextMuted;
     setSpatialAudioMuted(nextMuted);
+    if (!nextMuted) {
+      if (audioContextManager.isMuted()) {
+        audioContextManager.setGlobalMute(false);
+      }
+      await audioContextManager.unlock();
+      setSpatialAudioNeedsGesture(false);
+    }
     spatialAudioRuntime.setMuted(nextMuted);
-    if (!nextMuted && !spatialAudioRuntime.isPlaying()) {
-      await spatialAudioRuntime.play({ fadeInMs: 300 });
+    if (!nextMuted && spatialAudioRuntime.hasPlayableAudio() && !spatialAudioRuntime.isPlaying()) {
+      await spatialAudioRuntime.play({ fadeInMs: 250, triggerTargetFoundOneShots: true });
     }
   };
 
@@ -2337,10 +2415,24 @@ export default function ProductViewer({
     });
   };
 
-  // Unlock video autoplay on user interaction
+  // Unlock video & Web Audio autoplay on first user interaction inside ProductViewer
   const handleUserUnlock = () => {
     if (videoElRef.current && videoElRef.current.paused) {
       videoElRef.current.play().catch(() => { });
+    }
+    if (spatialAudioRuntime && !userExplicitlyMutedRef.current) {
+      if (audioContextManager.isMuted()) {
+        audioContextManager.setGlobalMute(false);
+      }
+      audioContextManager.unlock().then((unlocked) => {
+        if (!unlocked || userExplicitlyMutedRef.current) return;
+        setSpatialAudioNeedsGesture(false);
+        setSpatialAudioMuted(false);
+        spatialAudioRuntime.setMuted(false);
+        if (spatialAudioRuntime.hasPlayableAudio() && !spatialAudioRuntime.isPlaying()) {
+          spatialAudioRuntime.play({ fadeInMs: 250, triggerTargetFoundOneShots: true });
+        }
+      });
     }
   };
 
@@ -2725,9 +2817,24 @@ export default function ProductViewer({
                 isMuted={isMuted}
                 onAnimationManagerReady={setAnimManager}
                 onAnimationSnapshot={setAnimSnapshot}
-                onAudioRuntimeReady={(rt) => {
+                onAudioRuntimeReady={(rt, meta) => {
                   setSpatialAudioRuntime(rt);
-                  setSpatialAudioMuted(true);
+                  if (!rt) {
+                    setSpatialAudioMuted(false);
+                    setSpatialAudioNeedsGesture(false);
+                    return;
+                  }
+                  if (userExplicitlyMutedRef.current) {
+                    rt.setMuted(true);
+                    setSpatialAudioMuted(true);
+                    setSpatialAudioNeedsGesture(false);
+                  } else {
+                    setSpatialAudioMuted(false);
+                    const needsGesture = Boolean(
+                      meta?.hasBackgroundAudio && !meta?.started && audioContextManager.getState() !== 'running'
+                    );
+                    setSpatialAudioNeedsGesture(needsGesture);
+                  }
                 }}
                 stagePreset={stagePreset}
                 cameraBookmark={cameraBookmark}
@@ -2795,16 +2902,30 @@ export default function ProductViewer({
               type="button"
               onClick={handleToggleSpatialAudio}
               className={`backdrop-blur-md px-2.5 py-1 rounded-full text-[10px] font-mono font-bold border flex items-center gap-1 transition-all cursor-pointer shadow-md ${
-                !spatialAudioMuted
-                  ? 'bg-cyan-950/90 text-cyan-300 border-cyan-400/60'
-                  : 'bg-neutral-900/80 text-neutral-300 hover:text-white border-white/15'
+                spatialAudioMuted
+                  ? 'bg-neutral-900/80 text-neutral-300 hover:text-white border-white/15'
+                  : spatialAudioNeedsGesture
+                    ? 'bg-amber-950/90 text-amber-200 border-amber-400/60 hover:bg-amber-900/90'
+                    : 'bg-cyan-950/90 text-cyan-300 border-cyan-400/60'
               }`}
-              title={spatialAudioMuted ? 'Unmute Spatial Audio' : 'Mute Spatial Audio'}
+              title={
+                spatialAudioMuted
+                  ? 'Unmute Spatial Audio'
+                  : spatialAudioNeedsGesture
+                    ? 'Click to enable Spatial Audio'
+                    : 'Mute Spatial Audio'
+              }
             >
               <span className="material-symbols-outlined text-xs">
-                {spatialAudioMuted ? 'volume_off' : 'graphic_eq'}
+                {spatialAudioMuted ? 'volume_off' : spatialAudioNeedsGesture ? 'volume_up' : 'graphic_eq'}
               </span>
-              <span>{spatialAudioMuted ? 'Audio Muted' : 'Spatial Audio'}</span>
+              <span>
+                {spatialAudioMuted
+                  ? 'Audio Muted'
+                  : spatialAudioNeedsGesture
+                    ? 'Enable Audio'
+                    : 'Spatial Audio'}
+              </span>
             </button>
           )}
 

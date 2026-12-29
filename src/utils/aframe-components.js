@@ -3,7 +3,14 @@ import * as THREE from 'three';
 import { CSS3DRenderer, CSS3DObject } from 'three/examples/jsm/renderers/CSS3DRenderer.js';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { createPrimitiveMesh, createPrimitiveThreeGeometry, createPrimitiveMaterial, computeGeometrySurfaceFrame } from './geometryHelper.js';
+import {
+  createPrimitiveMesh,
+  createPrimitiveThreeGeometry,
+  createPrimitiveMaterial,
+  computeGeometrySurfaceFrame,
+  hasDualToneBevelMaterial,
+  resolveBevelMaterialProps
+} from './geometryHelper.js';
 import { create3DTextMesh, loadTypefaceFont } from './text3DHelper.js';
 import { createDefaultMarkerDataUrl } from './markerHelper.js';
 import { AnimationManager } from './AnimationManager.js';
@@ -5367,13 +5374,42 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-additional-geometrie
         }
       }
 
+      const serializeGeomOnlyParams = (rawParams) => {
+        if (!rawParams || typeof rawParams !== 'object') return '{}';
+        const {
+          bevelColor: _bc,
+          bevelMetalness: _bm,
+          bevelRoughness: _br,
+          pattern: _pat,
+          patternScale: _ps,
+          patternColor: _pc,
+          patternSecondaryColor: _psc,
+          patternOpacity: _po,
+          ...geomOnly
+        } = rawParams;
+        return JSON.stringify(geomOnly);
+      };
+
+      const disposeMaterialSafely = (mat) => {
+        if (!mat) return;
+        const list = Array.isArray(mat) ? mat : [mat];
+        list.forEach((m) => {
+          if (!m) return;
+          if (m.map && !m.map.isVideoTexture && !m.map.userData?.__isCachedPatternTexture) m.map.dispose();
+          if (m.bumpMap && !m.bumpMap.userData?.__isCachedPatternTexture) m.bumpMap.dispose();
+          if (m.normalMap) m.normalMap.dispose();
+          if (m.displacementMap) m.displacementMap.dispose();
+          if (m.emissiveMap) m.emissiveMap.dispose();
+          m.dispose();
+        });
+      };
+
       let didMutateSceneObjects = toRemove.length > 0;
       toRemove.forEach((child) => {
         this.rootGroup.remove(child);
         if (child.geometry) child.geometry.dispose();
         if (child.material) {
-          if (Array.isArray(child.material)) child.material.forEach((m) => m.dispose());
-          else child.material.dispose();
+          disposeMaterialSafely(child.material);
         }
       });
 
@@ -5384,9 +5420,9 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-additional-geometrie
         );
 
         if (existingMesh) {
-          // Check if geometry type, dimensions, or local origin pivot changed
+          // Check if geometry type, dimensions, or local origin pivot changed (ignore material-only params for fast 60fps updates)
           const oldParamsJson = existingMesh.userData?._paramsCache;
-          const newParamsJson = JSON.stringify(item.params || {});
+          const newParamsJson = serializeGeomOnlyParams(item.params);
           const typeChanged = existingMesh.userData?.type !== item.type;
           const prevOrigin = Array.isArray(existingMesh.userData?.__appliedOriginOffset)
             ? existingMesh.userData.__appliedOriginOffset
@@ -5432,12 +5468,34 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-additional-geometrie
             existingMesh.geometry.computeBoundingSphere();
           }
 
-          // Check if material appearance or texture changed
+          // Check if material appearance, procedural pattern, dual-tone bevel, or texture changed
           const textureUrlChanged = existingMesh.userData?.textureUrl !== item.textureUrl;
           const normalMapChanged = existingMesh.userData?.normalMap !== item.normalMap;
           const displacementMapChanged = existingMesh.userData?.displacementMap !== item.displacementMap;
           const emissiveMapChanged = existingMesh.userData?.emissiveMap !== item.emissiveMap;
           const mapsChanged = textureUrlChanged || normalMapChanged || displacementMapChanged || emissiveMapChanged;
+
+          const prevPattern = existingMesh.userData?.pattern || existingMesh.userData?.params?.pattern || 'none';
+          const nextPattern = item.pattern || item.params?.pattern || 'none';
+          const patternChanged = (
+            prevPattern !== nextPattern ||
+            (existingMesh.userData?.patternScale ?? existingMesh.userData?.params?.patternScale) !== (item.patternScale ?? item.params?.patternScale) ||
+            (existingMesh.userData?.patternColor ?? existingMesh.userData?.params?.patternColor) !== (item.patternColor ?? item.params?.patternColor) ||
+            (existingMesh.userData?.patternSecondaryColor ?? existingMesh.userData?.params?.patternSecondaryColor) !== (item.patternSecondaryColor ?? item.params?.patternSecondaryColor) ||
+            (existingMesh.userData?.patternOpacity ?? existingMesh.userData?.params?.patternOpacity) !== (item.patternOpacity ?? item.params?.patternOpacity)
+          );
+
+          const prevHasBevelMat = Array.isArray(existingMesh.material) && existingMesh.material.length >= 2;
+          const nextHasBevelMat = hasDualToneBevelMaterial(item);
+          const bevelModeChanged = prevHasBevelMat !== nextHasBevelMat;
+
+          const prevBevelProps = prevHasBevelMat ? resolveBevelMaterialProps(existingMesh.userData || {}) : null;
+          const nextBevelProps = nextHasBevelMat ? resolveBevelMaterialProps(item) : null;
+          const bevelPropsChanged = nextHasBevelMat && prevHasBevelMat && (
+            prevBevelProps.color !== nextBevelProps.color ||
+            prevBevelProps.metalness !== nextBevelProps.metalness ||
+            prevBevelProps.roughness !== nextBevelProps.roughness
+          );
 
           const textureTransformChanged = (
             existingMesh.userData?.textureRepeatX !== item.textureRepeatX ||
@@ -5454,6 +5512,7 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-additional-geometrie
             existingMesh.userData?.metalness !== item.metalness ||
             existingMesh.userData?.emissive !== item.emissive ||
             existingMesh.userData?.emissiveIntensity !== item.emissiveIntensity ||
+            existingMesh.userData?.envMapIntensity !== item.envMapIntensity ||
             existingMesh.userData?.wireframe !== item.wireframe ||
             existingMesh.userData?.flatShading !== item.flatShading ||
             existingMesh.userData?.opacity !== item.opacity ||
@@ -5477,49 +5536,51 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-additional-geometrie
             !(Array.isArray(existingMesh.material) ? existingMesh.material[0]?.isMeshPhysicalMaterial : existingMesh.material.isMeshPhysicalMaterial)
           );
 
-          if (mapsChanged || needsPhysicalUpgrade || (matSurfaceChanged && !existingMesh.material)) {
-            if (existingMesh.material) {
-              if (Array.isArray(existingMesh.material)) {
-                existingMesh.material.forEach((m) => {
-                  if (m.map && !m.map.isVideoTexture) m.map.dispose();
-                  if (m.normalMap) m.normalMap.dispose();
-                  if (m.displacementMap) m.displacementMap.dispose();
-                  if (m.emissiveMap) m.emissiveMap.dispose();
-                  m.dispose();
-                });
-              } else {
-                if (existingMesh.material.map && !existingMesh.material.map.isVideoTexture) existingMesh.material.map.dispose();
-                if (existingMesh.material.normalMap) existingMesh.material.normalMap.dispose();
-                if (existingMesh.material.displacementMap) existingMesh.material.displacementMap.dispose();
-                if (existingMesh.material.emissiveMap) existingMesh.material.emissiveMap.dispose();
-                existingMesh.material.dispose();
-              }
-            }
+          if (mapsChanged || patternChanged || bevelModeChanged || needsPhysicalUpgrade || (matSurfaceChanged && !existingMesh.material)) {
+            disposeMaterialSafely(existingMesh.material);
             existingMesh.material = createPrimitiveMaterial(item, THREE_LIB);
             didMutateSceneObjects = true;
           } else if (existingMesh.material) {
+            const isDualMat = Array.isArray(existingMesh.material) && existingMesh.material.length >= 2;
             const mats = Array.isArray(existingMesh.material) ? existingMesh.material : [existingMesh.material];
-            if (matSurfaceChanged) {
-              mats.forEach((m) => {
-                if (m.userData?.__hasMappedVideo && m.userData?.__preVideoState) {
-                  if (item.color) {
-                    const tmpColor = new THREE_LIB.Color(item.color);
-                    m.userData.__preVideoState.colorHex = tmpColor.getHex();
-                  }
-                  if (item.emissive !== undefined) {
-                    const tmpEmissive = new THREE_LIB.Color(item.emissive || '#000000');
-                    m.userData.__preVideoState.emissiveHex = tmpEmissive.getHex();
-                  }
-                  if (item.emissiveIntensity !== undefined) {
-                    m.userData.__preVideoState.emissiveIntensity = Number(item.emissiveIntensity);
-                  }
-                } else {
-                  if (item.color && m.color) m.color.set(item.color);
+
+            if (matSurfaceChanged || bevelPropsChanged) {
+              mats.forEach((m, matIdx) => {
+                if (!m) return;
+                const isSideBevelSlot = isDualMat && matIdx === 1;
+
+                if (isSideBevelSlot && nextBevelProps) {
+                  // Preserve dedicated Dual-Tone Bevel Material color/metalness/roughness on slot 1
+                  if (m.color) m.color.set(nextBevelProps.color);
+                  m.metalness = nextBevelProps.metalness;
+                  m.roughness = nextBevelProps.roughness;
                   if (item.emissive && m.emissive) m.emissive.set(item.emissive);
                   if (item.emissiveIntensity !== undefined) m.emissiveIntensity = Number(item.emissiveIntensity);
+                } else {
+                  if (m.userData?.__hasMappedVideo && m.userData?.__preVideoState) {
+                    if (item.color) {
+                      const tmpColor = new THREE_LIB.Color(item.color);
+                      m.userData.__preVideoState.colorHex = tmpColor.getHex();
+                    }
+                    if (item.emissive !== undefined) {
+                      const tmpEmissive = new THREE_LIB.Color(item.emissive || '#000000');
+                      m.userData.__preVideoState.emissiveHex = tmpEmissive.getHex();
+                    }
+                    if (item.emissiveIntensity !== undefined) {
+                      m.userData.__preVideoState.emissiveIntensity = Number(item.emissiveIntensity);
+                    }
+                  } else {
+                    if (item.color && m.color) m.color.set(item.color);
+                    if (item.emissive && m.emissive) m.emissive.set(item.emissive);
+                    if (item.emissiveIntensity !== undefined) m.emissiveIntensity = Number(item.emissiveIntensity);
+                  }
+                  if (item.roughness !== undefined) m.roughness = Number(item.roughness);
+                  if (item.metalness !== undefined) m.metalness = Number(item.metalness);
                 }
-                if (item.roughness !== undefined) m.roughness = Number(item.roughness);
-                if (item.metalness !== undefined) m.metalness = Number(item.metalness);
+
+                if (item.envMapIntensity !== undefined && Number(item.envMapIntensity) >= 0) {
+                  m.envMapIntensity = Number(item.envMapIntensity);
+                }
                 if (item.wireframe !== undefined) m.wireframe = Boolean(item.wireframe);
                 if (item.flatShading !== undefined) m.flatShading = Boolean(item.flatShading);
                 if (item.opacity !== undefined) {
@@ -5550,14 +5611,16 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-additional-geometrie
                 if (item.sheenColor && m.sheenColor) {
                   m.sheenColor.set(item.sheenColor);
                 }
-                if (item.normalScale !== undefined && m.normalScale) {
-                  m.normalScale.set(Number(item.normalScale), Number(item.normalScale));
-                }
-                if (item.displacementScale !== undefined && m.displacementScale !== undefined) {
-                  m.displacementScale = Number(item.displacementScale);
-                }
-                if (item.displacementBias !== undefined && m.displacementBias !== undefined) {
-                  m.displacementBias = Number(item.displacementBias);
+                if (!isSideBevelSlot) {
+                  if (item.normalScale !== undefined && m.normalScale) {
+                    m.normalScale.set(Number(item.normalScale), Number(item.normalScale));
+                  }
+                  if (item.displacementScale !== undefined && m.displacementScale !== undefined) {
+                    m.displacementScale = Number(item.displacementScale);
+                  }
+                  if (item.displacementBias !== undefined && m.displacementBias !== undefined) {
+                    m.displacementBias = Number(item.displacementBias);
+                  }
                 }
                 m.transparent = Boolean(item.transparent) || Number(m.opacity ?? 1.0) < 1.0 || Number(m.transmission ?? 0) > 0;
                 m.needsUpdate = true;
@@ -5635,7 +5698,7 @@ if (typeof AFRAME !== 'undefined' && !AFRAME.components['ar-additional-geometrie
               originOffset: initOrigin,
               __appliedOriginOffset: initOrigin,
               animateFromOrigin: item.animateFromOrigin !== false,
-              _paramsCache: JSON.stringify(item.params || {}),
+              _paramsCache: serializeGeomOnlyParams(item.params),
               isAdditionalGeometry: true,
               geometryId: item.id
             };
