@@ -16,6 +16,14 @@ import { createDefaultMarkerDataUrl } from './markerHelper.js';
 import { AnimationManager } from './AnimationManager.js';
 import { syncAllSceneScatterLayers } from './surfaceScatter.js';
 import { applyInteractionGovernanceToAnimationManager } from '../interactions/index.js';
+import {
+  buildPortalApertureAndFrame,
+  createPortalVortexMaterial,
+  buildPortalArtifact,
+  stepPortalParticles,
+  generateProceduralAuroraTexture,
+  generateProceduralSynthwaveTexture
+} from './portalThreeHelper.js';
 
 
 // =========================================================================
@@ -2891,20 +2899,28 @@ if (typeof AFRAME !== 'undefined') {
     AFRAME.registerComponent('ar-portal', {
       schema: {
         enabled: { type: 'boolean', default: false },
-        shape: { type: 'string', default: 'arch' }, // 'arch' | 'rectangle' | 'circle' | 'hexagon'
+        shape: { type: 'string', default: 'arch' }, // 'arch' | 'rectangle' | 'rounded-rect' | 'circle' | 'hexagon' | 'diamond' | 'octagon'
         width: { type: 'number', default: 1.1 },
         height: { type: 'number', default: 1.8 },
         radius: { type: 'number', default: 0.7 },
         depth: { type: 'number', default: 3.2 },
+        frameStyle: { type: 'string', default: 'solid' }, // 'solid' | 'double-rim' | 'segmented'
         frameColor: { type: 'color', default: '#38bdf8' },
         frameWidth: { type: 'number', default: 0.08 },
         frameDepth: { type: 'number', default: 0.08 },
+        frameMetalness: { type: 'number', default: 0.85 },
+        frameRoughness: { type: 'number', default: 0.22 },
         frameEmissive: { type: 'color', default: '#0284c7' },
         frameEmissiveIntensity: { type: 'number', default: 1.5 },
+        framePulseSpeed: { type: 'number', default: 0 },
         frameGlow: { type: 'boolean', default: true },
         glassTint: { type: 'color', default: '#38bdf8' },
         glassOpacity: { type: 'number', default: 0.05 },
-        interiorType: { type: 'string', default: 'nebula' }, // 'nebula' | 'starfield' | 'grid-room' | 'matrix' | 'skybox' | 'void'
+        vortexEnabled: { type: 'boolean', default: false },
+        vortexColor: { type: 'color', default: '#38bdf8' },
+        vortexSpeed: { type: 'number', default: 1.0 },
+        vortexIntensity: { type: 'number', default: 0.45 },
+        interiorType: { type: 'string', default: 'nebula' }, // 'nebula' | 'starfield' | 'aurora' | 'synthwave' | 'grid-room' | 'matrix' | 'skybox' | 'void'
         skyboxUrl: { type: 'string', default: '' },
         skyboxScale: { type: 'number', default: 1.0 },
         skyboxPosX: { type: 'number', default: 0.0 },
@@ -2968,6 +2984,13 @@ if (typeof AFRAME !== 'undefined') {
         this.isCameraInside = false;
         this.activeArtifact = null;
         this.cyberCoreRings = [];
+        this.artifactPlanet = null;
+        this.artifactMoonOrbit = null;
+        this.frameMat = null;
+        this.glowMat = null;
+        this.glassMat = null;
+        this.vortexMat = null;
+        this.interiorLight = null;
         this.particlesObj = null;
         this.particleVelocities = [];
         this.loadedCustomModel = null;
@@ -3197,11 +3220,12 @@ if (typeof AFRAME !== 'undefined') {
           oldData.height !== this.data.height ||
           oldData.radius !== this.data.radius ||
           oldData.depth !== this.data.depth ||
-          oldData.frameColor !== this.data.frameColor ||
+          oldData.frameStyle !== this.data.frameStyle ||
           oldData.frameWidth !== this.data.frameWidth ||
           oldData.frameDepth !== this.data.frameDepth ||
-          oldData.frameEmissive !== this.data.frameEmissive ||
-          oldData.frameEmissiveIntensity !== this.data.frameEmissiveIntensity ||
+          oldData.frameGlow !== this.data.frameGlow ||
+          oldData.vortexEnabled !== this.data.vortexEnabled ||
+          ((oldData.glassOpacity > 0.001) !== (this.data.glassOpacity > 0.001)) ||
           oldData.interiorType !== this.data.interiorType ||
           oldData.skyboxUrl !== this.data.skyboxUrl ||
           oldData.interiorColor !== this.data.interiorColor ||
@@ -3215,6 +3239,10 @@ if (typeof AFRAME !== 'undefined') {
           oldData.particles !== this.data.particles ||
           oldData.particleCount !== this.data.particleCount ||
           oldData.floatingText !== this.data.floatingText ||
+          oldData.textColor !== this.data.textColor ||
+          oldData.textScale !== this.data.textScale ||
+          oldData.textPosY !== this.data.textPosY ||
+          oldData.textPosZ !== this.data.textPosZ ||
           oldData.showVideo !== this.data.showVideo ||
           oldData.videoUrl !== this.data.videoUrl ||
           oldData.videoScale !== this.data.videoScale ||
@@ -3224,14 +3252,53 @@ if (typeof AFRAME !== 'undefined') {
         if (needRebuild) {
           this.buildPortal();
         } else {
-          // Quick updates for transforms / materials without full geometry rebuild
+          // Fast live in-place updates for materials, lighting, transforms, vortex & skybox (zero geometry rebuild)
+          if (this.frameMat) {
+            this.frameMat.color.set(this.data.frameColor);
+            this.frameMat.emissive.set(this.data.frameEmissive);
+            this.frameMat.emissiveIntensity = Number(this.data.frameEmissiveIntensity ?? 1.5);
+            this.frameMat.metalness = Number(this.data.frameMetalness ?? 0.85);
+            this.frameMat.roughness = Number(this.data.frameRoughness ?? 0.22);
+            this.frameMat.needsUpdate = true;
+          }
+          if (this.glowMat) {
+            this.glowMat.color.set(this.data.frameEmissive);
+            this.glowMat.needsUpdate = true;
+          }
+          if (this.glassMat) {
+            this.glassMat.color.set(this.data.glassTint);
+            this.glassMat.opacity = Number(this.data.glassOpacity ?? 0.05);
+            this.glassMat.needsUpdate = true;
+          }
+          if (this.vortexMat?.uniforms) {
+            this.vortexMat.uniforms.uColor.value.set(this.data.vortexColor || this.data.frameEmissive || '#38bdf8');
+            this.vortexMat.uniforms.uIntensity.value = Math.max(0, Number(this.data.vortexIntensity ?? 0.45));
+            this.vortexMat.uniforms.uSpeed.value = Math.max(0, Number(this.data.vortexSpeed ?? 1.0));
+          }
+          if (this.interiorLight) {
+            this.interiorLight.color.set(this.data.interiorLightColor);
+            this.interiorLight.intensity = Number(this.data.interiorLightIntensity ?? 2.0);
+          }
+          if (this.particlesObj?.material?.color) {
+            this.particlesObj.material.color.set(this.data.particleColor);
+          }
           if (this.activeArtifact) {
             this.activeArtifact.scale.setScalar(this.data.modelScale);
             this.activeArtifact.position.set(this.data.modelPosX, this.data.modelPosY, this.data.modelPosZ);
+            this.activeArtifact.rotation.set(
+              (this.data.modelRotX * Math.PI) / 180,
+              (this.data.modelRotY * Math.PI) / 180,
+              (this.data.modelRotZ * Math.PI) / 180
+            );
           }
           if (this.loadedCustomModel) {
             this.loadedCustomModel.scale.setScalar(this.data.modelScale);
             this.loadedCustomModel.position.set(this.data.modelPosX, this.data.modelPosY, this.data.modelPosZ);
+            this.loadedCustomModel.rotation.set(
+              (this.data.modelRotX * Math.PI) / 180,
+              (this.data.modelRotY * Math.PI) / 180,
+              (this.data.modelRotZ * Math.PI) / 180
+            );
           }
           if (this.skyboxMesh) {
             const s = Math.max(0.05, this.data.skyboxScale || 1.0);
@@ -3309,133 +3376,30 @@ if (typeof AFRAME !== 'undefined') {
         this.clearGroup(this.interiorGroup);
         this.cyberCoreRings = [];
         this.activeArtifact = null;
+        this.artifactPlanet = null;
+        this.artifactMoonOrbit = null;
         this.loadedCustomModel = null;
         this.skyboxMesh = null;
+        this.frameMat = null;
+        this.glowMat = null;
+        this.glassMat = null;
+        this.vortexMat = null;
+        this.interiorLight = null;
 
         const data = this.data;
         const width = Math.max(0.2, data.width);
         const height = Math.max(0.2, data.height);
-        const radius = Math.max(0.15, data.radius);
-        const frameW = Math.max(0.02, data.frameWidth);
-        const frameD = Math.max(0.02, data.frameDepth);
 
         // ---------------------------------------------------------------------
-        // 1. APERTURE & 3D FRAME GEOMETRIES ACCORDING TO SHAPE
+        // 1. APERTURE & 3D FRAME GEOMETRIES (SHARED 7-SHAPE + 3-STYLE BUILDER)
         // ---------------------------------------------------------------------
-        let apertureGeom = null;
-        let frameGeom = null;
-
-        if (data.shape === 'arch') {
-          const r = width / 2;
-          const straightH = Math.max(0.1, height - r);
-          const yBottom = -height / 2;
-          const yArchCenter = yBottom + straightH;
-
-          // Aperture Shape
-          const archShape = new THREE_LIB.Shape();
-          archShape.moveTo(-r, yBottom);
-          archShape.lineTo(r, yBottom);
-          archShape.lineTo(r, yArchCenter);
-          archShape.absarc(0, yArchCenter, r, 0, Math.PI, false);
-          archShape.lineTo(-r, yBottom);
-          apertureGeom = new THREE_LIB.ShapeGeometry(archShape, 32);
-
-          // Outer Arch Frame with Inner Cutout
-          const outerR = r + frameW;
-          const outerShape = new THREE_LIB.Shape();
-          outerShape.moveTo(-outerR, yBottom - frameW);
-          outerShape.lineTo(outerR, yBottom - frameW);
-          outerShape.lineTo(outerR, yArchCenter);
-          outerShape.absarc(0, yArchCenter, outerR, 0, Math.PI, false);
-          outerShape.lineTo(-outerR, yBottom - frameW);
-
-          const innerHole = new THREE_LIB.Path();
-          innerHole.moveTo(-r, yBottom);
-          innerHole.lineTo(r, yBottom);
-          innerHole.lineTo(r, yArchCenter);
-          innerHole.absarc(0, yArchCenter, r, 0, Math.PI, false);
-          innerHole.lineTo(-r, yBottom);
-          outerShape.holes.push(innerHole);
-
-          frameGeom = new THREE_LIB.ExtrudeGeometry(outerShape, {
-            depth: frameD,
-            bevelEnabled: true,
-            bevelThickness: 0.012,
-            bevelSize: 0.012,
-            curveSegments: 32
-          });
-          frameGeom.translate(0, 0, -frameD / 2);
-
-        } else if (data.shape === 'rectangle') {
-          apertureGeom = new THREE_LIB.PlaneGeometry(width, height);
-
-          const hw = width / 2 + frameW;
-          const hh = height / 2 + frameW;
-          const outerRect = new THREE_LIB.Shape();
-          outerRect.moveTo(-hw, -hh);
-          outerRect.lineTo(hw, -hh);
-          outerRect.lineTo(hw, hh);
-          outerRect.lineTo(-hw, hh);
-          outerRect.closePath();
-
-          const innerRect = new THREE_LIB.Path();
-          const ihw = width / 2;
-          const ihh = height / 2;
-          innerRect.moveTo(-ihw, -ihh);
-          innerRect.lineTo(ihw, -ihh);
-          innerRect.lineTo(ihw, ihh);
-          innerRect.lineTo(-ihw, ihh);
-          innerRect.closePath();
-          outerRect.holes.push(innerRect);
-
-          frameGeom = new THREE_LIB.ExtrudeGeometry(outerRect, {
-            depth: frameD,
-            bevelEnabled: true,
-            bevelThickness: 0.012,
-            bevelSize: 0.012
-          });
-          frameGeom.translate(0, 0, -frameD / 2);
-
-        } else if (data.shape === 'circle') {
-          apertureGeom = new THREE_LIB.CircleGeometry(radius, 48);
-          frameGeom = new THREE_LIB.TorusGeometry(radius, frameW / 2, 16, 48);
-
-        } else if (data.shape === 'hexagon') {
-          const r = radius;
-          apertureGeom = new THREE_LIB.CircleGeometry(r, 6);
-
-          const outerHex = new THREE_LIB.Shape();
-          for (let i = 0; i < 6; i++) {
-            const angle = (i * Math.PI) / 3;
-            const x = (r + frameW) * Math.cos(angle);
-            const y = (r + frameW) * Math.sin(angle);
-            if (i === 0) outerHex.moveTo(x, y);
-            else outerHex.lineTo(x, y);
-          }
-          outerHex.closePath();
-
-          const innerHex = new THREE_LIB.Path();
-          for (let i = 0; i < 6; i++) {
-            const angle = (i * Math.PI) / 3;
-            const x = r * Math.cos(angle);
-            const y = r * Math.sin(angle);
-            if (i === 0) innerHex.moveTo(x, y);
-            else innerHex.lineTo(x, y);
-          }
-          innerHex.closePath();
-          outerHex.holes.push(innerHex);
-
-          frameGeom = new THREE_LIB.ExtrudeGeometry(outerHex, {
-            depth: frameD,
-            bevelEnabled: true,
-            bevelThickness: 0.012,
-            bevelSize: 0.012
-          });
-          frameGeom.translate(0, 0, -frameD / 2);
-        }
+        const { apertureGeom, frameMesh, glowMesh, accentMeshes, frameMat, glowMat } =
+          buildPortalApertureAndFrame(data, THREE_LIB);
+        this.frameMat = frameMat;
+        this.glowMat = glowMat;
 
         // ---------------------------------------------------------------------
-        // 2. APERTURE MASK MESH (WRITES TO STENCIL BUFFER AT RENDERORDER 1)
+        // 2. APERTURE MASK MESH (STENCIL WRITE AT RENDERORDER 1) + GLASS + VORTEX
         // ---------------------------------------------------------------------
         if (apertureGeom) {
           const maskMat = new THREE_LIB.MeshBasicMaterial({
@@ -3464,41 +3428,32 @@ if (typeof AFRAME !== 'undefined') {
             const glassMesh = new THREE_LIB.Mesh(apertureGeom.clone(), glassMat);
             glassMesh.renderOrder = 12;
             this.portalFrameGroup.add(glassMesh);
+            this.glassMat = glassMat;
+          }
+
+          // Optional GPU GLSL Energy Vortex / Dimensional Ripple Membrane
+          if (data.vortexEnabled && data.vortexIntensity > 0.001) {
+            const vMat = createPortalVortexMaterial(
+              data.vortexColor || data.frameEmissive || '#38bdf8',
+              data.vortexIntensity,
+              data.vortexSpeed,
+              THREE_LIB
+            );
+            const vortexMesh = new THREE_LIB.Mesh(apertureGeom.clone(), vMat);
+            vortexMesh.position.z = 0.003;
+            vortexMesh.renderOrder = 13;
+            this.portalFrameGroup.add(vortexMesh);
+            this.vortexMat = vMat;
           }
         }
 
         // ---------------------------------------------------------------------
-        // 3. 3D PORTAL FRAME WITH METALLIC PBR & EMISSIVE GLOW (RENDERORDER 15)
+        // 3. 3D PORTAL FRAME, HALO GLOW & STYLE ACCENTS (RENDERORDER 15-16)
         // ---------------------------------------------------------------------
-        if (frameGeom) {
-          const frameMat = new THREE_LIB.MeshStandardMaterial({
-            color: new THREE_LIB.Color(data.frameColor),
-            metalness: 0.85,
-            roughness: 0.22,
-            emissive: new THREE_LIB.Color(data.frameEmissive),
-            emissiveIntensity: data.frameEmissiveIntensity,
-            side: THREE_LIB.DoubleSide
-          });
-          const frameMesh = new THREE_LIB.Mesh(frameGeom, frameMat);
-          frameMesh.renderOrder = 15;
-          this.portalFrameGroup.add(frameMesh);
-
-          // Outer glowing rim highlight
-          if (data.frameGlow) {
-            const glowMat = new THREE_LIB.MeshBasicMaterial({
-              color: new THREE_LIB.Color(data.frameEmissive),
-              transparent: true,
-              opacity: 0.25,
-              blending: THREE_LIB.AdditiveBlending,
-              wireframe: true,
-              depthWrite: false,
-              side: THREE_LIB.DoubleSide
-            });
-            const glowMesh = new THREE_LIB.Mesh(frameGeom.clone(), glowMat);
-            glowMesh.scale.multiplyScalar(1.02);
-            glowMesh.renderOrder = 16;
-            this.portalFrameGroup.add(glowMesh);
-          }
+        if (frameMesh) this.portalFrameGroup.add(frameMesh);
+        if (glowMesh) this.portalFrameGroup.add(glowMesh);
+        for (let i = 0; i < accentMeshes.length; i++) {
+          this.portalFrameGroup.add(accentMeshes[i]);
         }
 
         // ---------------------------------------------------------------------
@@ -3511,7 +3466,7 @@ if (typeof AFRAME !== 'undefined') {
         if (data.interiorType === 'nebula' || data.interiorType === 'starfield') {
           const sphereGeom = new THREE_LIB.SphereGeometry(14, 32, 32);
           let envTexture = null;
-          if (data.skyboxUrl && typeof data.skyboxUrl === 'string' && !data.skyboxUrl.startsWith('blob:')) {
+          if (data.skyboxUrl && typeof data.skyboxUrl === 'string' && data.skyboxUrl.trim() !== '') {
             const loader = new THREE_LIB.TextureLoader();
             envTexture = loader.load(data.skyboxUrl);
             envTexture.colorSpace = THREE_LIB.SRGBColorSpace;
@@ -3528,6 +3483,40 @@ if (typeof AFRAME !== 'undefined') {
           sphereMesh.position.set(0, 0, -depth / 2);
           this.applyStencilToMesh(sphereMesh);
           this.interiorGroup.add(sphereMesh);
+
+        } else if (data.interiorType === 'aurora' || data.interiorType === 'synthwave') {
+          const sphereGeom = new THREE_LIB.SphereGeometry(14, 32, 32);
+          const envTex = data.interiorType === 'aurora'
+            ? generateProceduralAuroraTexture(THREE_LIB)
+            : generateProceduralSynthwaveTexture(THREE_LIB);
+          const sphereMat = new THREE_LIB.MeshBasicMaterial({
+            map: envTex,
+            side: THREE_LIB.DoubleSide
+          });
+          const sphereMesh = new THREE_LIB.Mesh(sphereGeom, sphereMat);
+          sphereMesh.position.set(0, 0, -depth / 2);
+          this.applyStencilToMesh(sphereMesh);
+          this.interiorGroup.add(sphereMesh);
+
+          if (data.interiorType === 'synthwave') {
+            const floorTex = generateProceduralGridTexture(data.gridColor || '#ec4899', '#090218');
+            const floorMesh = new THREE_LIB.Mesh(
+              new THREE_LIB.PlaneGeometry(chamberWidth * 1.4, depth * 1.6),
+              new THREE_LIB.MeshStandardMaterial({
+                color: new THREE_LIB.Color('#14042b'),
+                map: floorTex,
+                emissive: new THREE_LIB.Color(data.gridColor || '#ec4899'),
+                emissiveIntensity: 0.45,
+                roughness: 0.25,
+                metalness: 0.65,
+                side: THREE_LIB.DoubleSide
+              })
+            );
+            floorMesh.rotation.x = -Math.PI / 2;
+            floorMesh.position.set(0, -height * 0.52, -depth * 0.6);
+            this.applyStencilToMesh(floorMesh);
+            this.interiorGroup.add(floorMesh);
+          }
 
         } else if (data.interiorType === 'grid-room' || data.interiorType === 'matrix') {
           const boxGeom = new THREE_LIB.BoxGeometry(chamberWidth, chamberHeight, depth);
@@ -3583,7 +3572,7 @@ if (typeof AFRAME !== 'undefined') {
         } else if (data.interiorType === 'skybox') {
           const sphereGeom = new THREE_LIB.SphereGeometry(15, 32, 32);
           let skyTex = null;
-          if (data.skyboxUrl && typeof data.skyboxUrl === 'string' && !data.skyboxUrl.startsWith('blob:')) {
+          if (data.skyboxUrl && typeof data.skyboxUrl === 'string' && data.skyboxUrl.trim() !== '') {
             const loader = new THREE_LIB.TextureLoader();
             skyTex = loader.load(data.skyboxUrl);
             skyTex.colorSpace = THREE_LIB.SRGBColorSpace;
@@ -3702,123 +3691,19 @@ if (typeof AFRAME !== 'undefined') {
         );
         pointLight.position.set(0, 0.4, -depth * 0.4);
         this.interiorGroup.add(pointLight);
+        this.interiorLight = pointLight;
 
         // ---------------------------------------------------------------------
         // 5. INTERIOR 3D CONTENT & OBJECTS (RENDERORDER 3, STENCIL = 1)
         // ---------------------------------------------------------------------
         if (data.interiorModelType === 'artifact') {
-          const artifactGroup = new THREE_LIB.Group();
-          artifactGroup.position.set(data.modelPosX, data.modelPosY, data.modelPosZ);
-          artifactGroup.scale.setScalar(data.modelScale);
-          artifactGroup.rotation.set(
-            (data.modelRotX * Math.PI) / 180,
-            (data.modelRotY * Math.PI) / 180,
-            (data.modelRotZ * Math.PI) / 180
-          );
-
-          if (data.artifactType === 'crystal') {
-            const crystalGeom = new THREE_LIB.IcosahedronGeometry(0.42, 0);
-            const crystalMat = new THREE_LIB.MeshStandardMaterial({
-              color: new THREE_LIB.Color(data.frameColor),
-              metalness: 0.9,
-              roughness: 0.12,
-              emissive: new THREE_LIB.Color(data.frameEmissive),
-              emissiveIntensity: 0.6,
-              flatShading: true
-            });
-            const crystalMesh = new THREE_LIB.Mesh(crystalGeom, crystalMat);
-            artifactGroup.add(crystalMesh);
-            this.activeArtifact = artifactGroup;
-
-          } else if (data.artifactType === 'cyber-core') {
-            const coreGeom = new THREE_LIB.SphereGeometry(0.2, 24, 24);
-            const coreMat = new THREE_LIB.MeshStandardMaterial({
-              color: new THREE_LIB.Color(data.gridColor || data.frameColor),
-              emissive: new THREE_LIB.Color(data.gridColor || data.frameColor),
-              emissiveIntensity: 2.0,
-              roughness: 0.2
-            });
-            const coreMesh = new THREE_LIB.Mesh(coreGeom, coreMat);
-            artifactGroup.add(coreMesh);
-
-            const ring1Geom = new THREE_LIB.TorusGeometry(0.36, 0.018, 12, 36);
-            const ring2Geom = new THREE_LIB.TorusGeometry(0.46, 0.018, 12, 36);
-            const ringMat = new THREE_LIB.MeshStandardMaterial({
-              color: new THREE_LIB.Color(data.frameColor),
-              metalness: 0.9,
-              roughness: 0.2,
-              wireframe: true
-            });
-            const ring1 = new THREE_LIB.Mesh(ring1Geom, ringMat);
-            const ring2 = new THREE_LIB.Mesh(ring2Geom, ringMat);
-            artifactGroup.add(ring1);
-            artifactGroup.add(ring2);
-            this.cyberCoreRings = [ring1, ring2];
-            this.activeArtifact = artifactGroup;
-
-          } else if (data.artifactType === 'star-emblem') {
-            const starShape = new THREE_LIB.Shape();
-            const points = 5;
-            const outerR = 0.42;
-            const innerR = 0.2;
-            for (let i = 0; i < points * 2; i++) {
-              const r = i % 2 === 0 ? outerR : innerR;
-              const a = (i * Math.PI) / points - Math.PI / 2;
-              const x = r * Math.cos(a);
-              const y = r * Math.sin(a);
-              if (i === 0) starShape.moveTo(x, y);
-              else starShape.lineTo(x, y);
-            }
-            starShape.closePath();
-            const starGeom = new THREE_LIB.ExtrudeGeometry(starShape, {
-              depth: 0.08,
-              bevelEnabled: true,
-              bevelThickness: 0.02,
-              bevelSize: 0.02
-            });
-            starGeom.center();
-            const starMat = new THREE_LIB.MeshStandardMaterial({
-              color: new THREE_LIB.Color(data.frameColor),
-              metalness: 0.92,
-              roughness: 0.18,
-              emissive: new THREE_LIB.Color(data.frameEmissive),
-              emissiveIntensity: 0.7
-            });
-            const starMesh = new THREE_LIB.Mesh(starGeom, starMat);
-            artifactGroup.add(starMesh);
-            this.activeArtifact = artifactGroup;
-
-          } else if (data.artifactType === 'pedestal') {
-            // Hexagonal podium dais
-            const daisGeom = new THREE_LIB.CylinderGeometry(0.5, 0.6, 0.35, 6);
-            const daisMat = new THREE_LIB.MeshStandardMaterial({
-              color: new THREE_LIB.Color('#1e293b'),
-              metalness: 0.7,
-              roughness: 0.3,
-              emissive: new THREE_LIB.Color(data.frameColor),
-              emissiveIntensity: 0.3
-            });
-            const dais = new THREE_LIB.Mesh(daisGeom, daisMat);
-            dais.position.y = -0.3;
-            artifactGroup.add(dais);
-
-            // Floating octahedron relic above pedestal
-            const relicGeom = new THREE_LIB.OctahedronGeometry(0.24, 0);
-            const relicMat = new THREE_LIB.MeshStandardMaterial({
-              color: new THREE_LIB.Color(data.frameColor),
-              metalness: 0.9,
-              roughness: 0.1,
-              emissive: new THREE_LIB.Color(data.frameEmissive),
-              emissiveIntensity: 0.8
-            });
-            const relic = new THREE_LIB.Mesh(relicGeom, relicMat);
-            relic.position.y = 0.2;
-            artifactGroup.add(relic);
-            this.activeArtifact = artifactGroup;
-          }
-
-          this.applyStencilToMesh(artifactGroup);
-          this.interiorGroup.add(artifactGroup);
+          const built = buildPortalArtifact(data, THREE_LIB);
+          this.activeArtifact = built.artifactGroup;
+          this.cyberCoreRings = built.rings;
+          this.artifactPlanet = built.planet;
+          this.artifactMoonOrbit = built.moonOrbit;
+          this.applyStencilToMesh(built.artifactGroup);
+          this.interiorGroup.add(built.artifactGroup);
 
         } else if ((data.interiorModelType === 'custom-glb' && data.customModelUrl) ||
                    (data.interiorModelType === 'current-product' && data.currentModelUrl)) {
@@ -3859,13 +3744,14 @@ if (typeof AFRAME !== 'undefined') {
             posArray[i * 3 + 1] = (Math.random() - 0.5) * (chamberHeight * 0.9);
             posArray[i * 3 + 2] = -Math.random() * depth;
             this.particleVelocities.push({
-              vx: (Math.random() - 0.5) * 0.005 * data.particleSpeed,
-              vy: (Math.random() - 0.5) * 0.005 * data.particleSpeed,
-              vz: (Math.random() * 0.008 + 0.002) * data.particleSpeed
+              vx: (Math.random() - 0.5) * 0.005,
+              vy: (Math.random() - 0.5) * 0.005,
+              vz: Math.random() * 0.008 + 0.002,
+              phase: Math.random() * Math.PI * 2
             });
           }
           pGeom.setAttribute('position', new THREE_LIB.BufferAttribute(posArray, 3));
-          const spriteTex = generateParticleSprite('sparkle', THREE_LIB);
+          const spriteTex = generateParticleSprite(data.particles === 'embers' ? 'circle' : 'sparkle', THREE_LIB);
           const pMat = new THREE_LIB.PointsMaterial({
             color: new THREE_LIB.Color(data.particleColor),
             map: spriteTex,
@@ -4012,6 +3898,18 @@ if (typeof AFRAME !== 'undefined') {
       tick: function (time, timeDelta) {
         if (!this.data.enabled) return;
         const dt = (timeDelta || 16) / 1000;
+        const timeSec = (time || 0) / 1000;
+
+        // 0. Frame Emissive Breathing Pulse & Energy Vortex Shader
+        if (this.frameMat && this.data.framePulseSpeed > 0) {
+          const wave = 0.5 + 0.5 * Math.sin(timeSec * Math.PI * 2 * this.data.framePulseSpeed);
+          this.frameMat.emissiveIntensity = Number(this.data.frameEmissiveIntensity ?? 1.5) * (0.65 + wave * 0.7);
+          if (this.glowMat) this.glowMat.opacity = 0.14 + wave * 0.22;
+        }
+        if (this.vortexMat?.uniforms?.uTime) {
+          this.vortexMat.uniforms.uTime.value = timeSec;
+          this.vortexMat.uniforms.uInsideFade.value = this.isCameraInside ? 0.0 : 1.0;
+        }
 
         // 1. Rotate active 3D Artifact
         if (this.activeArtifact && this.data.modelRotSpeed > 0) {
@@ -4022,11 +3920,14 @@ if (typeof AFRAME !== 'undefined') {
           this.activeArtifact.position.y = this.data.modelPosY + bobOffset;
         }
 
-        // 2. Spin nested gyroscopic Cyber Core rings on alternating axes
+        // 2. Spin nested gyroscopic Cyber Core / Astrolabe rings & Holo Planet
         if (this.cyberCoreRings.length >= 2) {
           this.cyberCoreRings[0].rotation.x += dt * 1.8;
           this.cyberCoreRings[1].rotation.y += dt * 2.2;
+          if (this.cyberCoreRings[2]) this.cyberCoreRings[2].rotation.z -= dt * 1.4;
         }
+        if (this.artifactPlanet) this.artifactPlanet.rotation.y += dt * 0.55;
+        if (this.artifactMoonOrbit) this.artifactMoonOrbit.rotation.y += dt * 1.25;
 
         // 3. Rotate loaded custom model if present
         if (this.loadedCustomModel && this.data.modelRotSpeed > 0) {
@@ -4034,26 +3935,20 @@ if (typeof AFRAME !== 'undefined') {
           this.loadedCustomModel.rotation.y += radPerSec * dt;
         }
 
-        // 4. Drift and wrap interior particles
-        if (this.particlesObj && this.particlesObj.geometry) {
-          const posAttr = this.particlesObj.geometry.attributes.position;
-          const posArr = posAttr.array;
-          const depth = Math.max(1.0, this.data.depth);
-          for (let i = 0; i < this.particleVelocities.length; i++) {
-            const v = this.particleVelocities[i];
-            posArr[i * 3 + 0] += v.vx;
-            posArr[i * 3 + 1] += v.vy;
-            posArr[i * 3 + 2] += v.vz;
-
-            // Wrap particles when they reach front aperture or go too far
-            if (posArr[i * 3 + 2] > -0.05) {
-              posArr[i * 3 + 2] = -depth + 0.1;
-            } else if (posArr[i * 3 + 2] < -depth) {
-              posArr[i * 3 + 2] = -0.1;
-            }
-          }
-          posAttr.needsUpdate = true;
-        }
+        // 4. Drift and wrap interior particles (stars / embers / cyber / vortex)
+        const depth = Math.max(1.0, this.data.depth);
+        const chamberWidth = Math.max(Math.max(0.2, this.data.width) * 2.2, 3.0);
+        const chamberHeight = Math.max(Math.max(0.2, this.data.height) * 2.2, 3.0);
+        stepPortalParticles(
+          this.particlesObj,
+          this.particleVelocities,
+          this.data.particles,
+          this.data.particleSpeed,
+          depth,
+          chamberWidth,
+          chamberHeight,
+          timeSec
+        );
 
         // 5. Camera Walk-Through & Step-Through Detection
         const scene = this.el.sceneEl;
@@ -4721,7 +4616,152 @@ export const PORTAL_PRESETS = {
     particleColor: '#c084fc',
     particleSpeed: 1.4,
     floatingText: 'STARGATE DIMENSION',
-    textColor: '#c084fc'
+    textColor: '#c084fc',
+    frameStyle: 'segmented',
+    frameDepth: 0.12,
+    framePulseSpeed: 0.8,
+    vortexEnabled: true,
+    vortexColor: '#a855f7',
+    vortexSpeed: 1.2,
+    vortexIntensity: 0.5
+  },
+  'inferno-rift': {
+    name: 'Inferno Rift',
+    shape: 'diamond',
+    width: 1.25,
+    height: 1.85,
+    radius: 0.8,
+    depth: 4.0,
+    frameStyle: 'double-rim',
+    frameColor: '#fb923c',
+    frameWidth: 0.08,
+    frameDepth: 0.11,
+    frameMetalness: 0.9,
+    frameRoughness: 0.2,
+    frameEmissive: '#ea580c',
+    frameEmissiveIntensity: 2.2,
+    framePulseSpeed: 1.2,
+    frameGlow: true,
+    glassTint: '#f97316',
+    glassOpacity: 0.06,
+    vortexEnabled: true,
+    vortexColor: '#f97316',
+    vortexSpeed: 1.4,
+    vortexIntensity: 0.55,
+    interiorType: 'void',
+    skyboxUrl: '',
+    interiorColor: '#1a0602',
+    wallColor: '#270a04',
+    floorColor: '#0c0402',
+    gridColor: '#f97316',
+    interiorLightColor: '#fed7aa',
+    interiorLightIntensity: 2.6,
+    interiorModelType: 'artifact',
+    artifactType: 'floating-rings',
+    modelScale: 0.45,
+    modelPosX: 0.0,
+    modelPosY: 0.0,
+    modelPosZ: -1.4,
+    modelRotSpeed: 8000,
+    showVideo: false,
+    particles: 'embers',
+    particleCount: 220,
+    particleColor: '#fb923c',
+    particleSpeed: 1.3,
+    floatingText: 'SOLAR RIFT',
+    textColor: '#fb923c'
+  },
+  'aurora-sanctuary': {
+    name: 'Aurora Sanctuary',
+    shape: 'rounded-rect',
+    width: 1.3,
+    height: 1.75,
+    radius: 0.75,
+    depth: 4.2,
+    frameStyle: 'double-rim',
+    frameColor: '#2dd4bf',
+    frameWidth: 0.07,
+    frameDepth: 0.1,
+    frameMetalness: 0.82,
+    frameRoughness: 0.18,
+    frameEmissive: '#0d9488',
+    frameEmissiveIntensity: 1.4,
+    framePulseSpeed: 0.5,
+    frameGlow: true,
+    glassTint: '#5eead4',
+    glassOpacity: 0.04,
+    vortexEnabled: false,
+    vortexColor: '#2dd4bf',
+    vortexSpeed: 0.8,
+    vortexIntensity: 0.35,
+    interiorType: 'aurora',
+    skyboxUrl: '',
+    interiorColor: '#041226',
+    wallColor: '#042f2e',
+    floorColor: '#020617',
+    gridColor: '#2dd4bf',
+    interiorLightColor: '#ccfbf1',
+    interiorLightIntensity: 2.2,
+    interiorModelType: 'artifact',
+    artifactType: 'holo-planet',
+    modelScale: 0.45,
+    modelPosX: 0.0,
+    modelPosY: 0.0,
+    modelPosZ: -1.4,
+    modelRotSpeed: 10000,
+    showVideo: false,
+    particles: 'vortex',
+    particleCount: 200,
+    particleColor: '#5eead4',
+    particleSpeed: 0.9,
+    floatingText: 'AURORA REALM',
+    textColor: '#5eead4'
+  },
+  'synthwave-arcade': {
+    name: 'Synthwave Horizon',
+    shape: 'octagon',
+    width: 1.35,
+    height: 1.5,
+    radius: 0.85,
+    depth: 4.5,
+    frameStyle: 'segmented',
+    frameColor: '#ec4899',
+    frameWidth: 0.08,
+    frameDepth: 0.12,
+    frameMetalness: 0.88,
+    frameRoughness: 0.16,
+    frameEmissive: '#db2777',
+    frameEmissiveIntensity: 2.0,
+    framePulseSpeed: 1.0,
+    frameGlow: true,
+    glassTint: '#ec4899',
+    glassOpacity: 0.05,
+    vortexEnabled: true,
+    vortexColor: '#f472b6',
+    vortexSpeed: 1.1,
+    vortexIntensity: 0.4,
+    interiorType: 'synthwave',
+    skyboxUrl: '',
+    interiorColor: '#120324',
+    wallColor: '#1e0538',
+    floorColor: '#090218',
+    gridColor: '#ec4899',
+    interiorLightColor: '#fbcfe8',
+    interiorLightIntensity: 2.4,
+    interiorModelType: 'artifact',
+    artifactType: 'cyber-core',
+    modelScale: 0.42,
+    modelPosX: 0.0,
+    modelPosY: 0.05,
+    modelPosZ: -1.4,
+    modelRotSpeed: 7000,
+    showVideo: false,
+    particles: 'vortex',
+    particleCount: 210,
+    particleColor: '#f472b6',
+    particleSpeed: 1.2,
+    floatingText: 'OUTRUN 2099',
+    textColor: '#f472b6'
   }
 };
 

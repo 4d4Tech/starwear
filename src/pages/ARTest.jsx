@@ -1742,13 +1742,24 @@ const ARTest = () => {
   const [portalDepth, setPortalDepth] = useState(3.5);
 
   // Portal Frame & Window Trim
+  const [portalFrameStyle, setPortalFrameStyle] = useState('solid'); // 'solid' | 'double-rim' | 'segmented'
   const [portalFrameColor, setPortalFrameColor] = useState('#38bdf8');
   const [portalFrameWidth, setPortalFrameWidth] = useState(0.08);
+  const [portalFrameDepth, setPortalFrameDepth] = useState(0.08);
+  const [portalFrameMetalness, setPortalFrameMetalness] = useState(0.85);
+  const [portalFrameRoughness, setPortalFrameRoughness] = useState(0.22);
   const [portalFrameEmissive, setPortalFrameEmissive] = useState('#0284c7');
   const [portalFrameEmissiveIntensity, setPortalFrameEmissiveIntensity] = useState(1.5);
+  const [portalFramePulseSpeed, setPortalFramePulseSpeed] = useState(0);
   const [portalFrameGlow, setPortalFrameGlow] = useState(true);
   const [portalGlassTint, setPortalGlassTint] = useState('#38bdf8');
   const [portalGlassOpacity, setPortalGlassOpacity] = useState(0.05);
+  const [portalVortexEnabled, setPortalVortexEnabled] = useState(false);
+  const [portalVortexColor, setPortalVortexColor] = useState('#38bdf8');
+  const [portalVortexSpeed, setPortalVortexSpeed] = useState(1.0);
+  const [portalVortexIntensity, setPortalVortexIntensity] = useState(0.45);
+  const [isSteppedInsidePortal, setIsSteppedInsidePortal] = useState(false);
+  const prePortalCameraRef = useRef(null);
 
   // Portal 3D Transform (Placement & Orientation)
   const [portalPosX, setPortalPosX] = useState(0.0);
@@ -3687,9 +3698,27 @@ const ARTest = () => {
       if (port.shape) setPortalShape(port.shape);
       if (port.width !== undefined) setPortalWidth(port.width);
       if (port.height !== undefined) setPortalHeight(port.height);
+      if (port.depth !== undefined) setPortalDepth(port.depth);
+      if (port.frameStyle) setPortalFrameStyle(port.frameStyle);
       if (port.frameColor) setPortalFrameColor(port.frameColor);
+      if (port.frameWidth !== undefined) setPortalFrameWidth(port.frameWidth);
+      if (port.frameDepth !== undefined) setPortalFrameDepth(port.frameDepth);
+      if (port.frameMetalness !== undefined) setPortalFrameMetalness(port.frameMetalness);
+      if (port.frameRoughness !== undefined) setPortalFrameRoughness(port.frameRoughness);
       if (port.frameEmissive) setPortalFrameEmissive(port.frameEmissive);
-      if (port.floatingText) setPortalFloatingText(port.floatingText);
+      if (port.frameEmissiveIntensity !== undefined) setPortalFrameEmissiveIntensity(port.frameEmissiveIntensity);
+      if (port.framePulseSpeed !== undefined) setPortalFramePulseSpeed(port.framePulseSpeed);
+      if (port.frameGlow !== undefined) setPortalFrameGlow(Boolean(port.frameGlow));
+      if (port.glassTint) setPortalGlassTint(port.glassTint);
+      if (port.glassOpacity !== undefined) setPortalGlassOpacity(port.glassOpacity);
+      if (port.vortexEnabled !== undefined) setPortalVortexEnabled(Boolean(port.vortexEnabled));
+      if (port.vortexColor) setPortalVortexColor(port.vortexColor);
+      if (port.vortexSpeed !== undefined) setPortalVortexSpeed(port.vortexSpeed);
+      if (port.vortexIntensity !== undefined) setPortalVortexIntensity(port.vortexIntensity);
+      if (port.interiorType) setPortalInteriorType(port.interiorType);
+      if (port.interiorModelType) setPortalModelType(port.interiorModelType);
+      if (port.artifactType) setPortalArtifactType(port.artifactType);
+      if (port.floatingText !== undefined) setPortalFloatingText(port.floatingText);
       if (port.textColor) setPortalTextColor(port.textColor);
       if (port.posX !== undefined) setPortalPosX(port.posX);
       if (port.posY !== undefined) setPortalPosY(port.posY);
@@ -7300,11 +7329,28 @@ const ARTest = () => {
     if (p.height !== undefined) setPortalHeight(p.height);
     if (p.radius !== undefined) setPortalRadius(p.radius);
     if (p.depth !== undefined) setPortalDepth(p.depth);
+    if (p.frameStyle !== undefined) setPortalFrameStyle(p.frameStyle);
+    else setPortalFrameStyle('solid');
     if (p.frameColor !== undefined) setPortalFrameColor(p.frameColor);
     if (p.frameWidth !== undefined) setPortalFrameWidth(p.frameWidth);
+    if (p.frameDepth !== undefined) setPortalFrameDepth(p.frameDepth);
+    else setPortalFrameDepth(0.08);
+    if (p.frameMetalness !== undefined) setPortalFrameMetalness(p.frameMetalness);
+    else setPortalFrameMetalness(0.85);
+    if (p.frameRoughness !== undefined) setPortalFrameRoughness(p.frameRoughness);
+    else setPortalFrameRoughness(0.22);
     if (p.frameEmissive !== undefined) setPortalFrameEmissive(p.frameEmissive);
     if (p.frameEmissiveIntensity !== undefined) setPortalFrameEmissiveIntensity(p.frameEmissiveIntensity);
+    if (p.framePulseSpeed !== undefined) setPortalFramePulseSpeed(p.framePulseSpeed);
+    else setPortalFramePulseSpeed(0);
     if (p.frameGlow !== undefined) setPortalFrameGlow(p.frameGlow);
+    if (p.glassTint !== undefined) setPortalGlassTint(p.glassTint);
+    if (p.glassOpacity !== undefined) setPortalGlassOpacity(p.glassOpacity);
+    if (p.vortexEnabled !== undefined) setPortalVortexEnabled(Boolean(p.vortexEnabled));
+    else setPortalVortexEnabled(false);
+    if (p.vortexColor !== undefined) setPortalVortexColor(p.vortexColor);
+    if (p.vortexSpeed !== undefined) setPortalVortexSpeed(p.vortexSpeed);
+    if (p.vortexIntensity !== undefined) setPortalVortexIntensity(p.vortexIntensity);
     if (p.interiorType !== undefined) setPortalInteriorType(p.interiorType);
     if (p.skyboxUrl !== undefined) setPortalSkyboxUrl(p.skyboxUrl);
     if (p.skyboxScale !== undefined) setPortalSkyboxScale(p.skyboxScale);
@@ -7416,6 +7462,81 @@ const ARTest = () => {
     }
     setPortalHideOutsideModel(false);
   };
+
+  // 1-Click Camera Walk-Through: fly studio camera inside the portal chamber to preview 360° immersion & return
+  const handleToggleStepInsidePortal = useCallback(() => {
+    const cam = getThreeCamera();
+    const controls = getOrbitControls();
+    if (!cam) return;
+
+    if (isSteppedInsidePortal && prePortalCameraRef.current) {
+      const saved = prePortalCameraRef.current;
+      cam.position.set(saved.pos[0], saved.pos[1], saved.pos[2]);
+      if (controls?.target) {
+        controls.target.set(saved.target[0], saved.target[1], saved.target[2]);
+        controls.update();
+      } else {
+        cam.lookAt(saved.target[0], saved.target[1], saved.target[2]);
+      }
+      prePortalCameraRef.current = null;
+      setIsSteppedInsidePortal(false);
+      return;
+    }
+
+    if (!portalEnabled) setPortalEnabled(true);
+
+    // Save current camera view for clean return
+    prePortalCameraRef.current = {
+      pos: [cam.position.x, cam.position.y, cam.position.z],
+      target: controls?.target
+        ? [controls.target.x, controls.target.y, controls.target.z]
+        : [0, 0, 0]
+    };
+
+    const THREE_LIB = (typeof window !== 'undefined' && window.AFRAME?.THREE) || THREE;
+    const portalEl = document.querySelector('[ar-portal]');
+    const portalRoot = portalEl?.getObject3D?.('portalRoot');
+    const insideDepth = Math.min(Math.max(0.45, portalDepth * 0.28), 1.2);
+    const lookDepth = Math.min(Math.max(1.2, portalDepth * 0.72), 3.0);
+
+    const camInside = new THREE_LIB.Vector3(0, 0, -insideDepth);
+    const lookInside = new THREE_LIB.Vector3(0, 0, -lookDepth);
+
+    if (portalRoot) {
+      portalRoot.updateMatrixWorld(true);
+      portalRoot.localToWorld(camInside);
+      portalRoot.localToWorld(lookInside);
+    } else {
+      const euler = new THREE_LIB.Euler(
+        (portalRotX * Math.PI) / 180,
+        (portalRotY * Math.PI) / 180,
+        (portalRotZ * Math.PI) / 180
+      );
+      camInside.applyEuler(euler).add(new THREE_LIB.Vector3(portalPosX, portalPosY, portalPosZ));
+      lookInside.applyEuler(euler).add(new THREE_LIB.Vector3(portalPosX, portalPosY, portalPosZ));
+    }
+
+    cam.position.copy(camInside);
+    if (controls?.target) {
+      controls.target.copy(lookInside);
+      controls.update();
+    } else {
+      cam.lookAt(lookInside);
+    }
+    setIsSteppedInsidePortal(true);
+  }, [
+    getThreeCamera,
+    getOrbitControls,
+    isSteppedInsidePortal,
+    portalEnabled,
+    portalDepth,
+    portalPosX,
+    portalPosY,
+    portalPosZ,
+    portalRotX,
+    portalRotY,
+    portalRotZ
+  ]);
 
   // Helper: Scan and detect all individual meshes inside the 3D model
   const scanMeshes = useCallback(() => {
@@ -13589,13 +13710,22 @@ const ARTest = () => {
         if (pCfg.height !== undefined) setPortalHeight(Number(pCfg.height));
         if (pCfg.radius !== undefined) setPortalRadius(Number(pCfg.radius));
         if (pCfg.depth !== undefined) setPortalDepth(Number(pCfg.depth));
+        if (pCfg.frameStyle) setPortalFrameStyle(pCfg.frameStyle);
         if (pCfg.frameColor) setPortalFrameColor(pCfg.frameColor);
         if (pCfg.frameWidth !== undefined) setPortalFrameWidth(Number(pCfg.frameWidth));
+        if (pCfg.frameDepth !== undefined) setPortalFrameDepth(Number(pCfg.frameDepth));
+        if (pCfg.frameMetalness !== undefined) setPortalFrameMetalness(Number(pCfg.frameMetalness));
+        if (pCfg.frameRoughness !== undefined) setPortalFrameRoughness(Number(pCfg.frameRoughness));
         if (pCfg.frameEmissive) setPortalFrameEmissive(pCfg.frameEmissive);
         if (pCfg.frameEmissiveIntensity !== undefined) setPortalFrameEmissiveIntensity(Number(pCfg.frameEmissiveIntensity));
+        if (pCfg.framePulseSpeed !== undefined) setPortalFramePulseSpeed(Number(pCfg.framePulseSpeed));
         if (pCfg.frameGlow !== undefined) setPortalFrameGlow(Boolean(pCfg.frameGlow));
         if (pCfg.glassTint) setPortalGlassTint(pCfg.glassTint);
         if (pCfg.glassOpacity !== undefined) setPortalGlassOpacity(Number(pCfg.glassOpacity));
+        if (pCfg.vortexEnabled !== undefined) setPortalVortexEnabled(Boolean(pCfg.vortexEnabled));
+        if (pCfg.vortexColor) setPortalVortexColor(pCfg.vortexColor);
+        if (pCfg.vortexSpeed !== undefined) setPortalVortexSpeed(Number(pCfg.vortexSpeed));
+        if (pCfg.vortexIntensity !== undefined) setPortalVortexIntensity(Number(pCfg.vortexIntensity));
         if (pCfg.posX !== undefined) setPortalPosX(Number(pCfg.posX));
         if (pCfg.posY !== undefined) setPortalPosY(Number(pCfg.posY));
         if (pCfg.posZ !== undefined) setPortalPosZ(Number(pCfg.posZ));
@@ -14019,13 +14149,22 @@ const ARTest = () => {
         height: Number(portalHeight),
         radius: Number(portalRadius),
         depth: Number(portalDepth),
+        frameStyle: portalFrameStyle,
         frameColor: portalFrameColor,
         frameWidth: Number(portalFrameWidth),
+        frameDepth: Number(portalFrameDepth),
+        frameMetalness: Number(portalFrameMetalness),
+        frameRoughness: Number(portalFrameRoughness),
         frameEmissive: portalFrameEmissive,
         frameEmissiveIntensity: Number(portalFrameEmissiveIntensity),
+        framePulseSpeed: Number(portalFramePulseSpeed),
         frameGlow: Boolean(portalFrameGlow),
         glassTint: portalGlassTint,
         glassOpacity: Number(portalGlassOpacity),
+        vortexEnabled: Boolean(portalVortexEnabled),
+        vortexColor: portalVortexColor,
+        vortexSpeed: Number(portalVortexSpeed),
+        vortexIntensity: Number(portalVortexIntensity),
         posX: Number(portalPosX),
         posY: Number(portalPosY),
         posZ: Number(portalPosZ),
@@ -14488,13 +14627,22 @@ const ARTest = () => {
           height: Number(portalHeight),
           radius: Number(portalRadius),
           depth: Number(portalDepth),
+          frameStyle: portalFrameStyle,
           frameColor: portalFrameColor,
           frameWidth: Number(portalFrameWidth),
+          frameDepth: Number(portalFrameDepth),
+          frameMetalness: Number(portalFrameMetalness),
+          frameRoughness: Number(portalFrameRoughness),
           frameEmissive: portalFrameEmissive,
           frameEmissiveIntensity: Number(portalFrameEmissiveIntensity),
+          framePulseSpeed: Number(portalFramePulseSpeed),
           frameGlow: Boolean(portalFrameGlow),
           glassTint: portalGlassTint,
           glassOpacity: Number(portalGlassOpacity),
+          vortexEnabled: Boolean(portalVortexEnabled),
+          vortexColor: portalVortexColor,
+          vortexSpeed: Number(portalVortexSpeed),
+          vortexIntensity: Number(portalVortexIntensity),
           posX: Number(portalPosX),
           posY: Number(portalPosY),
           posZ: Number(portalPosZ),
@@ -15465,13 +15613,22 @@ const ARTest = () => {
           height: Number(portalHeight),
           radius: Number(portalRadius),
           depth: Number(portalDepth),
+          frameStyle: portalFrameStyle,
           frameColor: portalFrameColor,
           frameWidth: Number(portalFrameWidth),
+          frameDepth: Number(portalFrameDepth),
+          frameMetalness: Number(portalFrameMetalness),
+          frameRoughness: Number(portalFrameRoughness),
           frameEmissive: portalFrameEmissive,
           frameEmissiveIntensity: Number(portalFrameEmissiveIntensity),
+          framePulseSpeed: Number(portalFramePulseSpeed),
           frameGlow: Boolean(portalFrameGlow),
           glassTint: portalGlassTint,
           glassOpacity: Number(portalGlassOpacity),
+          vortexEnabled: Boolean(portalVortexEnabled),
+          vortexColor: portalVortexColor,
+          vortexSpeed: Number(portalVortexSpeed),
+          vortexIntensity: Number(portalVortexIntensity),
           posX: Number(portalPosX),
           posY: Number(portalPosY),
           posZ: Number(portalPosZ),
@@ -16213,13 +16370,22 @@ const ARTest = () => {
         height: Number(portalHeight),
         radius: Number(portalRadius),
         depth: Number(portalDepth),
+        frameStyle: portalFrameStyle,
         frameColor: portalFrameColor,
         frameWidth: Number(portalFrameWidth),
+        frameDepth: Number(portalFrameDepth),
+        frameMetalness: Number(portalFrameMetalness),
+        frameRoughness: Number(portalFrameRoughness),
         frameEmissive: portalFrameEmissive,
         frameEmissiveIntensity: Number(portalFrameEmissiveIntensity),
+        framePulseSpeed: Number(portalFramePulseSpeed),
         frameGlow: Boolean(portalFrameGlow),
         glassTint: portalGlassTint,
         glassOpacity: Number(portalGlassOpacity),
+        vortexEnabled: Boolean(portalVortexEnabled),
+        vortexColor: portalVortexColor,
+        vortexSpeed: Number(portalVortexSpeed),
+        vortexIntensity: Number(portalVortexIntensity),
         posX: Number(portalPosX),
         posY: Number(portalPosY),
         posZ: Number(portalPosZ),
@@ -16360,13 +16526,22 @@ const ARTest = () => {
     portalHeight,
     portalRadius,
     portalDepth,
+    portalFrameStyle,
     portalFrameColor,
     portalFrameWidth,
+    portalFrameDepth,
+    portalFrameMetalness,
+    portalFrameRoughness,
     portalFrameEmissive,
     portalFrameEmissiveIntensity,
+    portalFramePulseSpeed,
     portalFrameGlow,
     portalGlassTint,
     portalGlassOpacity,
+    portalVortexEnabled,
+    portalVortexColor,
+    portalVortexSpeed,
+    portalVortexIntensity,
     portalPosX,
     portalPosY,
     portalPosZ,
@@ -27023,7 +27198,7 @@ const ARTest = () => {
                   <p>
                     <span className="font-semibold text-sky-300">How it works:</span> An optical illusion aperture mask uses GPU stencil occlusion so the interior world is only visible through the window frame. Stepping or orbiting the camera inside immerses the viewer into the 360 world.
                   </p>
-                  <div className="pt-1 flex items-center gap-3">
+                  <div className="pt-1.5 flex items-center justify-between gap-2 flex-wrap">
                     <label className="flex items-center gap-1.5 cursor-pointer text-xs text-neutral-300 hover:text-white">
                       <input
                         type="checkbox"
@@ -27031,8 +27206,23 @@ const ARTest = () => {
                         onChange={(e) => setPortalHideOutsideModel(e.target.checked)}
                         className="rounded border-neutral-700 bg-neutral-800 text-sky-500 focus:ring-0 w-3.5 h-3.5"
                       />
-                      <span>Hide Outside Model (Isolate Portal Only)</span>
+                      <span>Isolate Portal Only</span>
                     </label>
+                    <button
+                      type="button"
+                      onClick={handleToggleStepInsidePortal}
+                      className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border flex items-center gap-1 transition-all cursor-pointer ${
+                        isSteppedInsidePortal
+                          ? 'bg-amber-500/20 text-amber-200 border-amber-400/60 hover:bg-amber-500/30'
+                          : 'bg-sky-500/20 text-sky-200 border-sky-400/50 hover:bg-sky-500/35'
+                      }`}
+                      title="Fly the camera inside the portal chamber to preview 360° stencil immersion"
+                    >
+                      <span className="material-symbols-outlined text-xs">
+                        {isSteppedInsidePortal ? 'logout' : 'login'}
+                      </span>
+                      <span>{isSteppedInsidePortal ? 'Step Outside' : 'Step Inside Portal'}</span>
+                    </button>
                   </div>
                 </div>
 
@@ -27117,13 +27307,16 @@ const ARTest = () => {
                   <span className="text-[10px] text-indigo-400/80 font-mono">Quick Themes</span>
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                <div className="grid grid-cols-2 gap-1.5">
                   {[
                     { key: 'cosmic-nebula', label: 'Cosmic Nebula', icon: 'filter_drama', color: 'border-sky-500/50 text-sky-300 bg-sky-950/30' },
                     { key: 'cyber-matrix', label: 'Cyber Matrix', icon: 'grid_view', color: 'border-emerald-500/50 text-emerald-300 bg-emerald-950/30' },
                     { key: 'virtual-window', label: 'Virtual Window', icon: 'window', color: 'border-slate-500/50 text-slate-300 bg-slate-900/40' },
                     { key: 'luxury-gallery', label: 'Luxury Gallery', icon: 'museum', color: 'border-amber-500/50 text-amber-300 bg-amber-950/30' },
-                    { key: 'stargate-ring', label: 'Sci-Fi Stargate', icon: 'cyclone', color: 'border-purple-500/50 text-purple-300 bg-purple-950/30' }
+                    { key: 'stargate-ring', label: 'Sci-Fi Stargate', icon: 'cyclone', color: 'border-purple-500/50 text-purple-300 bg-purple-950/30' },
+                    { key: 'inferno-rift', label: 'Inferno Rift', icon: 'local_fire_department', color: 'border-orange-500/50 text-orange-300 bg-orange-950/30' },
+                    { key: 'aurora-sanctuary', label: 'Aurora Sanctuary', icon: 'wb_twilight', color: 'border-teal-500/50 text-teal-300 bg-teal-950/30' },
+                    { key: 'synthwave-arcade', label: 'Synthwave Horizon', icon: 'waves', color: 'border-pink-500/50 text-pink-300 bg-pink-950/30' }
                   ].map((preset) => (
                     <button
                       key={preset.key}
@@ -27153,19 +27346,22 @@ const ARTest = () => {
                   <span className="text-[10px] text-cyan-400/80 font-mono">Shape & Casing</span>
                 </div>
 
-                {/* Shape Selector */}
+                {/* Shape Selector (7 Architectural & Sci-Fi Silhouettes) */}
                 <div className="grid grid-cols-4 gap-1 p-0.5 bg-black/60 rounded border border-neutral-800 text-xs">
                   {[
                     { id: 'arch', label: 'Arch Gate', icon: 'door_front' },
                     { id: 'rectangle', label: 'Window', icon: 'crop_square' },
+                    { id: 'rounded-rect', label: 'Rounded', icon: 'rounded_corner' },
                     { id: 'circle', label: 'Stargate', icon: 'lens' },
-                    { id: 'hexagon', label: 'Hex Gate', icon: 'hexagon' }
+                    { id: 'hexagon', label: 'Hex Gate', icon: 'hexagon' },
+                    { id: 'diamond', label: 'Diamond', icon: 'diamond' },
+                    { id: 'octagon', label: 'Octagon', icon: 'stop' }
                   ].map((shapeOption) => (
                     <button
                       key={shapeOption.id}
                       type="button"
                       onClick={() => setPortalShape(shapeOption.id)}
-                      className={`py-1.5 rounded flex flex-col items-center justify-center gap-0.5 transition-colors ${portalShape === shapeOption.id
+                      className={`py-1.5 rounded flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${portalShape === shapeOption.id
                         ? 'bg-neutral-800 text-sky-400 font-bold border border-sky-500/40 shadow-sm'
                         : 'text-neutral-400 hover:text-neutral-200'
                         }`}
@@ -27176,9 +27372,34 @@ const ARTest = () => {
                   ))}
                 </div>
 
+                {/* Frame Architectural Style */}
+                <div className="space-y-1">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-neutral-400">Frame Trim Style</span>
+                  <div className="grid grid-cols-3 gap-1 p-0.5 bg-black/60 rounded border border-neutral-800 text-[10px]">
+                    {[
+                      { id: 'solid', label: 'Classic Solid' },
+                      { id: 'double-rim', label: 'Double Rim' },
+                      { id: 'segmented', label: 'Tech Segments' }
+                    ].map((st) => (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => setPortalFrameStyle(st.id)}
+                        className={`py-1 rounded font-semibold transition-colors cursor-pointer ${
+                          portalFrameStyle === st.id
+                            ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/50'
+                            : 'text-neutral-400 hover:text-neutral-200'
+                        }`}
+                      >
+                        {st.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
                 {/* Dimensions */}
                 <div className="grid grid-cols-2 gap-2">
-                  {(portalShape === 'arch' || portalShape === 'rectangle') ? (
+                  {(portalShape === 'arch' || portalShape === 'rectangle' || portalShape === 'rounded-rect' || portalShape === 'diamond') ? (
                     <>
                       <NumberSliderInput
                         label="Window Width"
@@ -27250,6 +27471,19 @@ const ARTest = () => {
                     resetValue={0.08}
                     showRange={true}
                   />
+                  <NumberSliderInput
+                    label="Frame Depth"
+                    value={portalFrameDepth}
+                    onChange={setPortalFrameDepth}
+                    min={0.02}
+                    max={0.4}
+                    step={0.01}
+                    unit="m"
+                    color="sky"
+                    precision={2}
+                    resetValue={0.08}
+                    showRange={true}
+                  />
                 </div>
 
                 {/* Frame Colors & Glow */}
@@ -27290,7 +27524,7 @@ const ARTest = () => {
                     </div>
                   </div>
 
-                  <div className="col-span-2 pt-1 flex items-center justify-between">
+                  <div className="col-span-2 grid grid-cols-2 gap-2 pt-1">
                     <NumberSliderInput
                       label="Glow Intensity"
                       value={portalFrameEmissiveIntensity}
@@ -27301,6 +27535,43 @@ const ARTest = () => {
                       color="sky"
                       precision={1}
                       resetValue={1.5}
+                      showRange={true}
+                    />
+                    <NumberSliderInput
+                      label="Pulse Speed"
+                      value={portalFramePulseSpeed}
+                      onChange={setPortalFramePulseSpeed}
+                      min={0}
+                      max={3.0}
+                      step={0.1}
+                      unit="Hz"
+                      color="sky"
+                      precision={1}
+                      resetValue={0}
+                      showRange={true}
+                    />
+                    <NumberSliderInput
+                      label="Frame Metalness"
+                      value={portalFrameMetalness}
+                      onChange={setPortalFrameMetalness}
+                      min={0}
+                      max={1.0}
+                      step={0.05}
+                      color="sky"
+                      precision={2}
+                      resetValue={0.85}
+                      showRange={true}
+                    />
+                    <NumberSliderInput
+                      label="Frame Roughness"
+                      value={portalFrameRoughness}
+                      onChange={setPortalFrameRoughness}
+                      min={0}
+                      max={1.0}
+                      step={0.05}
+                      color="sky"
+                      precision={2}
+                      resetValue={0.22}
                       showRange={true}
                     />
                   </div>
@@ -27316,6 +27587,94 @@ const ARTest = () => {
                       />
                       <div className="w-8 h-4 bg-neutral-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[1px] after:left-[1px] after:bg-white after:border-neutral-300 after:border after:rounded-full after:h-3.5 after:w-3.5 after:transition-all peer-checked:bg-sky-500"></div>
                     </label>
+                  </div>
+                </div>
+
+                {/* Energy Vortex & Aperture Glass Membrane */}
+                <div className="p-2.5 bg-neutral-900/60 rounded-lg border border-cyan-500/25 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-cyan-200 flex items-center gap-1.5">
+                      <span className="material-symbols-outlined text-sm text-cyan-400">cyclone</span>
+                      Energy Vortex Membrane
+                    </span>
+                    <label className="relative inline-flex items-center cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={portalVortexEnabled}
+                        onChange={(e) => setPortalVortexEnabled(e.target.checked)}
+                        className="sr-only peer"
+                      />
+                      <div className="w-8 h-4 bg-neutral-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[1px] after:left-[1px] after:bg-white after:border-neutral-300 after:border after:rounded-full after:h-3.5 after:w-3.5 after:transition-all peer-checked:bg-cyan-500"></div>
+                    </label>
+                  </div>
+
+                  {portalVortexEnabled && (
+                    <div className="grid grid-cols-2 gap-2 pt-1 border-t border-neutral-800/80">
+                      <div className="col-span-2 flex items-center justify-between">
+                        <span className="text-[10px] font-semibold text-neutral-300">Vortex Energy Color</span>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="color"
+                            value={portalVortexColor}
+                            onChange={(e) => setPortalVortexColor(e.target.value)}
+                            className="w-6 h-6 rounded border border-neutral-700 bg-transparent cursor-pointer"
+                          />
+                          <span className="text-[10px] font-mono text-neutral-400">{portalVortexColor}</span>
+                        </div>
+                      </div>
+                      <NumberSliderInput
+                        label="Vortex Intensity"
+                        value={portalVortexIntensity}
+                        onChange={setPortalVortexIntensity}
+                        min={0.05}
+                        max={1.5}
+                        step={0.05}
+                        color="sky"
+                        precision={2}
+                        resetValue={0.45}
+                        showRange={true}
+                      />
+                      <NumberSliderInput
+                        label="Swirl Speed"
+                        value={portalVortexSpeed}
+                        onChange={setPortalVortexSpeed}
+                        min={0.1}
+                        max={4.0}
+                        step={0.1}
+                        unit="x"
+                        color="sky"
+                        precision={1}
+                        resetValue={1.0}
+                        showRange={true}
+                      />
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-2 pt-1.5 border-t border-neutral-800/80 items-center">
+                    <div className="space-y-1">
+                      <span className="text-[10px] font-semibold text-neutral-300 block">Glass Pane Tint</span>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="color"
+                          value={portalGlassTint}
+                          onChange={(e) => setPortalGlassTint(e.target.value)}
+                          className="w-6 h-6 rounded border border-neutral-700 bg-transparent cursor-pointer"
+                        />
+                        <span className="text-[10px] font-mono text-neutral-400">{portalGlassTint}</span>
+                      </div>
+                    </div>
+                    <NumberSliderInput
+                      label="Glass Opacity"
+                      value={portalGlassOpacity}
+                      onChange={setPortalGlassOpacity}
+                      min={0}
+                      max={0.6}
+                      step={0.02}
+                      color="sky"
+                      precision={2}
+                      resetValue={0.05}
+                      showRange={true}
+                    />
                   </div>
                 </div>
               </div>
@@ -27483,13 +27842,15 @@ const ARTest = () => {
                   <span className="text-[10px] text-purple-400/80 font-mono">Chamber Atmosphere</span>
                 </div>
 
-                {/* Interior Type Buttons */}
-                <div className="grid grid-cols-3 gap-1 p-0.5 bg-black/60 rounded border border-neutral-800 text-xs">
+                {/* Interior Type Buttons (8 Atmospheric Worlds) */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 p-0.5 bg-black/60 rounded border border-neutral-800 text-xs">
                   {[
-                    { id: 'nebula', label: 'Cosmic Nebula' },
+                    { id: 'nebula', label: 'Nebula' },
+                    { id: 'aurora', label: 'Aurora Sky' },
+                    { id: 'synthwave', label: 'Synthwave' },
                     { id: 'grid-room', label: 'Cyber Grid' },
                     { id: 'starfield', label: 'Starfield' },
-                    { id: 'matrix', label: 'Matrix Void' },
+                    { id: 'matrix', label: 'Matrix' },
                     { id: 'skybox', label: '360° Photo' },
                     { id: 'void', label: 'Smooth Void' }
                   ].map((envOption) => (
@@ -27497,7 +27858,7 @@ const ARTest = () => {
                       key={envOption.id}
                       type="button"
                       onClick={() => setPortalInteriorType(envOption.id)}
-                      className={`py-1 rounded text-center transition-colors text-[11px] ${portalInteriorType === envOption.id
+                      className={`py-1 rounded text-center transition-colors text-[10px] cursor-pointer ${portalInteriorType === envOption.id
                         ? 'bg-neutral-800 text-purple-300 font-bold border border-purple-500/40 shadow-sm'
                         : 'text-neutral-400 hover:text-neutral-200'
                         }`}
@@ -27764,7 +28125,7 @@ const ARTest = () => {
                     </div>
                   </div>
 
-                  {(portalInteriorType === 'grid-room' || portalInteriorType === 'matrix') && (
+                  {(portalInteriorType === 'grid-room' || portalInteriorType === 'matrix' || portalInteriorType === 'synthwave') && (
                     <div className="col-span-2 pt-1 flex items-center justify-between border-t border-neutral-800/80">
                       <span className="text-[11px] font-semibold text-neutral-300">Grid Line Accent Color</span>
                       <div className="flex items-center gap-2">
@@ -27775,6 +28136,21 @@ const ARTest = () => {
                           className="w-6 h-6 rounded border border-neutral-700 bg-transparent cursor-pointer"
                         />
                         <span className="text-xs font-mono text-neutral-400">{portalGridColor}</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {(portalInteriorType === 'nebula' || portalInteriorType === 'starfield' || portalInteriorType === 'void') && (
+                    <div className="col-span-2 pt-1 flex items-center justify-between border-t border-neutral-800/80">
+                      <span className="text-[11px] font-semibold text-neutral-300">Atmosphere Base Tint</span>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="color"
+                          value={portalInteriorColor}
+                          onChange={(e) => setPortalInteriorColor(e.target.value)}
+                          className="w-6 h-6 rounded border border-neutral-700 bg-transparent cursor-pointer"
+                        />
+                        <span className="text-xs font-mono text-neutral-400">{portalInteriorColor}</span>
                       </div>
                     </div>
                   )}
@@ -27842,22 +28218,24 @@ const ARTest = () => {
                   ))}
                 </div>
 
-                {/* Artifact Choice */}
+                {/* Artifact Choice (6 Procedural 3D Artifacts) */}
                 {portalModelType === 'artifact' && (
                   <div className="p-3 bg-neutral-900/80 rounded-lg border border-neutral-800 space-y-2">
                     <span className="text-xs font-semibold text-neutral-200">Select Procedural 3D Artifact:</span>
                     <div className="grid grid-cols-2 gap-1.5 text-xs">
                       {[
                         { id: 'crystal', label: 'Iridescent Crystal', icon: 'diamond' },
-                        { id: 'cyber-core', label: 'Gyroscopic Cyber Core', icon: 'blur_on' },
+                        { id: 'cyber-core', label: 'Gyro Cyber Core', icon: 'blur_on' },
                         { id: 'star-emblem', label: '3D Star Emblem', icon: 'star' },
-                        { id: 'pedestal', label: 'Hovering Relic Dais', icon: 'account_balance' }
+                        { id: 'pedestal', label: 'Hovering Relic Dais', icon: 'account_balance' },
+                        { id: 'floating-rings', label: 'Astrolabe Rings', icon: 'track_changes' },
+                        { id: 'holo-planet', label: 'Hologram Planet', icon: 'public' }
                       ].map((art) => (
                         <button
                           key={art.id}
                           type="button"
                           onClick={() => setPortalArtifactType(art.id)}
-                          className={`p-2 rounded border text-left flex items-center gap-2 transition-colors ${portalArtifactType === art.id
+                          className={`p-2 rounded border text-left flex items-center gap-2 transition-colors cursor-pointer ${portalArtifactType === art.id
                             ? 'bg-emerald-950/40 border-emerald-500/50 text-emerald-300 font-bold'
                             : 'bg-black/40 border-neutral-800 text-neutral-400 hover:text-neutral-200'
                             }`}
@@ -27970,6 +28348,48 @@ const ARTest = () => {
                         unit="m"
                         color="emerald"
                         precision={2}
+                        resetValue={0}
+                        showRange={false}
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1.5 pt-1">
+                      <NumberSliderInput
+                        label="Rot X"
+                        value={portalModelRotX}
+                        onChange={setPortalModelRotX}
+                        min={-180}
+                        max={180}
+                        step={5}
+                        unit="°"
+                        color="emerald"
+                        precision={0}
+                        resetValue={0}
+                        showRange={false}
+                      />
+                      <NumberSliderInput
+                        label="Rot Y"
+                        value={portalModelRotY}
+                        onChange={setPortalModelRotY}
+                        min={-180}
+                        max={180}
+                        step={5}
+                        unit="°"
+                        color="emerald"
+                        precision={0}
+                        resetValue={0}
+                        showRange={false}
+                      />
+                      <NumberSliderInput
+                        label="Rot Z"
+                        value={portalModelRotZ}
+                        onChange={setPortalModelRotZ}
+                        min={-180}
+                        max={180}
+                        step={5}
+                        unit="°"
+                        color="emerald"
+                        precision={0}
                         resetValue={0}
                         showRange={false}
                       />
@@ -28104,15 +28524,15 @@ const ARTest = () => {
 
                 {/* Particles */}
                 <div className="p-2.5 bg-neutral-900/60 rounded-lg border border-neutral-800 space-y-2">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-1 flex-wrap">
                     <span className="text-xs font-semibold text-neutral-300">Particle FX Type:</span>
-                    <div className="flex items-center gap-1 text-[11px]">
-                      {['stars', 'cyber', 'embers', 'none'].map((pType) => (
+                    <div className="flex items-center gap-1 text-[10px] flex-wrap">
+                      {['stars', 'vortex', 'cyber', 'embers', 'none'].map((pType) => (
                         <button
                           key={pType}
                           type="button"
                           onClick={() => setPortalParticles(pType)}
-                          className={`px-2 py-0.5 rounded capitalize transition-colors ${portalParticles === pType
+                          className={`px-2 py-0.5 rounded capitalize transition-colors cursor-pointer ${portalParticles === pType
                             ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold'
                             : 'text-neutral-400 hover:text-neutral-200'
                             }`}
@@ -28137,7 +28557,20 @@ const ARTest = () => {
                         resetValue={180}
                         showRange={true}
                       />
-                      <div className="space-y-1">
+                      <NumberSliderInput
+                        label="Particle Speed"
+                        value={portalParticleSpeed}
+                        onChange={setPortalParticleSpeed}
+                        min={0.1}
+                        max={4.0}
+                        step={0.1}
+                        unit="x"
+                        color="amber"
+                        precision={1}
+                        resetValue={1.0}
+                        showRange={true}
+                      />
+                      <div className="col-span-2 flex items-center justify-between pt-0.5">
                         <span className="text-[11px] font-semibold text-neutral-300">Particle Color</span>
                         <div className="flex items-center gap-2">
                           <input
@@ -28192,6 +28625,32 @@ const ARTest = () => {
                           <span className="text-xs font-mono text-neutral-400">{portalTextColor}</span>
                         </div>
                       </div>
+                      <NumberSliderInput
+                        label="Text Height (Y)"
+                        value={portalTextPosY}
+                        onChange={setPortalTextPosY}
+                        min={-1.5}
+                        max={1.5}
+                        step={0.05}
+                        unit="m"
+                        color="sky"
+                        precision={2}
+                        resetValue={0.65}
+                        showRange={true}
+                      />
+                      <NumberSliderInput
+                        label="Text Depth (Z)"
+                        value={portalTextPosZ}
+                        onChange={setPortalTextPosZ}
+                        min={-portalDepth}
+                        max={-0.1}
+                        step={0.05}
+                        unit="m"
+                        color="sky"
+                        precision={2}
+                        resetValue={-1.2}
+                        showRange={true}
+                      />
                     </div>
                   )}
                 </div>
@@ -31432,7 +31891,7 @@ const ARTest = () => {
           {portalEnabled && (
             <a-entity
               id="ar-portal-anchor"
-              ar-portal={`enabled: ${portalEnabled}; shape: ${portalShape}; width: ${portalWidth}; height: ${portalHeight}; radius: ${portalRadius}; depth: ${portalDepth}; frameColor: ${portalFrameColor}; frameWidth: ${portalFrameWidth}; frameDepth: 0.08; frameEmissive: ${portalFrameEmissive}; frameEmissiveIntensity: ${portalFrameEmissiveIntensity}; frameGlow: ${portalFrameGlow}; glassTint: ${portalGlassTint}; glassOpacity: ${portalGlassOpacity}; interiorType: ${portalInteriorType}; skyboxUrl: ${portalSkyboxUrl}; skyboxScale: ${portalSkyboxScale}; skyboxPosX: ${portalSkyboxPosX}; skyboxPosY: ${portalSkyboxPosY}; skyboxPosZ: ${portalSkyboxPosZ}; skyboxRotX: ${portalSkyboxRotX}; skyboxRotY: ${portalSkyboxRotY}; skyboxRotZ: ${portalSkyboxRotZ}; skyboxBlur: ${portalSkyboxBlur}; interiorColor: ${portalInteriorColor}; wallColor: ${portalWallColor}; floorColor: ${portalFloorColor}; gridColor: ${portalGridColor}; interiorLightColor: ${portalLightColor}; interiorLightIntensity: ${portalLightIntensity}; interiorModelType: ${portalModelType}; artifactType: ${portalArtifactType}; customModelUrl: ${portalCustomModelUrl}; currentModelUrl: ${localGlbUrl || arData?.arExperience?.modelUrl || arData?.gltfPath || ''}; modelScale: ${portalModelScale}; modelPosX: ${portalModelPosX}; modelPosY: ${portalModelPosY}; modelPosZ: ${portalModelPosZ}; modelRotSpeed: ${portalModelRotSpeed}; modelRotX: ${portalModelRotX}; modelRotY: ${portalModelRotY}; modelRotZ: ${portalModelRotZ}; showVideo: ${portalShowVideo}; videoUrl: ${portalVideoUrl || activeVideoUrl || ''}; videoScale: ${portalVideoScale}; videoPosY: ${portalVideoPosY}; videoPosZ: ${portalVideoPosZ}; particles: ${portalParticles}; particleCount: ${portalParticleCount}; particleColor: ${portalParticleColor}; particleSpeed: ${portalParticleSpeed}; floatingText: ${portalFloatingText}; textColor: ${portalTextColor}; textScale: ${portalTextScale}; textPosY: ${portalTextPosY}; textPosZ: ${portalTextPosZ}; posX: ${portalPosX}; posY: ${portalPosY}; posZ: ${portalPosZ}; rotX: ${portalRotX}; rotY: ${portalRotY}; rotZ: ${portalRotZ};`}
+              ar-portal={`enabled: ${portalEnabled}; shape: ${portalShape}; width: ${portalWidth}; height: ${portalHeight}; radius: ${portalRadius}; depth: ${portalDepth}; frameStyle: ${portalFrameStyle}; frameColor: ${portalFrameColor}; frameWidth: ${portalFrameWidth}; frameDepth: ${portalFrameDepth}; frameMetalness: ${portalFrameMetalness}; frameRoughness: ${portalFrameRoughness}; frameEmissive: ${portalFrameEmissive}; frameEmissiveIntensity: ${portalFrameEmissiveIntensity}; framePulseSpeed: ${portalFramePulseSpeed}; frameGlow: ${portalFrameGlow}; glassTint: ${portalGlassTint}; glassOpacity: ${portalGlassOpacity}; vortexEnabled: ${portalVortexEnabled}; vortexColor: ${portalVortexColor}; vortexSpeed: ${portalVortexSpeed}; vortexIntensity: ${portalVortexIntensity}; interiorType: ${portalInteriorType}; skyboxUrl: ${portalSkyboxUrl}; skyboxScale: ${portalSkyboxScale}; skyboxPosX: ${portalSkyboxPosX}; skyboxPosY: ${portalSkyboxPosY}; skyboxPosZ: ${portalSkyboxPosZ}; skyboxRotX: ${portalSkyboxRotX}; skyboxRotY: ${portalSkyboxRotY}; skyboxRotZ: ${portalSkyboxRotZ}; skyboxBlur: ${portalSkyboxBlur}; interiorColor: ${portalInteriorColor}; wallColor: ${portalWallColor}; floorColor: ${portalFloorColor}; gridColor: ${portalGridColor}; interiorLightColor: ${portalLightColor}; interiorLightIntensity: ${portalLightIntensity}; interiorModelType: ${portalModelType}; artifactType: ${portalArtifactType}; customModelUrl: ${portalCustomModelUrl}; currentModelUrl: ${localGlbUrl || arData?.arExperience?.modelUrl || arData?.gltfPath || ''}; modelScale: ${portalModelScale}; modelPosX: ${portalModelPosX}; modelPosY: ${portalModelPosY}; modelPosZ: ${portalModelPosZ}; modelRotSpeed: ${portalModelRotSpeed}; modelRotX: ${portalModelRotX}; modelRotY: ${portalModelRotY}; modelRotZ: ${portalModelRotZ}; showVideo: ${portalShowVideo}; videoUrl: ${portalVideoUrl || activeVideoUrl || ''}; videoScale: ${portalVideoScale}; videoPosY: ${portalVideoPosY}; videoPosZ: ${portalVideoPosZ}; particles: ${portalParticles}; particleCount: ${portalParticleCount}; particleColor: ${portalParticleColor}; particleSpeed: ${portalParticleSpeed}; floatingText: ${portalFloatingText}; textColor: ${portalTextColor}; textScale: ${portalTextScale}; textPosY: ${portalTextPosY}; textPosZ: ${portalTextPosZ}; posX: ${portalPosX}; posY: ${portalPosY}; posZ: ${portalPosZ}; rotX: ${portalRotX}; rotY: ${portalRotY}; rotZ: ${portalRotZ};`}
             ></a-entity>
           )}
 
