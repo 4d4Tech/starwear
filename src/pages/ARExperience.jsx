@@ -48,6 +48,7 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
   const [arData, setArData] = useState(null);
   const [customLights, setCustomLights] = useState([]);
   const [liveStudioLighting, setLiveStudioLighting] = useState(null);
+  const [livePortalConfig, setLivePortalConfig] = useState(null);
   const [liveParticleConfig, setLiveParticleConfig] = useState(null);
   const [error, setError] = useState(null);
   const [checkoutLoading, setCheckoutLoading] = useState(false);
@@ -78,6 +79,17 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
           if (JSON.stringify(prev) !== JSON.stringify(incomingLights)) {
             console.log('[ARExperience] Real-time batch lighting sync received from Firestore:', incomingLights);
             return incomingLights;
+          }
+          return prev;
+        });
+      }
+
+      const incomingPortal = bData.portalConfig || bData.ar_config?.portalConfig || bData.portal_config || bData.ar_config?.portal_config || bData.portal || null;
+      if (incomingPortal && typeof incomingPortal === 'object') {
+        setLivePortalConfig((prev) => {
+          if (JSON.stringify(prev) !== JSON.stringify(incomingPortal)) {
+            console.log('[ARExperience] Real-time batch portal sync received from Firestore:', incomingPortal);
+            return incomingPortal;
           }
           return prev;
         });
@@ -175,6 +187,9 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
           const parsed = JSON.parse(e.newValue);
           if (Array.isArray(parsed.customLights)) {
             setCustomLights(parsed.customLights);
+          }
+          if (parsed.portalConfig && typeof parsed.portalConfig === 'object') {
+            setLivePortalConfig(parsed.portalConfig);
           }
           if (parsed.particleConfig && typeof parsed.particleConfig === 'object') {
             setLiveParticleConfig(parsed.particleConfig);
@@ -968,6 +983,7 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
           (Array.isArray(docSource?.ar_config?.custom3DTexts) && docSource.ar_config.custom3DTexts.length > 0) ||
           docSource?.video_url || docSource?.videoUrl || docSource?.ar_config?.videoUrl ||
           docSource?.portalConfig?.enabled || docSource?.ar_config?.portalConfig?.enabled ||
+          batchDocData?.portalConfig?.enabled || batchDocData?.ar_config?.portalConfig?.enabled ||
           docSource?.particleConfig?.enabled || docSource?.ar_config?.particleConfig?.enabled ||
           batchDocData?.particleConfig?.enabled || batchDocData?.ar_config?.particleConfig?.enabled
         );
@@ -1276,11 +1292,11 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
           null;
 
         const resolvedBatchPortal =
+          localPreviewConfig?.portalConfig ||
+          localPreviewConfig?.ar_config?.portalConfig ||
           batchDocData?.portalConfig ||
           batchDocData?.ar_config?.portalConfig ||
           batchCfg?.portalConfig ||
-          localPreviewConfig?.portalConfig ||
-          localPreviewConfig?.ar_config?.portalConfig ||
           data?.portalConfig ||
           data?.ar_config?.portalConfig ||
           assetDocData?.portalConfig ||
@@ -1368,6 +1384,9 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
           trackingConfig: mergedTracking
         };
 
+        if (resolvedBatchPortal && typeof resolvedBatchPortal === 'object') {
+          setLivePortalConfig(resolvedBatchPortal);
+        }
         if (resolvedBatchParticles && typeof resolvedBatchParticles === 'object') {
           setLiveParticleConfig(resolvedBatchParticles);
         }
@@ -1509,6 +1528,15 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
       if (camera) {
         camera.position.set(0, 0, 0);
         camera.rotation.set(0, 0, 0);
+        if (forceShowModel) {
+          // Force Render places #force-preview-anchor at z = -2; MindAR sets camera.near = 10,
+          // which would clip everything at z = -2 (including the portal mask and frame).
+          camera.near = 0.05;
+          camera.far = Math.max(camera.far || 100000, 100000);
+          camera.updateProjectionMatrix();
+        } else if (sceneEl?.systems?.['mindar-image-system']?.controller && typeof sceneEl.systems['mindar-image-system']._resize === 'function') {
+          try { sceneEl.systems['mindar-image-system']._resize(); } catch { /* ignore */ }
+        }
         camera.updateMatrixWorld();
       }
     } else {
@@ -1537,7 +1565,8 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
         }
       }
 
-      // 3. Enable OrbitControls and frame camera to Studio4D4 perspective
+      // 3. Enable OrbitControls, restore 3D Preview camera projection (MindAR sets near = 10!),
+      //    and frame camera to Studio4D4 perspective
       const controls = getOrbitControls();
       const camera = getThreeCamera();
       if (controls) {
@@ -1545,6 +1574,14 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
         controls.target.set(0, 0, 0);
       }
       if (camera) {
+        camera.fov = 45;
+        camera.near = 0.01;
+        camera.far = 1000;
+        const container = sceneEl?.parentElement || sceneEl;
+        if (container && container.clientWidth > 0 && container.clientHeight > 0) {
+          camera.aspect = container.clientWidth / container.clientHeight;
+        }
+        camera.updateProjectionMatrix();
         camera.position.copy(defaultCamPosRef.current);
         camera.lookAt(0, 0, 0);
         camera.updateMatrixWorld();
@@ -1553,7 +1590,35 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
         controls.update();
       }
     }
-  }, [cameraEnabled, trackingStatus, getOrbitControls, getThreeCamera]);
+
+    // MindAR registers a window resize handler that re-applies near = 10 even while paused;
+    // re-enforce our safe near/far clipping planes on resize in 3D Preview & Force Render modes.
+    const enforcePreviewProjection = () => {
+      const cam = getThreeCamera();
+      if (!cam) return;
+      if (!cameraEnabled) {
+        cam.fov = 45;
+        cam.near = 0.01;
+        cam.far = 1000;
+        const container = sceneEl?.parentElement || sceneEl;
+        if (container && container.clientWidth > 0 && container.clientHeight > 0) {
+          cam.aspect = container.clientWidth / container.clientHeight;
+        }
+        cam.updateProjectionMatrix();
+      } else if (forceShowModel) {
+        cam.near = 0.05;
+        cam.far = Math.max(cam.far || 100000, 100000);
+        cam.updateProjectionMatrix();
+      }
+    };
+    const handleResize = () => {
+      requestAnimationFrame(enforcePreviewProjection);
+    };
+    window.addEventListener('resize', handleResize);
+    return () => {
+      window.removeEventListener('resize', handleResize);
+    };
+  }, [cameraEnabled, forceShowModel, trackingStatus, getOrbitControls, getThreeCamera]);
 
   // Clean up media streams and animations only on total component unmount
   useEffect(() => {
@@ -1697,6 +1762,22 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
             mindarSystem.pause(false);
           }
         }
+        // MindAR _startAR() calls _resize() which sets camera.near = 10 right before emitting arReady.
+        // Restore standard 3D Preview projection immediately so portals & models at z=0 are not clipped.
+        const cam = getThreeCamera();
+        if (cam) {
+          cam.fov = 45;
+          cam.near = 0.01;
+          cam.far = 1000;
+          cam.updateProjectionMatrix();
+        }
+      } else if (forceShowModel) {
+        const cam = getThreeCamera();
+        if (cam) {
+          cam.near = 0.05;
+          cam.far = Math.max(cam.far || 100000, 100000);
+          cam.updateProjectionMatrix();
+        }
       }
     };
 
@@ -1771,6 +1852,11 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
           const comp = el.components['ar-portal'];
           if (comp.rootGroup) {
             comp.rootGroup.visible = true;
+            if (comp.portalFrameGroup) comp.portalFrameGroup.visible = true;
+            if (comp.interiorGroup) comp.interiorGroup.visible = true;
+            if (typeof comp.buildPortal === 'function' && (!comp.portalFrameGroup || comp.portalFrameGroup.children.length === 0)) {
+              comp.buildPortal();
+            }
             comp.rootGroup.updateMatrixWorld(true);
           }
           if (typeof comp.onTargetFound === 'function') {
@@ -2219,7 +2305,7 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
         targetEl.removeEventListener('targetUpdate', onTargetUpdate);
       }
     };
-  }, [arData, cameraEnabled, getOrbitControls, getThreeCamera]);
+  }, [arData, cameraEnabled, forceShowModel, getOrbitControls, getThreeCamera]);
 
   // Recompile scene shaders and maintain 1:1 renderer parity with ProductViewer
   // (ACESFilmicToneMapping, exposure, sRGB color space) whenever viewing mode or lighting changes.
@@ -2548,6 +2634,7 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
   const playGltfVideoAttr = `src: ${videoCfg.videoUrl || arData?.videoUrl || ''}; playing: ${mediaPlaying}; muted: ${mediaMuted}; targetMesh: ${videoCfg.videoTargetMesh || 'auto'}; flipX: ${videoCfg.videoFlipX || false}; videoScale: ${videoCfg.videoScale ?? 1.0}; videoOffsetX: ${videoCfg.videoOffsetX ?? 0.0}; videoOffsetY: ${videoCfg.videoOffsetY ?? 0.0}; videoOffsetZ: ${videoCfg.videoOffsetZ ?? 0.0}; videoRotation: ${videoCfg.videoRotation ?? 0.0}; videoTextureRepeatX: ${videoCfg.videoTextureRepeatX ?? 1.0}; videoTextureRepeatY: ${videoCfg.videoTextureRepeatY ?? 1.0}; videoTextureOffsetX: ${videoCfg.videoTextureOffsetX ?? 0.0}; videoTextureOffsetY: ${videoCfg.videoTextureOffsetY ?? 0.0}; aspectRatio: ${videoAspect}`;
 
   const portalCfg =
+    livePortalConfig ||
     arData?.config?.portalConfig ||
     arData?.config?.portal ||
     arData?.portalConfig ||
@@ -2575,9 +2662,11 @@ const ARExperience = ({ propBatchId, onBack, isTestMode }) => {
           portalCfg.enabled !== 0 &&
           (Boolean(portalCfg.shape) || Boolean(portalCfg.interiorType) || Boolean(portalCfg.preset))))
     );
-  const portalHideOutsideModel = portalEnabled && !!portalCfg?.hideOutsideModel;
+  const safePortalCfg = portalCfg || {};
+  const encPortalStr = (val) => (val !== undefined && val !== null && String(val) !== '' ? encodeURIComponent(String(val)) : '');
+  const portalHideOutsideModel = portalEnabled && !!safePortalCfg.hideOutsideModel;
   const portalAttr = portalEnabled
-    ? `enabled: true; shape: ${portalCfg.shape || 'arch'}; width: ${portalCfg.width ?? 1.1}; height: ${portalCfg.height ?? 1.8}; radius: ${portalCfg.radius ?? 0.7}; depth: ${portalCfg.depth ?? 3.5}; frameStyle: ${portalCfg.frameStyle || 'solid'}; frameColor: ${portalCfg.frameColor || '#38bdf8'}; frameWidth: ${portalCfg.frameWidth ?? 0.08}; frameDepth: ${portalCfg.frameDepth ?? 0.08}; frameMetalness: ${portalCfg.frameMetalness ?? 0.85}; frameRoughness: ${portalCfg.frameRoughness ?? 0.22}; frameEmissive: ${portalCfg.frameEmissive || '#0284c7'}; frameEmissiveIntensity: ${portalCfg.frameEmissiveIntensity ?? 1.5}; framePulseSpeed: ${portalCfg.framePulseSpeed ?? 0}; frameGlow: ${portalCfg.frameGlow ?? true}; glassTint: ${portalCfg.glassTint || '#38bdf8'}; glassOpacity: ${portalCfg.glassOpacity ?? 0.05}; vortexEnabled: ${portalCfg.vortexEnabled ?? false}; vortexColor: ${portalCfg.vortexColor || portalCfg.frameEmissive || '#38bdf8'}; vortexSpeed: ${portalCfg.vortexSpeed ?? 1.0}; vortexIntensity: ${portalCfg.vortexIntensity ?? 0.45}; interiorType: ${portalCfg.interiorType || 'nebula'}; skyboxUrl: ${portalCfg.skyboxUrl || ''}; skyboxScale: ${portalCfg.skyboxScale ?? 1.0}; skyboxPosX: ${portalCfg.skyboxPosX ?? 0}; skyboxPosY: ${portalCfg.skyboxPosY ?? 0}; skyboxPosZ: ${portalCfg.skyboxPosZ ?? 0}; skyboxRotX: ${portalCfg.skyboxRotX ?? 0}; skyboxRotY: ${portalCfg.skyboxRotY ?? 0}; skyboxRotZ: ${portalCfg.skyboxRotZ ?? 0}; skyboxBlur: ${portalCfg.skyboxBlur ?? 0}; interiorColor: ${portalCfg.interiorColor || '#050714'}; wallColor: ${portalCfg.wallColor || '#0f172a'}; floorColor: ${portalCfg.floorColor || '#020617'}; gridColor: ${portalCfg.gridColor || '#38bdf8'}; interiorLightColor: ${portalCfg.interiorLightColor || '#e0f2fe'}; interiorLightIntensity: ${portalCfg.interiorLightIntensity ?? 2.0}; interiorModelType: ${portalCfg.interiorModelType || 'artifact'}; artifactType: ${portalCfg.artifactType || 'crystal'}; customModelUrl: ${portalCfg.customModelUrl || ''}; currentModelUrl: ${arData?.gltfPath || ''}; modelScale: ${portalCfg.modelScale ?? 0.4}; modelPosX: ${portalCfg.modelPosX ?? 0}; modelPosY: ${portalCfg.modelPosY ?? 0}; modelPosZ: ${portalCfg.modelPosZ ?? -1.3}; modelRotSpeed: ${portalCfg.modelRotSpeed ?? 0}; modelRotX: ${portalCfg.modelRotX ?? 0}; modelRotY: ${portalCfg.modelRotY ?? 0}; modelRotZ: ${portalCfg.modelRotZ ?? 0}; showVideo: ${portalCfg.showVideo ?? false}; videoUrl: ${portalCfg.videoUrl || arData?.videoUrl || ''}; videoScale: ${portalCfg.videoScale ?? 1.0}; videoPosY: ${portalCfg.videoPosY ?? 0}; videoPosZ: ${portalCfg.videoPosZ ?? -1.8}; particles: ${portalCfg.particles || 'stars'}; particleCount: ${portalCfg.particleCount ?? 180}; particleColor: ${portalCfg.particleColor || '#38bdf8'}; particleSpeed: ${portalCfg.particleSpeed ?? 1.0}; floatingText: ${portalCfg.floatingText !== undefined ? portalCfg.floatingText : 'STAR weAR'}; textColor: ${portalCfg.textColor || '#38bdf8'}; textScale: ${portalCfg.textScale ?? 1.0}; textPosY: ${portalCfg.textPosY ?? 0.65}; textPosZ: ${portalCfg.textPosZ ?? -1.2}; posX: ${portalCfg.posX ?? 0}; posY: ${portalCfg.posY ?? 0}; posZ: ${portalCfg.posZ ?? 0}; rotX: ${portalCfg.rotX ?? 0}; rotY: ${portalCfg.rotY ?? 0}; rotZ: ${portalCfg.rotZ ?? 0};`
+    ? `enabled: true; shape: ${safePortalCfg.shape || 'arch'}; width: ${safePortalCfg.width ?? 1.1}; height: ${safePortalCfg.height ?? 1.8}; radius: ${safePortalCfg.radius ?? 0.7}; depth: ${safePortalCfg.depth ?? 3.5}; frameStyle: ${safePortalCfg.frameStyle || 'solid'}; frameColor: ${safePortalCfg.frameColor || '#38bdf8'}; frameWidth: ${safePortalCfg.frameWidth ?? 0.08}; frameDepth: ${safePortalCfg.frameDepth ?? 0.08}; frameMetalness: ${safePortalCfg.frameMetalness ?? 0.85}; frameRoughness: ${safePortalCfg.frameRoughness ?? 0.22}; frameEmissive: ${safePortalCfg.frameEmissive || '#0284c7'}; frameEmissiveIntensity: ${safePortalCfg.frameEmissiveIntensity ?? 1.5}; framePulseSpeed: ${safePortalCfg.framePulseSpeed ?? 0}; frameGlow: ${safePortalCfg.frameGlow ?? true}; glassTint: ${safePortalCfg.glassTint || '#38bdf8'}; glassOpacity: ${safePortalCfg.glassOpacity ?? 0.05}; vortexEnabled: ${safePortalCfg.vortexEnabled ?? false}; vortexColor: ${safePortalCfg.vortexColor || safePortalCfg.frameEmissive || '#38bdf8'}; vortexSpeed: ${safePortalCfg.vortexSpeed ?? 1.0}; vortexIntensity: ${safePortalCfg.vortexIntensity ?? 0.45}; interiorType: ${safePortalCfg.interiorType || 'nebula'}; skyboxUrl: ${encPortalStr(safePortalCfg.skyboxUrl || '')}; skyboxScale: ${safePortalCfg.skyboxScale ?? 1.0}; skyboxPosX: ${safePortalCfg.skyboxPosX ?? 0}; skyboxPosY: ${safePortalCfg.skyboxPosY ?? 0}; skyboxPosZ: ${safePortalCfg.skyboxPosZ ?? 0}; skyboxRotX: ${safePortalCfg.skyboxRotX ?? 0}; skyboxRotY: ${safePortalCfg.skyboxRotY ?? 0}; skyboxRotZ: ${safePortalCfg.skyboxRotZ ?? 0}; skyboxBlur: ${safePortalCfg.skyboxBlur ?? 0}; interiorColor: ${safePortalCfg.interiorColor || '#050714'}; wallColor: ${safePortalCfg.wallColor || '#0f172a'}; floorColor: ${safePortalCfg.floorColor || '#020617'}; gridColor: ${safePortalCfg.gridColor || '#38bdf8'}; interiorLightColor: ${safePortalCfg.interiorLightColor || '#e0f2fe'}; interiorLightIntensity: ${safePortalCfg.interiorLightIntensity ?? 2.0}; interiorModelType: ${safePortalCfg.interiorModelType || 'artifact'}; artifactType: ${safePortalCfg.artifactType || 'crystal'}; customModelUrl: ${encPortalStr(safePortalCfg.customModelUrl || '')}; currentModelUrl: ${encPortalStr(arData?.gltfPath || '')}; modelScale: ${safePortalCfg.modelScale ?? 0.4}; modelPosX: ${safePortalCfg.modelPosX ?? 0}; modelPosY: ${safePortalCfg.modelPosY ?? 0}; modelPosZ: ${safePortalCfg.modelPosZ ?? -1.3}; modelRotSpeed: ${safePortalCfg.modelRotSpeed ?? 0}; modelRotX: ${safePortalCfg.modelRotX ?? 0}; modelRotY: ${safePortalCfg.modelRotY ?? 0}; modelRotZ: ${safePortalCfg.modelRotZ ?? 0}; showVideo: ${safePortalCfg.showVideo ?? false}; videoUrl: ${encPortalStr(safePortalCfg.videoUrl || arData?.videoUrl || '')}; videoScale: ${safePortalCfg.videoScale ?? 1.0}; videoPosY: ${safePortalCfg.videoPosY ?? 0}; videoPosZ: ${safePortalCfg.videoPosZ ?? -1.8}; particles: ${safePortalCfg.particles || 'stars'}; particleCount: ${safePortalCfg.particleCount ?? 180}; particleColor: ${safePortalCfg.particleColor || '#38bdf8'}; particleSpeed: ${safePortalCfg.particleSpeed ?? 1.0}; floatingText: ${encPortalStr(safePortalCfg.floatingText !== undefined ? safePortalCfg.floatingText : 'STAR weAR')}; textColor: ${safePortalCfg.textColor || '#38bdf8'}; textScale: ${safePortalCfg.textScale ?? 1.0}; textPosY: ${safePortalCfg.textPosY ?? 0.65}; textPosZ: ${safePortalCfg.textPosZ ?? -1.2}; posX: ${safePortalCfg.posX ?? 0}; posY: ${safePortalCfg.posY ?? 0}; posZ: ${safePortalCfg.posZ ?? 0}; rotX: ${safePortalCfg.rotX ?? 0}; rotY: ${safePortalCfg.rotY ?? 0}; rotZ: ${safePortalCfg.rotZ ?? 0};`
     : '';
 
   const getValidParticleObj = (val) => (val && typeof val === 'object' && !Array.isArray(val) ? val : null);

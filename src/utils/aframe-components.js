@@ -2770,6 +2770,15 @@ if (typeof AFRAME !== 'undefined') {
   // =========================================================================
   const getPortalThree = () => ((typeof window !== 'undefined' && window.AFRAME && window.AFRAME.THREE) ? window.AFRAME.THREE : THREE);
 
+  const decodePortalAttrString = (val) => {
+    if (typeof val !== 'string' || !val) return '';
+    try {
+      return val.includes('%') ? decodeURIComponent(val) : val;
+    } catch {
+      return val;
+    }
+  };
+
   function generateProceduralNebulaTexture() {
     if (typeof document === 'undefined') return null;
     const THREE_LIB = getPortalThree();
@@ -2937,6 +2946,7 @@ if (typeof AFRAME !== 'undefined') {
         interiorLightColor: { type: 'color', default: '#e0f2fe' },
         interiorLightIntensity: { type: 'number', default: 2.0 },
         interiorModelType: { type: 'string', default: 'artifact' }, // 'none' | 'artifact' | 'current-product' | 'custom-glb'
+        artifactType: { type: 'string', default: 'crystal' }, // 'crystal' | 'cyber-core' | 'star-emblem' | 'floating-rings' | 'holo-planet' | 'pedestal'
         customModelUrl: { type: 'string', default: '' },
         currentModelUrl: { type: 'string', default: '' },
         modelScale: { type: 'number', default: 0.4 },
@@ -3013,13 +3023,18 @@ if (typeof AFRAME !== 'undefined') {
 
         const LoaderClass = (THREE_LIB && THREE_LIB.GLTFLoader) ? THREE_LIB.GLTFLoader : GLTFLoader;
         this.gltfLoader = new LoaderClass();
-
-        this.buildPortal();
+        this._hasBuiltPortal = false;
 
         this.onTargetFound = () => {
           this.isTargetLost = false;
+          if (this.el?.object3D) this.el.object3D.visible = true;
           if (this.rootGroup && this.data.enabled) {
             this.rootGroup.visible = true;
+            this.portalFrameGroup.visible = true;
+            this.interiorGroup.visible = true;
+            if (!this._hasBuiltPortal || this.portalFrameGroup.children.length === 0) {
+              this.buildPortal();
+            }
             this.rootGroup.updateMatrixWorld(true);
             if (this.portalCssObject) {
               this.portalCssObject.visible = true;
@@ -3214,7 +3229,7 @@ if (typeof AFRAME !== 'undefined') {
           (this.data.rotZ * Math.PI) / 180
         );
 
-        const needRebuild = !oldData ||
+        const needRebuild = !this._hasBuiltPortal || !oldData ||
           oldData.shape !== this.data.shape ||
           oldData.width !== this.data.width ||
           oldData.height !== this.data.height ||
@@ -3324,13 +3339,20 @@ if (typeof AFRAME !== 'undefined') {
       applyStencilToMesh: function (mesh, stencilFunc) {
         if (!mesh) return;
         const THREE_LIB = getPortalThree();
-        const func = stencilFunc !== undefined ? stencilFunc : THREE_LIB.EqualStencilFunc;
+        const gl = this.el?.sceneEl?.renderer?.getContext?.();
+        const hasStencilBuffer = !gl || gl.getContextAttributes?.()?.stencil !== false;
+        const func = !hasStencilBuffer
+          ? THREE_LIB.AlwaysStencilFunc
+          : (stencilFunc !== undefined ? stencilFunc : THREE_LIB.EqualStencilFunc);
         mesh.renderOrder = 3;
+        mesh.frustumCulled = false;
         mesh.traverse((node) => {
+          node.frustumCulled = false;
           if ((node.isMesh || node.isPoints || node.isLine) && node.material) {
+            node.renderOrder = 3;
             const mats = Array.isArray(node.material) ? node.material : [node.material];
             mats.forEach((m) => {
-              m.stencilWrite = true;
+              m.stencilWrite = hasStencilBuffer;
               m.stencilRef = 1;
               m.stencilFunc = func;
               m.stencilZPass = THREE_LIB.KeepStencilOp;
@@ -3343,7 +3365,9 @@ if (typeof AFRAME !== 'undefined') {
 
       setStencilPassMode: function (isInside) {
         const THREE_LIB = getPortalThree();
-        const func = isInside ? THREE_LIB.AlwaysStencilFunc : THREE_LIB.EqualStencilFunc;
+        const gl = this.el?.sceneEl?.renderer?.getContext?.();
+        const hasStencilBuffer = !gl || gl.getContextAttributes?.()?.stencil !== false;
+        const func = (!hasStencilBuffer || isInside) ? THREE_LIB.AlwaysStencilFunc : THREE_LIB.EqualStencilFunc;
         this.interiorGroup.traverse((node) => {
           if ((node.isMesh || node.isPoints || node.isLine) && node.material) {
             const mats = Array.isArray(node.material) ? node.material : [node.material];
@@ -3385,8 +3409,14 @@ if (typeof AFRAME !== 'undefined') {
         this.glassMat = null;
         this.vortexMat = null;
         this.interiorLight = null;
+        this._hasBuiltPortal = true;
 
         const data = this.data;
+        const resolvedSkyboxUrl = decodePortalAttrString(data.skyboxUrl).trim();
+        const resolvedCustomModelUrl = decodePortalAttrString(data.customModelUrl).trim();
+        const resolvedCurrentModelUrl = decodePortalAttrString(data.currentModelUrl).trim();
+        const resolvedVideoUrl = decodePortalAttrString(data.videoUrl).trim();
+        const resolvedFloatingText = decodePortalAttrString(data.floatingText).trim();
         const width = Math.max(0.2, data.width);
         const height = Math.max(0.2, data.height);
 
@@ -3413,6 +3443,7 @@ if (typeof AFRAME !== 'undefined') {
           });
           const maskMesh = new THREE_LIB.Mesh(apertureGeom, maskMat);
           maskMesh.renderOrder = 1;
+          maskMesh.frustumCulled = false;
           this.portalFrameGroup.add(maskMesh);
 
           // Subtle glass pane tint layer
@@ -3427,6 +3458,7 @@ if (typeof AFRAME !== 'undefined') {
             });
             const glassMesh = new THREE_LIB.Mesh(apertureGeom.clone(), glassMat);
             glassMesh.renderOrder = 12;
+            glassMesh.frustumCulled = false;
             this.portalFrameGroup.add(glassMesh);
             this.glassMat = glassMat;
           }
@@ -3442,6 +3474,7 @@ if (typeof AFRAME !== 'undefined') {
             const vortexMesh = new THREE_LIB.Mesh(apertureGeom.clone(), vMat);
             vortexMesh.position.z = 0.003;
             vortexMesh.renderOrder = 13;
+            vortexMesh.frustumCulled = false;
             this.portalFrameGroup.add(vortexMesh);
             this.vortexMat = vMat;
           }
@@ -3450,9 +3483,16 @@ if (typeof AFRAME !== 'undefined') {
         // ---------------------------------------------------------------------
         // 3. 3D PORTAL FRAME, HALO GLOW & STYLE ACCENTS (RENDERORDER 15-16)
         // ---------------------------------------------------------------------
-        if (frameMesh) this.portalFrameGroup.add(frameMesh);
-        if (glowMesh) this.portalFrameGroup.add(glowMesh);
+        if (frameMesh) {
+          frameMesh.frustumCulled = false;
+          this.portalFrameGroup.add(frameMesh);
+        }
+        if (glowMesh) {
+          glowMesh.frustumCulled = false;
+          this.portalFrameGroup.add(glowMesh);
+        }
         for (let i = 0; i < accentMeshes.length; i++) {
+          accentMeshes[i].frustumCulled = false;
           this.portalFrameGroup.add(accentMeshes[i]);
         }
 
@@ -3466,9 +3506,9 @@ if (typeof AFRAME !== 'undefined') {
         if (data.interiorType === 'nebula' || data.interiorType === 'starfield') {
           const sphereGeom = new THREE_LIB.SphereGeometry(14, 32, 32);
           let envTexture = null;
-          if (data.skyboxUrl && typeof data.skyboxUrl === 'string' && data.skyboxUrl.trim() !== '') {
+          if (resolvedSkyboxUrl !== '') {
             const loader = new THREE_LIB.TextureLoader();
-            envTexture = loader.load(data.skyboxUrl);
+            envTexture = loader.load(resolvedSkyboxUrl);
             envTexture.colorSpace = THREE_LIB.SRGBColorSpace;
           } else {
             envTexture = generateProceduralNebulaTexture();
@@ -3572,9 +3612,9 @@ if (typeof AFRAME !== 'undefined') {
         } else if (data.interiorType === 'skybox') {
           const sphereGeom = new THREE_LIB.SphereGeometry(15, 32, 32);
           let skyTex = null;
-          if (data.skyboxUrl && typeof data.skyboxUrl === 'string' && data.skyboxUrl.trim() !== '') {
+          if (resolvedSkyboxUrl !== '') {
             const loader = new THREE_LIB.TextureLoader();
-            skyTex = loader.load(data.skyboxUrl);
+            skyTex = loader.load(resolvedSkyboxUrl);
             skyTex.colorSpace = THREE_LIB.SRGBColorSpace;
           } else {
             skyTex = generateProceduralNebulaTexture();
@@ -3683,11 +3723,11 @@ if (typeof AFRAME !== 'undefined') {
           this.interiorGroup.add(voidMesh);
         }
 
-        // Interior Lighting
+        // Interior Lighting (distance = 0 so it works identically at 1x preview scale and ~1000x MindAR marker pixel scale)
         const pointLight = new THREE_LIB.PointLight(
           new THREE_LIB.Color(data.interiorLightColor),
           data.interiorLightIntensity,
-          depth * 2
+          0
         );
         pointLight.position.set(0, 0.4, -depth * 0.4);
         this.interiorGroup.add(pointLight);
@@ -3705,9 +3745,9 @@ if (typeof AFRAME !== 'undefined') {
           this.applyStencilToMesh(built.artifactGroup);
           this.interiorGroup.add(built.artifactGroup);
 
-        } else if ((data.interiorModelType === 'custom-glb' && data.customModelUrl) ||
-                   (data.interiorModelType === 'current-product' && data.currentModelUrl)) {
-          const modelUrl = data.interiorModelType === 'current-product' ? data.currentModelUrl : data.customModelUrl;
+        } else if ((data.interiorModelType === 'custom-glb' && resolvedCustomModelUrl) ||
+                   (data.interiorModelType === 'current-product' && resolvedCurrentModelUrl)) {
+          const modelUrl = data.interiorModelType === 'current-product' ? resolvedCurrentModelUrl : resolvedCustomModelUrl;
           this.gltfLoader.load(
             modelUrl,
             (gltf) => {
@@ -3770,8 +3810,8 @@ if (typeof AFRAME !== 'undefined') {
         // ---------------------------------------------------------------------
         // 7. FLOATING 3D HOLOGRAPHIC BANNER (RENDERORDER 3, STENCIL = 1)
         // ---------------------------------------------------------------------
-        if (data.floatingText && data.floatingText.trim().length > 0) {
-          const textTex = generateHolographicTextTexture(data.floatingText.trim(), data.textColor);
+        if (resolvedFloatingText.length > 0) {
+          const textTex = generateHolographicTextTexture(resolvedFloatingText, data.textColor);
           if (textTex) {
             const textGeom = new THREE_LIB.PlaneGeometry(1.2 * data.textScale, 0.3 * data.textScale);
             const textMat = new THREE_LIB.MeshBasicMaterial({
@@ -3792,8 +3832,8 @@ if (typeof AFRAME !== 'undefined') {
         // ---------------------------------------------------------------------
         this.cleanupPortalVideo();
 
-        if (data.showVideo && data.videoUrl && data.videoUrl.trim() !== '') {
-          const cleanUrl = data.videoUrl.trim();
+        if (data.showVideo && resolvedVideoUrl !== '') {
+          const cleanUrl = resolvedVideoUrl;
           const screenScale = Math.max(0.1, data.videoScale || 1.0);
           const screenW = 1.6 * screenScale;
           const screenH = 0.9 * screenScale;
@@ -3953,22 +3993,29 @@ if (typeof AFRAME !== 'undefined') {
         // 5. Camera Walk-Through & Step-Through Detection
         const scene = this.el.sceneEl;
         const cam = scene ? scene.camera : null;
-        if (cam && this.rootGroup && this.interiorGroup && this.el.object3D && this.el.object3D.visible !== false) {
+        let isHierarchyVisible = Boolean(this.el.object3D);
+        for (let p = this.el.object3D; p && isHierarchyVisible; p = p.parent) {
+          if (p.visible === false) isHierarchyVisible = false;
+        }
+        if (cam && this.rootGroup && this.interiorGroup && isHierarchyVisible) {
           try {
             this.rootGroup.updateMatrixWorld(true);
-            cam.getWorldPosition(this.tempCamWorld);
-            this.rootGroup.worldToLocal(this.tempCamLocal.copy(this.tempCamWorld));
+            const det = this.rootGroup.matrixWorld.determinant();
+            if (Math.abs(det) > 1e-12) {
+              cam.getWorldPosition(this.tempCamWorld);
+              this.rootGroup.worldToLocal(this.tempCamLocal.copy(this.tempCamWorld));
 
-            if (!Number.isNaN(this.tempCamLocal.z)) {
-              // When camera enters chamber behind portal plane (local z < -0.05 and within chamber volume):
-              const isInside = this.tempCamLocal.z < -0.05 &&
-                this.tempCamLocal.z > -this.data.depth - 1.5 &&
-                Math.abs(this.tempCamLocal.x) < (this.data.width * 1.5 + 1.2) &&
-                Math.abs(this.tempCamLocal.y) < (this.data.height * 1.5 + 1.2);
+              if (!Number.isNaN(this.tempCamLocal.z)) {
+                // When camera enters chamber behind portal plane (local z < -0.05 and within chamber volume):
+                const isInside = this.tempCamLocal.z < -0.05 &&
+                  this.tempCamLocal.z > -this.data.depth - 1.5 &&
+                  Math.abs(this.tempCamLocal.x) < (this.data.width * 1.5 + 1.2) &&
+                  Math.abs(this.tempCamLocal.y) < (this.data.height * 1.5 + 1.2);
 
-              if (isInside !== this.isCameraInside) {
-                this.isCameraInside = isInside;
-                this.setStencilPassMode(isInside);
+                if (isInside !== this.isCameraInside) {
+                  this.isCameraInside = isInside;
+                  this.setStencilPassMode(isInside);
+                }
               }
             }
           } catch {}

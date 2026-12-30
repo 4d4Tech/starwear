@@ -994,6 +994,7 @@ export function createPortalObject3D(portalConfig, THREE_LIB = THREE, currentMod
     mesh.renderOrder = 3;
     mesh.traverse((node) => {
       if ((node.isMesh || node.isPoints || node.isLine) && node.material) {
+        node.renderOrder = 3;
         const mats = Array.isArray(node.material) ? node.material : [node.material];
         mats.forEach((m) => {
           m.stencilWrite = true;
