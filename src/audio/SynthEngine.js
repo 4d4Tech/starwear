@@ -998,6 +998,355 @@ export class SynthEngine {
         break;
       }
 
+      case 'warp_portal_exit': {
+        this._noiseSweep(t, 0.95, 3200, 160, 0.5, dest, 3.0);
+        const sub = ctx.createOscillator();
+        sub.type = 'sine';
+        sub.frequency.setValueAtTime(shift(140), t);
+        sub.frequency.exponentialRampToValueAtTime(shift(42), t + 0.85);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.001, t);
+        g.gain.linearRampToValueAtTime(0.45, t + 0.08);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.95);
+        sub.connect(g);
+        g.connect(dest);
+        sub.start(t);
+        sub.stop(t + 1.0);
+        break;
+      }
+
+      case 'crystal_chime_arp': {
+        const notes = [523.25, 659.25, 783.99, 1046.5, 1318.5, 1567.98];
+        notes.forEach((f, idx) => {
+          const st = t + idx * 0.065;
+          const osc = ctx.createOscillator();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(shift(f), st);
+          const overtone = ctx.createOscillator();
+          overtone.type = 'triangle';
+          overtone.frequency.setValueAtTime(shift(f * 2.0), st);
+          const g = ctx.createGain();
+          g.gain.setValueAtTime(0.001, st);
+          g.gain.linearRampToValueAtTime(0.2, st + 0.012);
+          g.gain.exponentialRampToValueAtTime(0.0008, st + 0.65);
+          const og = ctx.createGain();
+          og.gain.value = 0.25;
+          osc.connect(g);
+          overtone.connect(og);
+          og.connect(g);
+          g.connect(dest);
+          osc.start(st);
+          overtone.start(st);
+          osc.stop(st + 0.7);
+          overtone.stop(st + 0.7);
+        });
+        break;
+      }
+
+      case 'cyber_scan_beam': {
+        for (let i = 0; i < 4; i++) {
+          const st = t + i * 0.14;
+          const osc = ctx.createOscillator();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(shift(420 + i * 160), st);
+          osc.frequency.exponentialRampToValueAtTime(shift(960 + i * 180), st + 0.11);
+          const g = ctx.createGain();
+          g.gain.setValueAtTime(0.001, st);
+          g.gain.linearRampToValueAtTime(0.28, st + 0.02);
+          g.gain.exponentialRampToValueAtTime(0.001, st + 0.13);
+          osc.connect(g);
+          g.connect(dest);
+          osc.start(st);
+          osc.stop(st + 0.14);
+        }
+        break;
+      }
+
+      case 'power_down': {
+        const osc = ctx.createOscillator();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(shift(720), t);
+        osc.frequency.exponentialRampToValueAtTime(shift(48), t + 0.85);
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.Q.value = 3.5;
+        lp.frequency.setValueAtTime(3600, t);
+        lp.frequency.exponentialRampToValueAtTime(140, t + 0.85);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.42, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.9);
+        osc.connect(lp);
+        lp.connect(g);
+        g.connect(dest);
+        osc.start(t);
+        osc.stop(t + 0.95);
+        break;
+      }
+
+      case 'plasma_ignition': {
+        this._noiseSweep(t, 0.55, 900, 6800, 0.45, dest, 4.0);
+        const osc = ctx.createOscillator();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(shift(95), t);
+        osc.frequency.exponentialRampToValueAtTime(shift(260), t + 0.18);
+        osc.frequency.exponentialRampToValueAtTime(shift(110), t + 0.65);
+        const shaper = ctx.createWaveShaper();
+        shaper.curve = createSaturationCurve(2.4);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.001, t);
+        g.gain.linearRampToValueAtTime(0.48, t + 0.03);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.68);
+        osc.connect(shaper);
+        shaper.connect(g);
+        g.connect(dest);
+        osc.start(t);
+        osc.stop(t + 0.72);
+        break;
+      }
+
+      case 'metallic_clang': {
+        const partials = [1.0, 1.56, 2.34, 3.19, 4.62, 5.88];
+        partials.forEach((ratio, idx) => {
+          const osc = ctx.createOscillator();
+          osc.type = idx % 2 === 0 ? 'square' : 'triangle';
+          osc.frequency.setValueAtTime(shift(245 * ratio), t);
+          const g = ctx.createGain();
+          g.gain.setValueAtTime(0.26 / (idx + 1), t);
+          g.gain.exponentialRampToValueAtTime(0.0008, t + 0.95 - idx * 0.09);
+          osc.connect(g);
+          g.connect(dest);
+          osc.start(t);
+          osc.stop(t + 1.0);
+        });
+        break;
+      }
+
+      case 'digital_confirm': {
+        [659.25, 880.0, 1318.51].forEach((f, idx) => {
+          const st = t + idx * 0.055;
+          const osc = ctx.createOscillator();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(shift(f), st);
+          const g = ctx.createGain();
+          g.gain.setValueAtTime(0.001, st);
+          g.gain.linearRampToValueAtTime(0.32, st + 0.008);
+          g.gain.exponentialRampToValueAtTime(0.001, st + 0.16);
+          osc.connect(g);
+          g.connect(dest);
+          osc.start(st);
+          osc.stop(st + 0.18);
+        });
+        break;
+      }
+
+      case 'error_buzz': {
+        [0, 0.14].forEach((offset) => {
+          const st = t + offset;
+          const osc = ctx.createOscillator();
+          osc.type = 'sawtooth';
+          osc.frequency.setValueAtTime(shift(145), st);
+          const lp = ctx.createBiquadFilter();
+          lp.type = 'lowpass';
+          lp.frequency.value = 620;
+          const g = ctx.createGain();
+          g.gain.setValueAtTime(0.38, st);
+          g.gain.exponentialRampToValueAtTime(0.001, st + 0.11);
+          osc.connect(lp);
+          lp.connect(g);
+          g.connect(dest);
+          osc.start(st);
+          osc.stop(st + 0.12);
+        });
+        break;
+      }
+
+      case 'camera_shutter': {
+        [0, 0.055].forEach((offset, idx) => {
+          const st = t + offset;
+          const src = ctx.createBufferSource();
+          src.buffer = this._whiteNoiseBuffer;
+          const bp = ctx.createBiquadFilter();
+          bp.type = 'bandpass';
+          bp.frequency.value = idx === 0 ? 3400 : 2100;
+          bp.Q.value = 1.8;
+          const g = ctx.createGain();
+          g.gain.setValueAtTime(idx === 0 ? 0.65 : 0.45, st);
+          g.gain.exponentialRampToValueAtTime(0.001, st + 0.045);
+          src.connect(bp);
+          bp.connect(g);
+          g.connect(dest);
+          src.start(st);
+          src.stop(st + 0.05);
+        });
+        break;
+      }
+
+      case 'water_droplet': {
+        const osc = ctx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(shift(460), t);
+        osc.frequency.exponentialRampToValueAtTime(shift(1420), t + 0.11);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.001, t);
+        g.gain.linearRampToValueAtTime(0.46, t + 0.015);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+        osc.connect(g);
+        g.connect(dest);
+        osc.start(t);
+        osc.stop(t + 0.2);
+        break;
+      }
+
+      case 'wind_gust': {
+        this._noiseSweep(t, 1.35, 320, 1450, 0.36, dest, 1.6);
+        break;
+      }
+
+      case 'fire_crackle': {
+        [0, 0.07, 0.13, 0.24, 0.32].forEach((offset, idx) => {
+          const st = t + offset;
+          const src = ctx.createBufferSource();
+          src.buffer = this._whiteNoiseBuffer;
+          const hp = ctx.createBiquadFilter();
+          hp.type = 'bandpass';
+          hp.frequency.value = 2600 + idx * 550;
+          hp.Q.value = 2.4;
+          const g = ctx.createGain();
+          g.gain.setValueAtTime(0.32 - idx * 0.03, st);
+          g.gain.exponentialRampToValueAtTime(0.001, st + 0.045);
+          src.connect(hp);
+          hp.connect(g);
+          g.connect(dest);
+          src.start(st);
+          src.stop(st + 0.055);
+        });
+        break;
+      }
+
+      case 'coin_collect': {
+        [987.77, 1318.51].forEach((f, idx) => {
+          const st = t + idx * 0.075;
+          const osc = ctx.createOscillator();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(shift(f), st);
+          const g = ctx.createGain();
+          g.gain.setValueAtTime(0.001, st);
+          g.gain.linearRampToValueAtTime(0.42, st + 0.008);
+          g.gain.exponentialRampToValueAtTime(0.0008, st + (idx === 0 ? 0.1 : 0.42));
+          osc.connect(g);
+          g.connect(dest);
+          osc.start(st);
+          osc.stop(st + (idx === 0 ? 0.12 : 0.45));
+        });
+        break;
+      }
+
+      case 'teleport_blink': {
+        const osc = ctx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(shift(240), t);
+        osc.frequency.exponentialRampToValueAtTime(shift(2400), t + 0.09);
+        osc.frequency.exponentialRampToValueAtTime(shift(520), t + 0.24);
+        const mod = ctx.createOscillator();
+        mod.type = 'triangle';
+        mod.frequency.value = 48;
+        const mg = ctx.createGain();
+        mg.gain.value = 260;
+        mod.connect(mg);
+        mg.connect(osc.frequency);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.001, t);
+        g.gain.linearRampToValueAtTime(0.42, t + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
+        osc.connect(g);
+        g.connect(dest);
+        osc.start(t);
+        mod.start(t);
+        osc.stop(t + 0.3);
+        mod.stop(t + 0.3);
+        break;
+      }
+
+      case 'shield_activate': {
+        [196.0, 293.66, 392.0].forEach((f, idx) => {
+          const osc = ctx.createOscillator();
+          osc.type = idx === 0 ? 'sawtooth' : 'triangle';
+          osc.frequency.setValueAtTime(shift(f * 0.75), t);
+          osc.frequency.exponentialRampToValueAtTime(shift(f), t + 0.25);
+          const lp = ctx.createBiquadFilter();
+          lp.type = 'lowpass';
+          lp.frequency.setValueAtTime(420, t);
+          lp.frequency.exponentialRampToValueAtTime(2800, t + 0.3);
+          lp.frequency.exponentialRampToValueAtTime(850, t + 0.85);
+          const g = ctx.createGain();
+          g.gain.setValueAtTime(0.001, t);
+          g.gain.linearRampToValueAtTime(0.24, t + 0.14);
+          g.gain.exponentialRampToValueAtTime(0.001, t + 0.9);
+          osc.connect(lp);
+          lp.connect(g);
+          g.connect(dest);
+          osc.start(t);
+          osc.stop(t + 0.95);
+        });
+        break;
+      }
+
+      case 'sub_thud': {
+        const osc = ctx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(shift(115), t);
+        osc.frequency.exponentialRampToValueAtTime(shift(36), t + 0.12);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.85, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
+        osc.connect(g);
+        g.connect(dest);
+        osc.start(t);
+        osc.stop(t + 0.25);
+        break;
+      }
+
+      case 'starlight_twinkle': {
+        const freqs = [1760, 2637, 3520, 4186, 5274, 3951];
+        freqs.forEach((f, idx) => {
+          const st = t + idx * 0.08;
+          const osc = ctx.createOscillator();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(shift(f), st);
+          const g = ctx.createGain();
+          g.gain.setValueAtTime(0.001, st);
+          g.gain.linearRampToValueAtTime(0.15, st + 0.015);
+          g.gain.exponentialRampToValueAtTime(0.0008, st + 0.55);
+          osc.connect(g);
+          g.connect(dest);
+          osc.start(st);
+          osc.stop(st + 0.6);
+        });
+        break;
+      }
+
+      case 'vinyl_scratch': {
+        const osc = ctx.createOscillator();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(shift(380), t);
+        osc.frequency.exponentialRampToValueAtTime(shift(1280), t + 0.08);
+        osc.frequency.exponentialRampToValueAtTime(shift(260), t + 0.19);
+        osc.frequency.exponentialRampToValueAtTime(shift(740), t + 0.27);
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.value = 1400;
+        bp.Q.value = 2.6;
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.45, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
+        osc.connect(bp);
+        bp.connect(g);
+        g.connect(dest);
+        osc.start(t);
+        osc.stop(t + 0.32);
+        break;
+      }
+
       case 'cosmic_ping':
       default: {
         const osc = ctx.createOscillator();

@@ -1275,7 +1275,7 @@ The resulting JSON is pasted directly into AR-Test Studio ("🤖 AI Scene API") 
 - AR Portal gateways into foreign dimensions (portal)
 - Interactive 3D web viewports (website)
 - Target image tracking alignment (tracking)
-- Studio 44 Procedural Audio Engine (audio): Multi-track Web Audio step sequencer (\`starwear-ar-audio/v2\`), 66+ built-in soundscapes/drums/cadences/synths/SFX, MindAR lifecycle fades, and spatial \`THREE.PositionalAudio\` cues
+- Studio 44 Procedural Audio Engine (audio): Multi-track Web Audio step sequencer (\`starwear-ar-audio/v2\`), ${ALL_PRESETS.length + CADENCE_TEMPLATES.length + CHORD_PROGRESSIONS.length} built-in soundscapes/drums/cadences/synths/chords/SFX, MindAR lifecycle fades, and spatial \`THREE.PositionalAudio\` cues
 - Declarative Animation Timeline (animations): Keyframed motion clips (\`position\`, \`rotation\`, \`scale\`, \`opacity\`), easing curves, and optional BPM sync targeting any scene object or group
 
 ---

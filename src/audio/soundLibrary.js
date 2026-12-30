@@ -1,12 +1,12 @@
 /**
  * Star weAR Built-In Procedural Sound, Beat & Cadence Library
  *
- * Zero-dependency Web Audio synthesis catalog:
- * - 10 Soundscapes & Atmospheric Beds
- * - 14 Drum & Percussion One-Shot Synthesis Patches
- * - 12 Full Beat/Cadence Multi-Track Templates
- * - 8 Melodic Synths + 6 One-Click Chord Progressions
- * - 16 Spatial AR SFX & Interaction Cues
+ * Zero-dependency Web Audio synthesis catalog (160 built-in items):
+ * - 24 Soundscapes & Atmospheric Beds
+ * - 34 Drum & Percussion One-Shot Synthesis Patches
+ * - 26 Full Beat/Cadence Multi-Track Templates
+ * - 24 Melodic Synths + 18 One-Click Chord Progressions
+ * - 34 Spatial AR SFX & Interaction Cues
  */
 
 const NOTE_SEMITONES = {
@@ -336,6 +336,408 @@ export const SOUNDSCAPE_PRESETS = [
       noiseBandHz: 5200,
       reverbSend: 0.5
     }
+  },
+  {
+    id: 'scape_velvet_noir',
+    name: 'Velvet Noir Strings',
+    category: 'soundscape',
+    tags: ['dark', 'luxury', 'strings', 'paris', 'runway'],
+    bpmHint: 114,
+    description: 'Dark Parisian runway string wash layered over a warm sub fifth.',
+    defaultNote: 'C3',
+    synthParams: {
+      engine: 'soundscape',
+      oscType: 'sawtooth',
+      subOscType: 'triangle',
+      detuneCents: 20,
+      fifthMix: 0.5,
+      attack: 1.0,
+      decay: 1.1,
+      sustain: 0.78,
+      release: 1.8,
+      duration: 3.0,
+      cutoffHz: 1350,
+      resonance: 1.6,
+      lfoRateHz: 0.24,
+      lfoDepthHz: 380,
+      noiseMix: 0.03,
+      reverbSend: 0.66
+    }
+  },
+  {
+    id: 'scape_aurora_borealis',
+    name: 'Aurora Borealis',
+    category: 'soundscape',
+    tags: ['aurora', 'polar', 'glass', 'ethereal', 'portal'],
+    bpmHint: 100,
+    description: 'Shimmering polar fifth-and-octave glassy drift with slow radiant sweep.',
+    defaultNote: 'E3',
+    synthParams: {
+      engine: 'soundscape',
+      oscType: 'triangle',
+      subOscType: 'sine',
+      detuneCents: 16,
+      fifthMix: 0.48,
+      octaveMix: 0.45,
+      attack: 1.2,
+      decay: 1.0,
+      sustain: 0.75,
+      release: 2.2,
+      duration: 3.4,
+      cutoffHz: 3600,
+      resonance: 2.0,
+      lfoRateHz: 0.2,
+      lfoDepthHz: 900,
+      noiseMix: 0.05,
+      noiseBandHz: 4800,
+      reverbSend: 0.8
+    }
+  },
+  {
+    id: 'scape_arctic_wind',
+    name: 'Arctic Wind',
+    category: 'soundscape',
+    tags: ['wind', 'ice', 'winter', 'ambient', 'cold'],
+    bpmHint: 92,
+    description: 'Crisp icy bandpass gale swirling around a frozen sine harmonic bed.',
+    defaultNote: 'B2',
+    synthParams: {
+      engine: 'soundscape',
+      oscType: 'sine',
+      subOscType: 'triangle',
+      detuneCents: 8,
+      octaveMix: 0.3,
+      attack: 1.1,
+      decay: 1.0,
+      sustain: 0.78,
+      release: 2.0,
+      duration: 3.2,
+      cutoffHz: 2200,
+      resonance: 3.6,
+      lfoRateHz: 0.16,
+      lfoDepthHz: 850,
+      noiseMix: 0.48,
+      noiseType: 'pink',
+      noiseBandHz: 1950,
+      reverbSend: 0.72
+    }
+  },
+  {
+    id: 'scape_midnight_monolith',
+    name: 'Midnight Monolith',
+    category: 'soundscape',
+    tags: ['brutalist', 'sub', 'dark', 'cinematic', 'drone'],
+    bpmHint: 108,
+    description: 'Brutalist sub-octave sawtooth monolith with deep resonant pressure.',
+    defaultNote: 'A1',
+    synthParams: {
+      engine: 'soundscape',
+      oscType: 'sawtooth',
+      subOscType: 'sine',
+      detuneCents: 18,
+      fifthMix: 0.42,
+      attack: 0.7,
+      decay: 1.2,
+      sustain: 0.84,
+      release: 1.7,
+      duration: 3.0,
+      cutoffHz: 620,
+      resonance: 3.8,
+      lfoRateHz: 0.14,
+      lfoDepthHz: 260,
+      noiseMix: 0.08,
+      noiseBandHz: 520,
+      reverbSend: 0.56
+    }
+  },
+  {
+    id: 'scape_neon_bazaar',
+    name: 'Neon Bazaar',
+    category: 'soundscape',
+    tags: ['neon', 'exotic', 'cyber', 'urban', 'warm'],
+    bpmHint: 116,
+    description: 'Warm detuned night-market synth wash with rhythmic mid-band air.',
+    defaultNote: 'F#2',
+    synthParams: {
+      engine: 'soundscape',
+      oscType: 'sawtooth',
+      subOscType: 'triangle',
+      detuneCents: 14,
+      fifthMix: 0.4,
+      attack: 0.55,
+      decay: 0.9,
+      sustain: 0.72,
+      release: 1.4,
+      duration: 2.6,
+      cutoffHz: 1900,
+      resonance: 2.5,
+      lfoRateHz: 1.8,
+      lfoDepthHz: 420,
+      noiseMix: 0.12,
+      noiseBandHz: 3100,
+      reverbSend: 0.54
+    }
+  },
+  {
+    id: 'scape_celestial_choir',
+    name: 'Celestial Choir',
+    category: 'soundscape',
+    tags: ['angelic', 'choir', 'heavenly', 'luxury', 'space'],
+    bpmHint: 90,
+    description: 'Lush high-register choir pad floating with wide cathedral ambience.',
+    defaultNote: 'C4',
+    synthParams: {
+      engine: 'soundscape',
+      oscType: 'triangle',
+      subOscType: 'sine',
+      detuneCents: 22,
+      fifthMix: 0.52,
+      octaveMix: 0.42,
+      attack: 1.25,
+      decay: 1.1,
+      sustain: 0.8,
+      release: 2.2,
+      duration: 3.4,
+      cutoffHz: 4100,
+      resonance: 1.2,
+      lfoRateHz: 0.3,
+      lfoDepthHz: 620,
+      noiseMix: 0.04,
+      noiseBandHz: 5400,
+      reverbSend: 0.85
+    }
+  },
+  {
+    id: 'scape_underground_vault',
+    name: 'Underground Vault',
+    category: 'soundscape',
+    tags: ['industrial', 'warehouse', 'techno', 'dark', 'hum'],
+    bpmHint: 132,
+    description: 'Concrete warehouse sub-hum with dark filtered ventilation air.',
+    defaultNote: 'G1',
+    synthParams: {
+      engine: 'soundscape',
+      oscType: 'sawtooth',
+      subOscType: 'sine',
+      detuneCents: 9,
+      fifthMix: 0.25,
+      attack: 0.65,
+      decay: 1.0,
+      sustain: 0.82,
+      release: 1.5,
+      duration: 2.8,
+      cutoffHz: 740,
+      resonance: 4.2,
+      lfoRateHz: 0.32,
+      lfoDepthHz: 310,
+      noiseMix: 0.24,
+      noiseType: 'pink',
+      noiseBandHz: 920,
+      reverbSend: 0.62
+    }
+  },
+  {
+    id: 'scape_golden_hour',
+    name: 'Golden Hour Glow',
+    category: 'soundscape',
+    tags: ['sunset', 'warm', 'lifestyle', 'boutique', 'dreamy'],
+    bpmHint: 96,
+    description: 'Sun-drenched nostalgic warm pad with soft golden harmonic shimmer.',
+    defaultNote: 'F3',
+    synthParams: {
+      engine: 'soundscape',
+      oscType: 'triangle',
+      subOscType: 'sine',
+      detuneCents: 11,
+      fifthMix: 0.44,
+      octaveMix: 0.22,
+      attack: 0.8,
+      decay: 1.0,
+      sustain: 0.72,
+      release: 1.6,
+      duration: 2.9,
+      cutoffHz: 2350,
+      resonance: 1.1,
+      lfoRateHz: 0.26,
+      lfoDepthHz: 360,
+      noiseMix: 0.05,
+      noiseBandHz: 2900,
+      reverbSend: 0.58
+    }
+  },
+  {
+    id: 'scape_bioluminescent',
+    name: 'Bioluminescent Tide',
+    category: 'soundscape',
+    tags: ['ocean', 'liquid', 'glow', 'organic', 'calm'],
+    bpmHint: 98,
+    description: 'Liquid deep-sea harmonic shimmer drifting over a gentle sine tide.',
+    defaultNote: 'Eb3',
+    synthParams: {
+      engine: 'soundscape',
+      oscType: 'sine',
+      subOscType: 'triangle',
+      detuneCents: 14,
+      fifthMix: 0.38,
+      octaveMix: 0.35,
+      attack: 0.95,
+      decay: 1.1,
+      sustain: 0.74,
+      release: 1.9,
+      duration: 3.1,
+      cutoffHz: 1850,
+      resonance: 2.9,
+      lfoRateHz: 0.42,
+      lfoDepthHz: 680,
+      noiseMix: 0.15,
+      noiseType: 'pink',
+      noiseBandHz: 1200,
+      reverbSend: 0.74
+    }
+  },
+  {
+    id: 'scape_digital_horizon',
+    name: 'Digital Horizon',
+    category: 'soundscape',
+    tags: ['synthwave', 'retro', '80s', 'wide', 'neon'],
+    bpmHint: 112,
+    description: 'Wide 80s retro-future analog saw pad with sweeping resonant horizon.',
+    defaultNote: 'A2',
+    synthParams: {
+      engine: 'soundscape',
+      oscType: 'sawtooth',
+      subOscType: 'sawtooth',
+      detuneCents: 19,
+      fifthMix: 0.46,
+      octaveMix: 0.2,
+      attack: 0.65,
+      decay: 0.9,
+      sustain: 0.76,
+      release: 1.5,
+      duration: 2.8,
+      cutoffHz: 2100,
+      resonance: 2.8,
+      lfoRateHz: 0.38,
+      lfoDepthHz: 780,
+      noiseMix: 0.06,
+      noiseBandHz: 3800,
+      reverbSend: 0.6
+    }
+  },
+  {
+    id: 'scape_forest_mist',
+    name: 'Forest Mist',
+    category: 'soundscape',
+    tags: ['nature', 'forest', 'breeze', 'organic', 'foliage'],
+    bpmHint: 88,
+    description: 'Soft organic woodland breeze layered with an earthy fifth drone.',
+    defaultNote: 'G2',
+    synthParams: {
+      engine: 'soundscape',
+      oscType: 'triangle',
+      subOscType: 'sine',
+      detuneCents: 7,
+      fifthMix: 0.35,
+      attack: 1.0,
+      decay: 1.0,
+      sustain: 0.74,
+      release: 1.8,
+      duration: 3.0,
+      cutoffHz: 1600,
+      resonance: 1.3,
+      lfoRateHz: 0.19,
+      lfoDepthHz: 440,
+      noiseMix: 0.34,
+      noiseType: 'pink',
+      noiseBandHz: 1550,
+      reverbSend: 0.64
+    }
+  },
+  {
+    id: 'scape_eclipse_drone',
+    name: 'Solar Eclipse Drone',
+    category: 'soundscape',
+    tags: ['cinematic', 'tension', 'eclipse', 'trailer', 'epic'],
+    bpmHint: 110,
+    description: 'Ominous cinematic dark fifth-and-sub tension bed for grand AR reveals.',
+    defaultNote: 'D2',
+    synthParams: {
+      engine: 'soundscape',
+      oscType: 'sawtooth',
+      subOscType: 'sine',
+      detuneCents: 15,
+      fifthMix: 0.55,
+      attack: 0.9,
+      decay: 1.2,
+      sustain: 0.84,
+      release: 1.9,
+      duration: 3.2,
+      cutoffHz: 880,
+      resonance: 3.2,
+      lfoRateHz: 0.21,
+      lfoDepthHz: 390,
+      noiseMix: 0.11,
+      noiseBandHz: 1100,
+      reverbSend: 0.7
+    }
+  },
+  {
+    id: 'scape_crystal_cavern',
+    name: 'Crystal Cavern',
+    category: 'soundscape',
+    tags: ['crystal', 'cave', 'sparkle', 'diamond', 'ambient'],
+    bpmHint: 105,
+    description: 'Sparkling high-harmonic crystalline resonance in a cavernous hall.',
+    defaultNote: 'D4',
+    synthParams: {
+      engine: 'soundscape',
+      oscType: 'sine',
+      subOscType: 'triangle',
+      detuneCents: 13,
+      fifthMix: 0.4,
+      octaveMix: 0.5,
+      attack: 0.6,
+      decay: 1.1,
+      sustain: 0.62,
+      release: 2.1,
+      duration: 3.0,
+      cutoffHz: 5200,
+      resonance: 2.2,
+      lfoRateHz: 0.55,
+      lfoDepthHz: 820,
+      noiseMix: 0.04,
+      noiseBandHz: 6200,
+      reverbSend: 0.82
+    }
+  },
+  {
+    id: 'scape_vapor_dream',
+    name: 'Vaporwave Dream',
+    category: 'soundscape',
+    tags: ['vaporwave', 'nostalgic', 'lofi', 'chill', 'pastel'],
+    bpmHint: 86,
+    description: 'Slow-drifting pastel lo-fi detuned mist with hazy analog warmth.',
+    defaultNote: 'Ab3',
+    synthParams: {
+      engine: 'soundscape',
+      oscType: 'triangle',
+      subOscType: 'sawtooth',
+      detuneCents: 24,
+      fifthMix: 0.36,
+      attack: 0.85,
+      decay: 1.0,
+      sustain: 0.7,
+      release: 1.7,
+      duration: 2.9,
+      cutoffHz: 1480,
+      resonance: 1.5,
+      lfoRateHz: 0.85,
+      lfoDepthHz: 240,
+      noiseMix: 0.14,
+      noiseType: 'pink',
+      noiseBandHz: 2800,
+      reverbSend: 0.65
+    }
   }
 ];
 
@@ -579,6 +981,339 @@ export const DRUM_PRESETS = [
       baseFreq: 310,
       decay: 0.48
     }
+  },
+  // Expanded Kicks (+4)
+  {
+    id: 'drum_sub_techno_kick',
+    name: 'Berlin Techno Kick',
+    category: 'drums',
+    tags: ['kick', 'techno', 'warehouse', 'rumble'],
+    bpmHint: 134,
+    description: 'Deep Berlin warehouse kick with saturated sub rumble tail.',
+    defaultNote: 'C2',
+    synthParams: {
+      engine: 'drum_kick',
+      startFreq: 185,
+      endFreq: 42,
+      pitchDecay: 0.06,
+      duration: 0.44,
+      drive: 1.85,
+      clickMix: 0.28,
+      cutoffHz: 1400
+    }
+  },
+  {
+    id: 'drum_boom_kick',
+    name: 'Vintage MPC Kick',
+    category: 'drums',
+    tags: ['kick', 'hiphop', 'mpc', 'punchy'],
+    bpmHint: 92,
+    description: 'Dusty vintage hip-hop kick with warm mid-bass thump.',
+    defaultNote: 'C2',
+    synthParams: {
+      engine: 'drum_kick',
+      startFreq: 155,
+      endFreq: 54,
+      pitchDecay: 0.048,
+      duration: 0.26,
+      drive: 1.45,
+      clickMix: 0.18,
+      cutoffHz: 1250
+    }
+  },
+  {
+    id: 'drum_acoustic_kick',
+    name: 'Studio Acoustic Kick',
+    category: 'drums',
+    tags: ['kick', 'acoustic', 'natural', 'studio'],
+    bpmHint: 116,
+    description: 'Natural damped studio bass drum with clean beater click.',
+    defaultNote: 'C2',
+    synthParams: {
+      engine: 'drum_kick',
+      startFreq: 145,
+      endFreq: 56,
+      pitchDecay: 0.038,
+      duration: 0.22,
+      drive: 1.0,
+      clickMix: 0.3,
+      cutoffHz: 2200
+    }
+  },
+  {
+    id: 'drum_gabber_punch',
+    name: 'Overdriven Club Kick',
+    category: 'drums',
+    tags: ['kick', 'hard', 'rage', 'distorted'],
+    bpmHint: 148,
+    description: 'Aggressive clipped high-energy club kick for rage & hyper drops.',
+    defaultNote: 'C2',
+    synthParams: {
+      engine: 'drum_kick',
+      startFreq: 260,
+      endFreq: 48,
+      pitchDecay: 0.072,
+      duration: 0.34,
+      drive: 3.4,
+      clickMix: 0.36
+    }
+  },
+  // Expanded Snares & Claps (+4)
+  {
+    id: 'drum_electro_snare',
+    name: '80s Electro Snare',
+    category: 'drums',
+    tags: ['snare', 'electro', 'synthwave', 'retro'],
+    bpmHint: 120,
+    description: 'Crisp retro electro snare with bright white-noise snap.',
+    defaultNote: 'D3',
+    synthParams: {
+      engine: 'drum_snare',
+      toneFreq: 260,
+      toneDecay: 0.075,
+      noiseCutoff: 2800,
+      noiseDecay: 0.24,
+      noiseMix: 0.88
+    }
+  },
+  {
+    id: 'drum_tight_clap',
+    name: 'Dry Street Clap',
+    category: 'drums',
+    tags: ['clap', 'dry', 'trap', 'tight'],
+    bpmHint: 138,
+    description: 'Short, punchy dry clap for modern trap & streetwear beats.',
+    defaultNote: 'E3',
+    synthParams: {
+      engine: 'drum_clap',
+      burstCount: 2,
+      burstSpacing: 0.01,
+      bandHz: 1850,
+      decay: 0.13
+    }
+  },
+  {
+    id: 'drum_arena_clap',
+    name: 'Arena Stadium Clap',
+    category: 'drums',
+    tags: ['clap', 'arena', 'wide', 'runway', 'epic'],
+    bpmHint: 124,
+    description: 'Lush 5-burst stadium handclap with wide catwalk sustain.',
+    defaultNote: 'E3',
+    synthParams: {
+      engine: 'drum_clap',
+      burstCount: 5,
+      burstSpacing: 0.016,
+      bandHz: 1400,
+      decay: 0.32
+    }
+  },
+  {
+    id: 'drum_drill_snare',
+    name: 'UK Drill Counter-Snare',
+    category: 'drums',
+    tags: ['snare', 'drill', 'sharp', 'uk'],
+    bpmHint: 142,
+    description: 'High-pitched razor-sharp snare tuned for UK drill counter patterns.',
+    defaultNote: 'F#3',
+    synthParams: {
+      engine: 'drum_snare',
+      toneFreq: 340,
+      toneDecay: 0.06,
+      noiseCutoff: 3400,
+      noiseDecay: 0.12,
+      noiseMix: 0.75
+    }
+  },
+  // Expanded Hats, Rides & Shakers (+4)
+  {
+    id: 'drum_crispy_hat',
+    name: 'Crispy Trap Tick Hat',
+    category: 'drums',
+    tags: ['hat', 'trap', 'crispy', 'fast'],
+    bpmHint: 144,
+    description: 'Ultra-short high-frequency tick hi-hat built for rapid triplet rolls.',
+    defaultNote: 'G5',
+    synthParams: {
+      engine: 'drum_hat',
+      highpassHz: 8800,
+      decay: 0.032,
+      metallicMix: 0.38
+    }
+  },
+  {
+    id: 'drum_ride_cymbal',
+    name: 'Metallic Ride Cymbal',
+    category: 'drums',
+    tags: ['ride', 'cymbal', 'dnb', 'jazz', 'house'],
+    bpmHint: 170,
+    description: 'Shimmering metallic ride cymbal ideal for DnB & jazz grooves.',
+    defaultNote: 'B5',
+    synthParams: {
+      engine: 'drum_hat',
+      highpassHz: 5200,
+      decay: 0.55,
+      metallicMix: 0.82
+    }
+  },
+  {
+    id: 'drum_tambourine',
+    name: 'Bright Tambourine',
+    category: 'drums',
+    tags: ['tambourine', 'latin', 'house', 'perc'],
+    bpmHint: 124,
+    description: 'Sparkling high-mid tambourine jingle for upbeat grooves.',
+    defaultNote: 'A5',
+    synthParams: {
+      engine: 'drum_hat',
+      highpassHz: 6800,
+      decay: 0.14,
+      attack: 0.008,
+      metallicMix: 0.65
+    }
+  },
+  {
+    id: 'drum_vinyl_hat',
+    name: 'Muted Vinyl Hat',
+    category: 'drums',
+    tags: ['hat', 'lofi', 'vinyl', 'chill'],
+    bpmHint: 86,
+    description: 'Soft dusted lo-fi hat with gentle vintage roll-off.',
+    defaultNote: 'E5',
+    synthParams: {
+      engine: 'drum_hat',
+      highpassHz: 4200,
+      decay: 0.048,
+      attack: 0.006,
+      metallicMix: 0.18
+    }
+  },
+  // Toms, Congas, Cowbells, Percussion & 808s (+8)
+  {
+    id: 'drum_low_tom',
+    name: 'Deep Floor Tom',
+    category: 'drums',
+    tags: ['tom', 'floor', 'perc', 'tribal'],
+    bpmHint: 120,
+    description: 'Warm deep resonant floor tom with smooth pitch drop.',
+    defaultNote: 'G2',
+    synthParams: {
+      engine: 'drum_tonal',
+      oscType: 'sine',
+      baseFreq: 130,
+      pitchDrop: 0.62,
+      decay: 0.28
+    }
+  },
+  {
+    id: 'drum_high_tom',
+    name: 'Punchy Rack Tom',
+    category: 'drums',
+    tags: ['tom', 'rack', 'perc', 'fill'],
+    bpmHint: 124,
+    description: 'Crisp tuned mid-high tom for syncopated rhythmic fills.',
+    defaultNote: 'D3',
+    synthParams: {
+      engine: 'drum_tonal',
+      oscType: 'triangle',
+      baseFreq: 240,
+      pitchDrop: 0.68,
+      decay: 0.2
+    }
+  },
+  {
+    id: 'drum_afro_conga',
+    name: 'Afro Tuned Conga',
+    category: 'drums',
+    tags: ['conga', 'afro', 'latin', 'amapiano', 'perc'],
+    bpmHint: 118,
+    description: 'Warm woody Afro-house conga slap with organic body.',
+    defaultNote: 'A3',
+    synthParams: {
+      engine: 'drum_tonal',
+      oscType: 'sine',
+      baseFreq: 315,
+      pitchDrop: 0.78,
+      decay: 0.16
+    }
+  },
+  {
+    id: 'drum_bongo_high',
+    name: 'Snappy High Bongo',
+    category: 'drums',
+    tags: ['bongo', 'latin', 'perc', 'groove'],
+    bpmHint: 124,
+    description: 'Tight high-pitched bongo accent for Latin house & breaks.',
+    defaultNote: 'E4',
+    synthParams: {
+      engine: 'drum_tonal',
+      oscType: 'triangle',
+      baseFreq: 520,
+      pitchDrop: 0.82,
+      decay: 0.1
+    }
+  },
+  {
+    id: 'drum_808_cowbell',
+    name: 'Phonk 808 Cowbell',
+    category: 'drums',
+    tags: ['cowbell', 'phonk', '808', 'memphis', 'electro'],
+    bpmHint: 135,
+    description: 'Iconic metallic 808 cowbell for Memphis Phonk & Electro leads.',
+    defaultNote: 'G#4',
+    synthParams: {
+      engine: 'drum_metal',
+      baseFreq: 540,
+      decay: 0.24
+    }
+  },
+  {
+    id: 'drum_808_distorted',
+    name: 'Distorted Rage 808',
+    category: 'drums',
+    tags: ['808', 'bass', 'phonk', 'rage', 'heavy'],
+    bpmHint: 145,
+    description: 'Saturated aggressive 808 sub bass built for phonk & rage beats.',
+    defaultNote: 'C2',
+    synthParams: {
+      engine: 'drum_808_bass',
+      duration: 0.58,
+      glideSec: 0.032,
+      drive: 3.1,
+      cutoffHz: 1150
+    }
+  },
+  {
+    id: 'drum_woodblock',
+    name: 'Studio Woodblock',
+    category: 'drums',
+    tags: ['woodblock', 'perc', 'amapiano', 'minimal'],
+    bpmHint: 114,
+    description: 'Crisp hollow studio woodblock for Amapiano & spatial pulses.',
+    defaultNote: 'C5',
+    synthParams: {
+      engine: 'drum_tonal',
+      oscType: 'sine',
+      baseFreq: 860,
+      pitchDrop: 0.94,
+      decay: 0.065
+    }
+  },
+  {
+    id: 'drum_crash_cymbal',
+    name: 'Wide Transition Crash',
+    category: 'drums',
+    tags: ['crash', 'cymbal', 'transition', 'drop'],
+    bpmHint: 128,
+    description: 'Explosive shimmering crash cymbal for bar-one drop impacts.',
+    defaultNote: 'C6',
+    synthParams: {
+      engine: 'drum_hat',
+      highpassHz: 3600,
+      decay: 1.15,
+      attack: 0.006,
+      metallicMix: 0.78
+    }
   }
 ];
 
@@ -769,6 +1504,381 @@ export const SYNTH_PRESETS = [
       filterEnvHz: 700,
       resonance: 1.1
     }
+  },
+  {
+    id: 'synth_reese_bass',
+    name: 'Dark Reese Bass',
+    category: 'synth',
+    tags: ['bass', 'reese', 'dnb', 'halftime', 'dark'],
+    bpmHint: 170,
+    description: 'Wide heavily detuned Reese bass with brooding sub movement.',
+    defaultNote: 'C2',
+    synthParams: {
+      engine: 'synth',
+      oscType: 'sawtooth',
+      subMix: 0.55,
+      detuneCents: 24,
+      attack: 0.03,
+      decay: 0.35,
+      sustain: 0.8,
+      release: 0.25,
+      duration: 0.75,
+      cutoffHz: 780,
+      filterEnvHz: 620,
+      resonance: 2.8
+    }
+  },
+  {
+    id: 'synth_fm_slap_bass',
+    name: 'FM Slap Bass',
+    category: 'synth',
+    tags: ['bass', 'fm', 'funk', 'house', '80s'],
+    bpmHint: 120,
+    description: 'Punchy percussive FM metallic slap bass for funk & house.',
+    defaultNote: 'E2',
+    synthParams: {
+      engine: 'synth',
+      oscType: 'triangle',
+      fmRatio: 2.0,
+      fmIndex: 185,
+      subMix: 0.35,
+      detuneCents: 4,
+      attack: 0.004,
+      decay: 0.18,
+      sustain: 0.25,
+      release: 0.1,
+      duration: 0.28,
+      cutoffHz: 2400,
+      filterEnvHz: 1800,
+      resonance: 2.0
+    }
+  },
+  {
+    id: 'synth_wobble_sub',
+    name: 'Dub Sub Growl',
+    category: 'synth',
+    tags: ['bass', 'dub', 'sub', 'club'],
+    bpmHint: 140,
+    description: 'Gritty resonant low-mid bass synth with deep club weight.',
+    defaultNote: 'F1',
+    synthParams: {
+      engine: 'synth',
+      oscType: 'square',
+      subMix: 0.65,
+      detuneCents: 12,
+      attack: 0.015,
+      decay: 0.28,
+      sustain: 0.62,
+      release: 0.18,
+      duration: 0.45,
+      cutoffHz: 480,
+      filterEnvHz: 1450,
+      resonance: 5.5
+    }
+  },
+  {
+    id: 'synth_crystal_bell',
+    name: 'Crystal Celesta Bell',
+    category: 'synth',
+    tags: ['bell', 'crystal', 'trap', 'luxury', 'melody'],
+    bpmHint: 136,
+    description: 'Pure glassy FM celesta bell ideal for luxury & dark trap hooks.',
+    defaultNote: 'C5',
+    synthParams: {
+      engine: 'synth',
+      oscType: 'sine',
+      fmRatio: 3.5,
+      fmIndex: 140,
+      detuneCents: 5,
+      attack: 0.003,
+      decay: 0.42,
+      sustain: 0.08,
+      release: 0.55,
+      duration: 0.5,
+      cutoffHz: 6800,
+      filterEnvHz: 1800,
+      resonance: 1.0
+    }
+  },
+  {
+    id: 'synth_kalimba_pluck',
+    name: 'Organic Kalimba Pluck',
+    category: 'synth',
+    tags: ['kalimba', 'afro', 'amapiano', 'organic', 'pluck'],
+    bpmHint: 114,
+    description: 'Warm wooden Afro-house thumb piano pluck with gentle ring.',
+    defaultNote: 'G4',
+    synthParams: {
+      engine: 'synth',
+      oscType: 'sine',
+      fmRatio: 4.0,
+      fmIndex: 65,
+      detuneCents: 3,
+      attack: 0.004,
+      decay: 0.22,
+      sustain: 0.06,
+      release: 0.28,
+      duration: 0.26,
+      cutoffHz: 3400,
+      filterEnvHz: 1100,
+      resonance: 1.2
+    }
+  },
+  {
+    id: 'synth_koto_string',
+    name: 'Tokyo Koto String',
+    category: 'synth',
+    tags: ['koto', 'tokyo', 'cyber', 'pluck', 'string'],
+    bpmHint: 126,
+    description: 'Sharp plucked Eastern koto string built for cyberpunk melodies.',
+    defaultNote: 'D4',
+    synthParams: {
+      engine: 'synth',
+      oscType: 'sawtooth',
+      fmRatio: 2.5,
+      fmIndex: 95,
+      detuneCents: 7,
+      attack: 0.003,
+      decay: 0.26,
+      sustain: 0.08,
+      release: 0.24,
+      duration: 0.28,
+      cutoffHz: 3600,
+      filterEnvHz: 2600,
+      resonance: 3.4
+    }
+  },
+  {
+    id: 'synth_supersaw_chord',
+    name: 'Anthem Supersaw Stack',
+    category: 'synth',
+    tags: ['supersaw', 'edm', 'chords', 'wide', 'bright'],
+    bpmHint: 128,
+    description: 'Massive wide detuned supersaw stack for euphoric drops & chords.',
+    defaultNote: 'C4',
+    synthParams: {
+      engine: 'synth',
+      oscType: 'sawtooth',
+      subMix: 0.25,
+      detuneCents: 26,
+      attack: 0.02,
+      decay: 0.35,
+      sustain: 0.72,
+      release: 0.35,
+      duration: 0.75,
+      cutoffHz: 4600,
+      filterEnvHz: 2200,
+      resonance: 1.8
+    }
+  },
+  {
+    id: 'synth_analog_strings',
+    name: 'Vintage Analog Strings',
+    category: 'synth',
+    tags: ['strings', 'vintage', 'cinematic', 'pad'],
+    bpmHint: 108,
+    description: 'Lush slow-attack Solina-inspired analog string ensemble.',
+    defaultNote: 'C4',
+    synthParams: {
+      engine: 'synth',
+      oscType: 'sawtooth',
+      detuneCents: 18,
+      attack: 0.32,
+      decay: 0.45,
+      sustain: 0.78,
+      release: 0.75,
+      duration: 1.15,
+      cutoffHz: 2600,
+      filterEnvHz: 950,
+      resonance: 1.4
+    }
+  },
+  {
+    id: 'synth_organ_stab',
+    name: '90s Garage Organ Stab',
+    category: 'synth',
+    tags: ['organ', 'ukg', 'house', '90s', 'stab'],
+    bpmHint: 130,
+    description: 'Classic percussive M1-style UK garage and deep house organ stab.',
+    defaultNote: 'G3',
+    synthParams: {
+      engine: 'synth',
+      oscType: 'triangle',
+      fmRatio: 2.0,
+      fmIndex: 130,
+      subMix: 0.35,
+      detuneCents: 6,
+      attack: 0.004,
+      decay: 0.14,
+      sustain: 0.18,
+      release: 0.12,
+      duration: 0.22,
+      cutoffHz: 2800,
+      filterEnvHz: 1500,
+      resonance: 2.1
+    }
+  },
+  {
+    id: 'synth_fm_mallet',
+    name: 'Hollow FM Mallet',
+    category: 'synth',
+    tags: ['mallet', 'marimba', 'afrotech', 'percussive'],
+    bpmHint: 120,
+    description: 'Percussive hollow marimba mallet for rhythmic melodic ostinatos.',
+    defaultNote: 'A3',
+    synthParams: {
+      engine: 'synth',
+      oscType: 'sine',
+      fmRatio: 3.0,
+      fmIndex: 82,
+      detuneCents: 2,
+      attack: 0.003,
+      decay: 0.19,
+      sustain: 0.05,
+      release: 0.22,
+      duration: 0.24,
+      cutoffHz: 3200,
+      filterEnvHz: 900,
+      resonance: 1.0
+    }
+  },
+  {
+    id: 'synth_dream_bell_pad',
+    name: 'Dream Bell Pad',
+    category: 'synth',
+    tags: ['pad', 'bell', 'ethereal', 'dreamy', 'chords'],
+    bpmHint: 100,
+    description: 'Soft celestial bell-infused pad with silky slow decay.',
+    defaultNote: 'E3',
+    synthParams: {
+      engine: 'synth',
+      oscType: 'sine',
+      fmRatio: 2.0,
+      fmIndex: 68,
+      detuneCents: 14,
+      attack: 0.22,
+      decay: 0.55,
+      sustain: 0.65,
+      release: 0.8,
+      duration: 1.25,
+      cutoffHz: 3400,
+      filterEnvHz: 1100,
+      resonance: 1.2
+    }
+  },
+  {
+    id: 'synth_chiptune_square',
+    name: 'Arcade 8-Bit Square',
+    category: 'synth',
+    tags: ['chiptune', '8bit', 'arcade', 'retro', 'lead'],
+    bpmHint: 132,
+    description: 'Crisp nostalgic 8-bit video game square lead for retro AR drops.',
+    defaultNote: 'C5',
+    synthParams: {
+      engine: 'synth',
+      oscType: 'square',
+      detuneCents: 0,
+      attack: 0.003,
+      decay: 0.12,
+      sustain: 0.45,
+      release: 0.08,
+      duration: 0.2,
+      cutoffHz: 6500,
+      filterEnvHz: 0,
+      resonance: 1.0
+    }
+  },
+  {
+    id: 'synth_lofi_wurlitzer',
+    name: 'Dusty Lo-Fi Wurlitzer',
+    category: 'synth',
+    tags: ['keys', 'lofi', 'wurlitzer', 'warm', 'jazz'],
+    bpmHint: 86,
+    description: 'Warm vintage electric keys with mellow bark and soft attack.',
+    defaultNote: 'D3',
+    synthParams: {
+      engine: 'synth',
+      oscType: 'triangle',
+      fmRatio: 1.5,
+      fmIndex: 42,
+      detuneCents: 8,
+      attack: 0.015,
+      decay: 0.38,
+      sustain: 0.38,
+      release: 0.4,
+      duration: 0.78,
+      cutoffHz: 2100,
+      filterEnvHz: 650,
+      resonance: 1.1
+    }
+  },
+  {
+    id: 'synth_dark_choir',
+    name: 'Gothic Dark Choir',
+    category: 'synth',
+    tags: ['choir', 'gothic', 'dark', 'cinematic', 'drill'],
+    bpmHint: 140,
+    description: 'Brooding dark formant choir synth for drill & dramatic reveals.',
+    defaultNote: 'D3',
+    synthParams: {
+      engine: 'synth',
+      oscType: 'sawtooth',
+      subMix: 0.25,
+      detuneCents: 20,
+      attack: 0.28,
+      decay: 0.45,
+      sustain: 0.74,
+      release: 0.65,
+      duration: 1.1,
+      cutoffHz: 1150,
+      filterEnvHz: 800,
+      resonance: 3.6
+    }
+  },
+  {
+    id: 'synth_euro_pluck',
+    name: 'Melodic House Pluck',
+    category: 'synth',
+    tags: ['pluck', 'house', 'trance', 'melodic', 'arp'],
+    bpmHint: 126,
+    description: 'Snappy resonant melodic house & trance chord pluck.',
+    defaultNote: 'A3',
+    synthParams: {
+      engine: 'synth',
+      oscType: 'sawtooth',
+      detuneCents: 12,
+      attack: 0.004,
+      decay: 0.14,
+      sustain: 0.08,
+      release: 0.16,
+      duration: 0.2,
+      cutoffHz: 950,
+      filterEnvHz: 3200,
+      resonance: 2.6
+    }
+  },
+  {
+    id: 'synth_hyper_lead',
+    name: 'Hyper Rage Lead',
+    category: 'synth',
+    tags: ['lead', 'hyperpop', 'rage', 'bright', 'energetic'],
+    bpmHint: 148,
+    description: 'Piercing detuned hyperpop/rage lead with sharp filter bite.',
+    defaultNote: 'F4',
+    synthParams: {
+      engine: 'synth',
+      oscType: 'square',
+      subMix: 0.2,
+      detuneCents: 22,
+      attack: 0.005,
+      decay: 0.15,
+      sustain: 0.68,
+      release: 0.16,
+      duration: 0.34,
+      cutoffHz: 4200,
+      filterEnvHz: 2400,
+      resonance: 3.2
+    }
   }
 ];
 
@@ -865,6 +1975,198 @@ export const CHORD_PROGRESSIONS = [
       { index: 4, velocity: 0.78, note: 'A2', chordNotes: ['A2', 'C3', 'E3', 'G3'] },
       { index: 8, velocity: 0.82, note: 'D3', chordNotes: ['D3', 'F3', 'A3', 'C4', 'E4'] },
       { index: 12, velocity: 0.8, note: 'G2', chordNotes: ['G2', 'B2', 'F3', 'E4'] }
+    ]
+  },
+  {
+    id: 'prog_midnight_neo_soul',
+    name: 'Midnight Neo-Soul',
+    chordsLabel: 'Fm9 – Bb13 – Ebmaj9 – C7',
+    key: 'Eb',
+    scale: 'major',
+    bpmHint: 90,
+    presetId: 'synth_lofi_wurlitzer',
+    description: 'Silky late-night neo-soul voicings with lush 9th and 13th extensions.',
+    steps: [
+      { index: 0, velocity: 0.84, note: 'F3', chordNotes: ['F3', 'Ab3', 'C4', 'Eb4', 'G4'] },
+      { index: 4, velocity: 0.8, note: 'Bb2', chordNotes: ['Bb2', 'D3', 'Ab3', 'C4', 'G4'] },
+      { index: 8, velocity: 0.85, note: 'Eb3', chordNotes: ['Eb3', 'G3', 'Bb3', 'D4', 'F4'] },
+      { index: 12, velocity: 0.82, note: 'C3', chordNotes: ['C3', 'E3', 'G3', 'Bb3'] }
+    ]
+  },
+  {
+    id: 'prog_tokyo_citypop',
+    name: 'Tokyo City Pop',
+    chordsLabel: 'Fmaj7 – Em7 – Dm7 – Cmaj7',
+    key: 'C',
+    scale: 'major',
+    bpmHint: 112,
+    presetId: 'synth_warm_rhodes',
+    description: 'Nostalgic Tokyo midnight boulevard chord descent with glossy shimmer.',
+    steps: [
+      { index: 0, velocity: 0.86, note: 'F3', chordNotes: ['F3', 'A3', 'C4', 'E4'] },
+      { index: 4, velocity: 0.82, note: 'E3', chordNotes: ['E3', 'G3', 'B3', 'D4'] },
+      { index: 8, velocity: 0.82, note: 'D3', chordNotes: ['D3', 'F3', 'A3', 'C4'] },
+      { index: 12, velocity: 0.85, note: 'C3', chordNotes: ['C3', 'E3', 'G3', 'B3'] }
+    ]
+  },
+  {
+    id: 'prog_trap_dark_bell',
+    name: 'Trap Dark Bell',
+    chordsLabel: 'Cm – Ab – G – Cm',
+    key: 'C',
+    scale: 'minor',
+    bpmHint: 140,
+    presetId: 'synth_crystal_bell',
+    description: 'Haunting minor bell progression engineered for heavy 808 bounces.',
+    steps: [
+      { index: 0, velocity: 0.88, note: 'C4', chordNotes: ['C4', 'Eb4', 'G4'] },
+      { index: 6, velocity: 0.84, note: 'Ab3', chordNotes: ['Ab3', 'C4', 'Eb4'] },
+      { index: 10, velocity: 0.86, note: 'G3', chordNotes: ['G3', 'B3', 'D4'] },
+      { index: 14, velocity: 0.82, note: 'C4', chordNotes: ['C4', 'Eb4', 'G4'] }
+    ]
+  },
+  {
+    id: 'prog_afro_sunset',
+    name: 'Afro Sunset Groove',
+    chordsLabel: 'Am7 – Dm7 – G9 – Cmaj7',
+    key: 'A',
+    scale: 'minor',
+    bpmHint: 118,
+    presetId: 'synth_kalimba_pluck',
+    description: 'Sun-warmed syncopated Afro-house chords for energetic coastal scenes.',
+    steps: [
+      { index: 0, velocity: 0.85, note: 'A3', chordNotes: ['A3', 'C4', 'E4', 'G4'] },
+      { index: 4, velocity: 0.82, note: 'D3', chordNotes: ['D3', 'F3', 'A3', 'C4'] },
+      { index: 8, velocity: 0.84, note: 'G3', chordNotes: ['G3', 'B3', 'D4', 'F4', 'A4'] },
+      { index: 12, velocity: 0.82, note: 'C3', chordNotes: ['C3', 'E3', 'G3', 'B3'] }
+    ]
+  },
+  {
+    id: 'prog_berlin_techno_stab',
+    name: 'Berlin Techno Stabs',
+    chordsLabel: 'Cm7 – Ebmaj7 – Fm7 – Gm7',
+    key: 'C',
+    scale: 'minor',
+    bpmHint: 134,
+    presetId: 'synth_euro_pluck',
+    description: 'Hypnotic off-beat minor-7th warehouse stabs with cutting energy.',
+    steps: [
+      { index: 2, velocity: 0.88, note: 'C3', chordNotes: ['C3', 'Eb3', 'G3', 'Bb3'] },
+      { index: 6, velocity: 0.82, note: 'Eb3', chordNotes: ['Eb3', 'G3', 'Bb3', 'D4'] },
+      { index: 10, velocity: 0.86, note: 'F3', chordNotes: ['F3', 'Ab3', 'C4', 'Eb4'] },
+      { index: 14, velocity: 0.84, note: 'G3', chordNotes: ['G3', 'Bb3', 'D4', 'F4'] }
+    ]
+  },
+  {
+    id: 'prog_ukg_organ',
+    name: 'UK Garage Organ',
+    chordsLabel: 'Gm7 – Cm9 – Ebmaj7 – D7',
+    key: 'G',
+    scale: 'minor',
+    bpmHint: 132,
+    presetId: 'synth_organ_stab',
+    description: 'Skippy 2-step UK garage organ chord chops with classic London bounce.',
+    steps: [
+      { index: 0, velocity: 0.88, note: 'G3', chordNotes: ['G3', 'Bb3', 'D4', 'F4'] },
+      { index: 3, velocity: 0.78, note: 'C3', chordNotes: ['C3', 'Eb3', 'G3', 'Bb3', 'D4'] },
+      { index: 8, velocity: 0.86, note: 'Eb3', chordNotes: ['Eb3', 'G3', 'Bb3', 'D4'] },
+      { index: 13, velocity: 0.82, note: 'D3', chordNotes: ['D3', 'F#3', 'A3', 'C4'] }
+    ]
+  },
+  {
+    id: 'prog_celestial_maj9',
+    name: 'Celestial Maj9',
+    chordsLabel: 'Dbmaj9 – Abmaj7 – Bbm9 – Gb6',
+    key: 'Db',
+    scale: 'major',
+    bpmHint: 98,
+    presetId: 'synth_dream_bell_pad',
+    description: 'Transcendent floating major-9th harmony crafted for portal sanctuaries.',
+    steps: [
+      { index: 0, velocity: 0.84, note: 'Db3', chordNotes: ['Db3', 'F3', 'Ab3', 'C4', 'Eb4'] },
+      { index: 4, velocity: 0.8, note: 'Ab2', chordNotes: ['Ab2', 'C3', 'Eb3', 'G3'] },
+      { index: 8, velocity: 0.82, note: 'Bb2', chordNotes: ['Bb2', 'Db3', 'F3', 'Ab3', 'C4'] },
+      { index: 12, velocity: 0.8, note: 'Gb2', chordNotes: ['Gb2', 'Bb2', 'Db3', 'Eb3'] }
+    ]
+  },
+  {
+    id: 'prog_cyber_dorian',
+    name: 'Cyber Dorian',
+    chordsLabel: 'Dm9 – G13 – Bbmaj7 – A7',
+    key: 'D',
+    scale: 'dorian',
+    bpmHint: 124,
+    presetId: 'synth_neon_arp',
+    description: 'Sleek futuristic Dorian chord cycle balancing cool mystery and lift.',
+    steps: [
+      { index: 0, velocity: 0.86, note: 'D3', chordNotes: ['D3', 'F3', 'A3', 'C4', 'E4'] },
+      { index: 4, velocity: 0.84, note: 'G3', chordNotes: ['G3', 'B3', 'D4', 'F4', 'E5'] },
+      { index: 8, velocity: 0.84, note: 'Bb2', chordNotes: ['Bb2', 'D3', 'F3', 'A3'] },
+      { index: 12, velocity: 0.86, note: 'A2', chordNotes: ['A2', 'C#3', 'E3', 'G3'] }
+    ]
+  },
+  {
+    id: 'prog_lofi_rainy_jazz',
+    name: 'Rainy Loft Jazz',
+    chordsLabel: 'Em9 – A13 – Dmaj9 – Bm7',
+    key: 'D',
+    scale: 'major',
+    bpmHint: 84,
+    presetId: 'synth_lofi_wurlitzer',
+    description: 'Warm nostalgic ii–V–I–vi jazz chords made for chill rainy vibes.',
+    steps: [
+      { index: 0, velocity: 0.8, note: 'E3', chordNotes: ['E3', 'G3', 'B3', 'D4', 'F#4'] },
+      { index: 4, velocity: 0.78, note: 'A2', chordNotes: ['A2', 'C#3', 'G3', 'B3', 'F#4'] },
+      { index: 8, velocity: 0.82, note: 'D3', chordNotes: ['D3', 'F#3', 'A3', 'C#4', 'E4'] },
+      { index: 12, velocity: 0.78, note: 'B2', chordNotes: ['B2', 'D3', 'F#3', 'A3'] }
+    ]
+  },
+  {
+    id: 'prog_cinematic_epic',
+    name: 'Cinematic Epic Anthem',
+    chordsLabel: 'Cm – Ab – Eb – Bb',
+    key: 'C',
+    scale: 'minor',
+    bpmHint: 116,
+    presetId: 'synth_brass_swell',
+    description: 'Bold widescreen hero progression for dramatic 3D product showcases.',
+    steps: [
+      { index: 0, velocity: 0.9, note: 'C3', chordNotes: ['C3', 'Eb3', 'G3', 'C4'] },
+      { index: 4, velocity: 0.86, note: 'Ab2', chordNotes: ['Ab2', 'C3', 'Eb3', 'Ab3'] },
+      { index: 8, velocity: 0.88, note: 'Eb3', chordNotes: ['Eb3', 'G3', 'Bb3', 'Eb4'] },
+      { index: 12, velocity: 0.86, note: 'Bb2', chordNotes: ['Bb2', 'D3', 'F3', 'Bb3'] }
+    ]
+  },
+  {
+    id: 'prog_house_euphoria',
+    name: 'House Euphoria',
+    chordsLabel: 'Am7 – Fmaj7 – Dm9 – Em7',
+    key: 'A',
+    scale: 'minor',
+    bpmHint: 126,
+    presetId: 'synth_supersaw_chord',
+    description: 'Hands-up festival & runway club supersaw progression.',
+    steps: [
+      { index: 0, velocity: 0.86, note: 'A3', chordNotes: ['A3', 'C4', 'E4', 'G4'] },
+      { index: 4, velocity: 0.84, note: 'F3', chordNotes: ['F3', 'A3', 'C4', 'E4'] },
+      { index: 8, velocity: 0.84, note: 'D3', chordNotes: ['D3', 'F3', 'A3', 'C4', 'E4'] },
+      { index: 12, velocity: 0.82, note: 'E3', chordNotes: ['E3', 'G3', 'B3', 'D4'] }
+    ]
+  },
+  {
+    id: 'prog_gothic_cathedral',
+    name: 'Gothic Cathedral',
+    chordsLabel: 'Dm – Bb – Gm – A',
+    key: 'D',
+    scale: 'minor',
+    bpmHint: 130,
+    presetId: 'synth_dark_choir',
+    description: 'Dark monumental choir cadence with dramatic harmonic minor pull.',
+    steps: [
+      { index: 0, velocity: 0.88, note: 'D3', chordNotes: ['D3', 'F3', 'A3'] },
+      { index: 4, velocity: 0.84, note: 'Bb2', chordNotes: ['Bb2', 'D3', 'F3'] },
+      { index: 8, velocity: 0.84, note: 'G2', chordNotes: ['G2', 'Bb2', 'D3'] },
+      { index: 12, velocity: 0.88, note: 'A2', chordNotes: ['A2', 'C#3', 'E3'] }
     ]
   }
 ];
@@ -1016,6 +2318,168 @@ export const SFX_PRESETS = [
     bpmHint: 120,
     description: 'Echoing spatial sonar ping with shimmering harmonic tail.',
     synthParams: { engine: 'sfx', sfxType: 'cosmic_ping', duration: 1.1 }
+  },
+  {
+    id: 'sfx_warp_portal_exit',
+    name: 'Warp Portal Exit',
+    category: 'sfx',
+    tags: ['portal', 'exit', 'whoosh', 'warp'],
+    bpmHint: 120,
+    description: 'Dimensional deceleration sweep and sub settle for exiting AR portals.',
+    synthParams: { engine: 'sfx', sfxType: 'warp_portal_exit', duration: 1.0 }
+  },
+  {
+    id: 'sfx_crystal_chime_arp',
+    name: 'Crystal Chime Arpeggio',
+    category: 'sfx',
+    tags: ['crystal', 'chime', 'luxury', 'unlock', 'harp'],
+    bpmHint: 120,
+    description: 'Ascending pentatonic crystal harp chime ideal for luxury reveals.',
+    synthParams: { engine: 'sfx', sfxType: 'crystal_chime_arp', duration: 1.1 }
+  },
+  {
+    id: 'sfx_cyber_scan_beam',
+    name: 'Cyber Scan Beam',
+    category: 'sfx',
+    tags: ['scan', 'telemetry', 'hud', 'cyber', 'scifi'],
+    bpmHint: 120,
+    description: 'Rhythmic sweeping telemetry scanner pulse for tracking acquisition.',
+    synthParams: { engine: 'sfx', sfxType: 'cyber_scan_beam', duration: 0.7 }
+  },
+  {
+    id: 'sfx_power_down',
+    name: 'Voltage Power Down',
+    category: 'sfx',
+    tags: ['targetLost', 'power', 'shutdown', 'scifi'],
+    bpmHint: 120,
+    description: 'Smooth downward turbine voltage spin-down ideal for Target Lost.',
+    synthParams: { engine: 'sfx', sfxType: 'power_down', duration: 0.95 }
+  },
+  {
+    id: 'sfx_plasma_ignition',
+    name: 'Plasma Ignition',
+    category: 'sfx',
+    tags: ['plasma', 'fire', 'energy', 'portal', 'ignite'],
+    bpmHint: 120,
+    description: 'Crackling resonant plasma flare and energy snap for portal activation.',
+    synthParams: { engine: 'sfx', sfxType: 'plasma_ignition', duration: 0.75 }
+  },
+  {
+    id: 'sfx_metallic_clang',
+    name: 'Forged Steel Clang',
+    category: 'sfx',
+    tags: ['metal', 'sword', 'armor', 'impact', 'clang'],
+    bpmHint: 120,
+    description: 'Heavy forged steel impact with rich inharmonic metallic ring.',
+    synthParams: { engine: 'sfx', sfxType: 'metallic_clang', duration: 1.0 }
+  },
+  {
+    id: 'sfx_digital_confirm',
+    name: 'Digital Triad Confirm',
+    category: 'sfx',
+    tags: ['ui', 'confirm', 'tap', 'success'],
+    bpmHint: 120,
+    description: 'Clean ascending 3-note futuristic UI confirmation triad.',
+    synthParams: { engine: 'sfx', sfxType: 'digital_confirm', duration: 0.35 }
+  },
+  {
+    id: 'sfx_error_buzz',
+    name: 'System Error Buzz',
+    category: 'sfx',
+    tags: ['error', 'locked', 'warning', 'ui'],
+    bpmHint: 120,
+    description: 'Short dual-pulse low warning buzz for locked or invalid states.',
+    synthParams: { engine: 'sfx', sfxType: 'error_buzz', duration: 0.3 }
+  },
+  {
+    id: 'sfx_camera_shutter',
+    name: 'Camera Snapshot Shutter',
+    category: 'sfx',
+    tags: ['camera', 'photo', 'capture', 'shutter'],
+    bpmHint: 120,
+    description: 'Crisp mechanical twin-click camera shutter for AR captures.',
+    synthParams: { engine: 'sfx', sfxType: 'camera_shutter', duration: 0.14 }
+  },
+  {
+    id: 'sfx_water_droplet',
+    name: 'Liquid Water Droplet',
+    category: 'sfx',
+    tags: ['water', 'liquid', 'droplet', 'organic', 'nature'],
+    bpmHint: 120,
+    description: 'Resonant upward pitch-bubble liquid droplet plop.',
+    synthParams: { engine: 'sfx', sfxType: 'water_droplet', duration: 0.22 }
+  },
+  {
+    id: 'sfx_wind_gust',
+    name: 'Atmospheric Wind Gust',
+    category: 'sfx',
+    tags: ['wind', 'nature', 'foliage', 'whoosh', 'breeze'],
+    bpmHint: 120,
+    description: 'Wide organic atmospheric breeze gust for outdoor foliage scenes.',
+    synthParams: { engine: 'sfx', sfxType: 'wind_gust', duration: 1.4 }
+  },
+  {
+    id: 'sfx_fire_crackle',
+    name: 'Ember Fire Crackle',
+    category: 'sfx',
+    tags: ['fire', 'embers', 'spark', 'particles'],
+    bpmHint: 120,
+    description: 'Warm ember pop and spark burst pairing with fire particle bursts.',
+    synthParams: { engine: 'sfx', sfxType: 'fire_crackle', duration: 0.42 }
+  },
+  {
+    id: 'sfx_coin_collect',
+    name: 'Luxury Reward Ping',
+    category: 'sfx',
+    tags: ['reward', 'coin', 'collect', 'badge', 'unlock'],
+    bpmHint: 120,
+    description: 'Bright dual-tone luxury reward chime for collectible interactions.',
+    synthParams: { engine: 'sfx', sfxType: 'coin_collect', duration: 0.55 }
+  },
+  {
+    id: 'sfx_teleport_blink',
+    name: 'Teleport Phase Blink',
+    category: 'sfx',
+    tags: ['teleport', 'swap', 'blink', 'scifi'],
+    bpmHint: 120,
+    description: 'Instantaneous FM phase-shift blink ideal for variant swaps.',
+    synthParams: { engine: 'sfx', sfxType: 'teleport_blink', duration: 0.32 }
+  },
+  {
+    id: 'sfx_shield_activate',
+    name: 'Energy Shield Activate',
+    category: 'sfx',
+    tags: ['shield', 'aura', 'cyber', 'protect'],
+    bpmHint: 120,
+    description: 'Harmonically rich resonant energy dome activation hum.',
+    synthParams: { engine: 'sfx', sfxType: 'shield_activate', duration: 0.95 }
+  },
+  {
+    id: 'sfx_sub_thud',
+    name: 'Cinematic Sub Thud',
+    category: 'sfx',
+    tags: ['thud', 'landing', 'impact', 'sub'],
+    bpmHint: 120,
+    description: 'Ultra-tight cinematic low-end landing thud for heavy drops.',
+    synthParams: { engine: 'sfx', sfxType: 'sub_thud', duration: 0.28 }
+  },
+  {
+    id: 'sfx_starlight_twinkle',
+    name: 'Starlight Twinkle Cluster',
+    category: 'sfx',
+    tags: ['starlight', 'celestial', 'glitter', 'particles'],
+    bpmHint: 120,
+    description: 'Delicate high-altitude celestial sparkle cascade.',
+    synthParams: { engine: 'sfx', sfxType: 'starlight_twinkle', duration: 1.05 }
+  },
+  {
+    id: 'sfx_vinyl_scratch',
+    name: 'Turntable Vinyl Scratch',
+    category: 'sfx',
+    tags: ['vinyl', 'dj', 'scratch', 'hiphop', 'streetwear'],
+    bpmHint: 120,
+    description: 'Quick DJ turntable pitch-zip accent for streetwear drops.',
+    synthParams: { engine: 'sfx', sfxType: 'vinyl_scratch', duration: 0.34 }
   }
 ];
 
@@ -1521,6 +2985,629 @@ export const CADENCE_TEMPLATES = [
         presetId: 'drum_shaker',
         volume: 0.52,
         steps: stepsFromIndices([2, 6, 10, 14], 0.62)
+      }
+    ]
+  },
+  {
+    id: 'cadence_phonk_cowbell',
+    name: 'Memphis Phonk Drift',
+    bpm: 135,
+    swing: 0.04,
+    totalSteps: 16,
+    key: 'C',
+    scale: 'minor',
+    tags: ['phonk', 'cowbell', 'drift', '808', 'streetwear'],
+    description: 'Distorted 808 drive, iconic Memphis cowbell rhythm, and crisp trap hats.',
+    tracks: [
+      {
+        name: 'Distorted 808',
+        category: 'drums',
+        presetId: 'drum_808_distorted',
+        volume: 0.9,
+        steps: stepsFromIndices([
+          { index: 0, note: 'C2', velocity: 0.95 },
+          { index: 6, note: 'C2', velocity: 0.86 },
+          { index: 10, note: 'Ab1', velocity: 0.92 },
+          { index: 14, note: 'G1', velocity: 0.88 }
+        ])
+      },
+      {
+        name: 'Phonk Snare',
+        category: 'drums',
+        presetId: 'drum_trap_snare',
+        volume: 0.85,
+        steps: stepsFromIndices([4, 12], 0.92)
+      },
+      {
+        name: '808 Cowbell Riff',
+        category: 'drums',
+        presetId: 'drum_808_cowbell',
+        volume: 0.72,
+        steps: stepsFromIndices([0, 2, 5, 8, 10, 13, 15], 0.82)
+      },
+      {
+        name: 'Crispy Phonk Hats',
+        category: 'drums',
+        presetId: 'drum_crispy_hat',
+        volume: 0.58,
+        steps: stepsFromIndices([0, 2, 4, 6, 8, 10, 12, 14, 15], 0.72)
+      }
+    ]
+  },
+  {
+    id: 'cadence_amapiano_log',
+    name: 'Amapiano Log Groove',
+    bpm: 114,
+    swing: 0.16,
+    totalSteps: 16,
+    key: 'A',
+    scale: 'minor',
+    tags: ['amapiano', 'afro', 'logdrum', 'shaker', 'groove'],
+    description: 'Swung South African Amapiano shaker pocket, log-drum bounce, and congas.',
+    tracks: [
+      {
+        name: 'Soft Amapiano Kick',
+        category: 'drums',
+        presetId: 'drum_lofi_kick',
+        volume: 0.82,
+        steps: stepsFromIndices([0, 4, 8, 12], 0.86)
+      },
+      {
+        name: 'Log Drum Bounce',
+        category: 'drums',
+        presetId: 'drum_low_tom',
+        volume: 0.88,
+        steps: stepsFromIndices([0, 3, 6, 10, 13, 15], 0.88)
+      },
+      {
+        name: 'Amapiano Shaker',
+        category: 'drums',
+        presetId: 'drum_shaker',
+        volume: 0.68,
+        steps: stepsFromIndices([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], 0.64)
+      },
+      {
+        name: 'Afro Conga & Block',
+        category: 'drums',
+        presetId: 'drum_afro_conga',
+        volume: 0.65,
+        steps: stepsFromIndices([2, 7, 11, 14], 0.78)
+      }
+    ]
+  },
+  {
+    id: 'cadence_liquid_dnb',
+    name: 'Liquid Drum & Bass',
+    bpm: 172,
+    swing: 0.0,
+    totalSteps: 16,
+    key: 'F',
+    scale: 'minor',
+    tags: ['dnb', 'liquid', 'fast', 'breakbeat', 'reese'],
+    description: 'Rolling 172 BPM two-step breakbeat with shimmering rides and deep Reese sub.',
+    tracks: [
+      {
+        name: 'DnB Punch Kick',
+        category: 'drums',
+        presetId: 'drum_punch_kick',
+        volume: 0.9,
+        steps: stepsFromIndices([0, 10], 0.94)
+      },
+      {
+        name: 'Snappy DnB Snare',
+        category: 'drums',
+        presetId: 'drum_electro_snare',
+        volume: 0.86,
+        steps: stepsFromIndices([4, 12], 0.94)
+      },
+      {
+        name: 'Liquid Ride',
+        category: 'drums',
+        presetId: 'drum_ride_cymbal',
+        volume: 0.56,
+        steps: stepsFromIndices([0, 2, 4, 6, 8, 10, 12, 14], 0.68)
+      },
+      {
+        name: 'Reese Sub Line',
+        category: 'synth',
+        presetId: 'synth_reese_bass',
+        volume: 0.76,
+        steps: stepsFromIndices([
+          { index: 0, note: 'F1', velocity: 0.9 },
+          { index: 8, note: 'Db1', velocity: 0.84 },
+          { index: 12, note: 'Eb1', velocity: 0.86 }
+        ])
+      }
+    ]
+  },
+  {
+    id: 'cadence_berlin_techno',
+    name: 'Berlin Warehouse Techno',
+    bpm: 134,
+    swing: 0.04,
+    totalSteps: 16,
+    key: 'C',
+    scale: 'minor',
+    tags: ['techno', 'berlin', 'acid', 'warehouse', '4x4'],
+    description: 'Relentless warehouse 4/4 kick, offbeat hats, and squelchy 303 acid line.',
+    tracks: [
+      {
+        name: 'Berlin Kick',
+        category: 'drums',
+        presetId: 'drum_sub_techno_kick',
+        volume: 0.92,
+        steps: stepsFromIndices([0, 4, 8, 12], 0.95)
+      },
+      {
+        name: 'Offbeat Open Hat',
+        category: 'drums',
+        presetId: 'drum_open_hat',
+        volume: 0.64,
+        steps: stepsFromIndices([2, 6, 10, 14], 0.8)
+      },
+      {
+        name: 'Acid 303 Sequence',
+        category: 'synth',
+        presetId: 'synth_acid_303',
+        volume: 0.72,
+        steps: stepsFromIndices([
+          { index: 0, note: 'C2', velocity: 0.88 },
+          { index: 3, note: 'Eb2', velocity: 0.76 },
+          { index: 6, note: 'C2', velocity: 0.82 },
+          { index: 10, note: 'G2', velocity: 0.9 },
+          { index: 14, note: 'Bb1', velocity: 0.8 }
+        ])
+      },
+      {
+        name: 'Industrial Metal Tick',
+        category: 'drums',
+        presetId: 'drum_perc_tick',
+        volume: 0.56,
+        steps: stepsFromIndices([1, 7, 9, 15], 0.7)
+      }
+    ]
+  },
+  {
+    id: 'cadence_reggaeton_dembow',
+    name: 'Reggaeton Dembow',
+    bpm: 96,
+    swing: 0.06,
+    totalSteps: 16,
+    key: 'G',
+    scale: 'minor',
+    tags: ['reggaeton', 'dembow', 'latin', 'bounce'],
+    description: 'Iconic syncopated Dembow kick-and-snare bounce with warm sub pulse.',
+    tracks: [
+      {
+        name: 'Dembow Kick',
+        category: 'drums',
+        presetId: 'drum_punch_kick',
+        volume: 0.92,
+        steps: stepsFromIndices([0, 4, 8, 12], 0.95)
+      },
+      {
+        name: 'Dembow Snare',
+        category: 'drums',
+        presetId: 'drum_trap_snare',
+        volume: 0.86,
+        steps: stepsFromIndices([3, 6, 11, 14], 0.9)
+      },
+      {
+        name: 'Wood Rim Accent',
+        category: 'drums',
+        presetId: 'drum_rimshot',
+        volume: 0.68,
+        steps: stepsFromIndices([3, 11], 0.82)
+      },
+      {
+        name: 'Sub Pulse',
+        category: 'drums',
+        presetId: 'drum_808_glide_bass',
+        volume: 0.78,
+        steps: stepsFromIndices([
+          { index: 0, note: 'G1', velocity: 0.9 },
+          { index: 6, note: 'G1', velocity: 0.8 },
+          { index: 8, note: 'Eb1', velocity: 0.88 },
+          { index: 14, note: 'F1', velocity: 0.84 }
+        ])
+      }
+    ]
+  },
+  {
+    id: 'cadence_cyber_electro',
+    name: 'Cyber Electro-Funk',
+    bpm: 128,
+    swing: 0.0,
+    totalSteps: 16,
+    key: 'E',
+    scale: 'minor',
+    tags: ['electro', 'cyber', 'funk', 'retro', 'robotic'],
+    description: 'Syncopated 808 electro-funk break with cowbell hits and FM slap bass.',
+    tracks: [
+      {
+        name: 'Electro Kick',
+        category: 'drums',
+        presetId: 'drum_808_sub',
+        volume: 0.9,
+        steps: stepsFromIndices([0, 6, 10], 0.92, 'E2')
+      },
+      {
+        name: '80s Electro Snare',
+        category: 'drums',
+        presetId: 'drum_electro_snare',
+        volume: 0.85,
+        steps: stepsFromIndices([4, 12], 0.94)
+      },
+      {
+        name: 'Electro Cowbell',
+        category: 'drums',
+        presetId: 'drum_808_cowbell',
+        volume: 0.6,
+        steps: stepsFromIndices([2, 7, 14], 0.78)
+      },
+      {
+        name: 'FM Slap Bassline',
+        category: 'synth',
+        presetId: 'synth_fm_slap_bass',
+        volume: 0.76,
+        steps: stepsFromIndices([
+          { index: 0, note: 'E2', velocity: 0.9 },
+          { index: 3, note: 'G2', velocity: 0.82 },
+          { index: 6, note: 'E2', velocity: 0.84 },
+          { index: 10, note: 'B1', velocity: 0.88 },
+          { index: 14, note: 'D2', velocity: 0.82 }
+        ])
+      }
+    ]
+  },
+  {
+    id: 'cadence_future_garage',
+    name: 'Future Garage Mist',
+    bpm: 130,
+    swing: 0.26,
+    totalSteps: 16,
+    key: 'C',
+    scale: 'minor',
+    tags: ['future garage', 'burial', 'moody', 'swung', 'ambient'],
+    description: 'Moody late-night swung garage with rimshots, vinyl hats, and deep sub.',
+    tracks: [
+      {
+        name: 'Deep Garage Kick',
+        category: 'drums',
+        presetId: 'drum_lofi_kick',
+        volume: 0.88,
+        steps: stepsFromIndices([0, 10], 0.9)
+      },
+      {
+        name: 'Rimshot Pocket',
+        category: 'drums',
+        presetId: 'drum_rimshot',
+        volume: 0.8,
+        reverbSend: 0.35,
+        steps: stepsFromIndices([4, 12, { index: 14, velocity: 0.55 }], 0.85)
+      },
+      {
+        name: 'Vinyl Shuffle Hat',
+        category: 'drums',
+        presetId: 'drum_vinyl_hat',
+        volume: 0.62,
+        steps: stepsFromIndices([2, 5, 7, 10, 13, 15], 0.74)
+      },
+      {
+        name: 'Sub Glide',
+        category: 'drums',
+        presetId: 'drum_808_glide_bass',
+        volume: 0.78,
+        steps: stepsFromIndices([
+          { index: 0, note: 'C1', velocity: 0.86 },
+          { index: 8, note: 'Ab1', velocity: 0.8 }
+        ])
+      }
+    ]
+  },
+  {
+    id: 'cadence_hyperpop_rage',
+    name: 'Hyperpop Rage Drop',
+    bpm: 148,
+    swing: 0.0,
+    totalSteps: 16,
+    key: 'F',
+    scale: 'minor',
+    tags: ['hyperpop', 'rage', 'trap', 'energetic', 'festival'],
+    description: 'High-octane rage trap with distorted 808s, arena claps, and hyper lead stabs.',
+    tracks: [
+      {
+        name: 'Overdriven Kick',
+        category: 'drums',
+        presetId: 'drum_gabber_punch',
+        volume: 0.88,
+        steps: stepsFromIndices([0, 6, 10], 0.95)
+      },
+      {
+        name: 'Arena Clap',
+        category: 'drums',
+        presetId: 'drum_arena_clap',
+        volume: 0.84,
+        steps: stepsFromIndices([4, 12], 0.92)
+      },
+      {
+        name: 'Crispy Rage Hats',
+        category: 'drums',
+        presetId: 'drum_crispy_hat',
+        volume: 0.64,
+        steps: stepsFromIndices([0, 2, 3, 4, 6, 8, 10, 11, 12, 14, 15], 0.8)
+      },
+      {
+        name: 'Hyper Synth Hook',
+        category: 'synth',
+        presetId: 'synth_hyper_lead',
+        volume: 0.66,
+        steps: stepsFromIndices([
+          { index: 0, note: 'F4', velocity: 0.86 },
+          { index: 3, note: 'Ab4', velocity: 0.82 },
+          { index: 6, note: 'C5', velocity: 0.88 },
+          { index: 10, note: 'Bb4', velocity: 0.84 },
+          { index: 14, note: 'Ab4', velocity: 0.8 }
+        ])
+      }
+    ]
+  },
+  {
+    id: 'cadence_latin_house',
+    name: 'Latin House Fiesta',
+    bpm: 124,
+    swing: 0.12,
+    totalSteps: 16,
+    key: 'D',
+    scale: 'minor',
+    tags: ['latin', 'house', 'conga', 'bongo', 'summer'],
+    description: 'Sunlit Latin club groove packed with congas, bongos, and tambourine.',
+    tracks: [
+      {
+        name: 'Latin House Kick',
+        category: 'drums',
+        presetId: 'drum_punch_kick',
+        volume: 0.9,
+        steps: stepsFromIndices([0, 4, 8, 12], 0.92)
+      },
+      {
+        name: 'Tuned Conga',
+        category: 'drums',
+        presetId: 'drum_afro_conga',
+        volume: 0.78,
+        steps: stepsFromIndices([2, 6, 11, 14], 0.84)
+      },
+      {
+        name: 'High Bongo Fill',
+        category: 'drums',
+        presetId: 'drum_bongo_high',
+        volume: 0.66,
+        steps: stepsFromIndices([3, 9, 13, 15], 0.78)
+      },
+      {
+        name: 'Bright Tambourine',
+        category: 'drums',
+        presetId: 'drum_tambourine',
+        volume: 0.62,
+        steps: stepsFromIndices([2, 6, 10, 14], 0.74)
+      }
+    ]
+  },
+  {
+    id: 'cadence_industrial_ebm',
+    name: 'Cyber Runway EBM',
+    bpm: 122,
+    swing: 0.0,
+    totalSteps: 16,
+    key: 'E',
+    scale: 'phrygian',
+    tags: ['ebm', 'industrial', 'cyber', 'runway', 'dark'],
+    description: 'Dark cyberpunk runway EBM stomp with metallic clangs and rolling 16th bass.',
+    tracks: [
+      {
+        name: 'Industrial Stomp',
+        category: 'drums',
+        presetId: 'drum_industrial_stomp',
+        volume: 0.92,
+        steps: stepsFromIndices([0, 4, 8, 12], 0.95)
+      },
+      {
+        name: 'Anvil Strike',
+        category: 'drums',
+        presetId: 'drum_metal_hit',
+        volume: 0.64,
+        steps: stepsFromIndices([4, 12], 0.85)
+      },
+      {
+        name: 'EBM Saw Bass',
+        category: 'synth',
+        presetId: 'synth_sub_saw',
+        volume: 0.8,
+        steps: stepsFromIndices([
+          { index: 0, note: 'E1', velocity: 0.9 },
+          { index: 2, note: 'E2', velocity: 0.8 },
+          { index: 4, note: 'E1', velocity: 0.9 },
+          { index: 6, note: 'F2', velocity: 0.84 },
+          { index: 8, note: 'E1', velocity: 0.9 },
+          { index: 10, note: 'E2', velocity: 0.8 },
+          { index: 12, note: 'G1', velocity: 0.88 },
+          { index: 14, note: 'F1', velocity: 0.86 }
+        ])
+      }
+    ]
+  },
+  {
+    id: 'cadence_rnb_velvet',
+    name: 'Velvet R&B Slow Jam',
+    bpm: 90,
+    swing: 0.2,
+    totalSteps: 16,
+    key: 'Eb',
+    scale: 'major',
+    tags: ['rnb', 'smooth', 'velvet', 'luxury', 'slow'],
+    description: 'Smooth modern R&B pocket with muted knock, tight clap, and warm sub.',
+    tracks: [
+      {
+        name: 'Velvet Kick',
+        category: 'drums',
+        presetId: 'drum_boom_kick',
+        volume: 0.86,
+        steps: stepsFromIndices([0, 7, 10], 0.88)
+      },
+      {
+        name: 'Soft Street Clap',
+        category: 'drums',
+        presetId: 'drum_tight_clap',
+        volume: 0.78,
+        reverbSend: 0.3,
+        steps: stepsFromIndices([4, 12], 0.86)
+      },
+      {
+        name: 'Vinyl Hats',
+        category: 'drums',
+        presetId: 'drum_vinyl_hat',
+        volume: 0.56,
+        steps: stepsFromIndices([0, 2, 4, 6, 8, 10, 12, 14, 15], 0.68)
+      },
+      {
+        name: 'Warm 808 Sub',
+        category: 'drums',
+        presetId: 'drum_808_glide_bass',
+        volume: 0.74,
+        steps: stepsFromIndices([
+          { index: 0, note: 'F1', velocity: 0.84 },
+          { index: 8, note: 'Eb1', velocity: 0.82 }
+        ])
+      }
+    ]
+  },
+  {
+    id: 'cadence_breakbeat_funk',
+    name: 'Classic Breakbeat Funk',
+    bpm: 116,
+    swing: 0.15,
+    totalSteps: 16,
+    key: 'E',
+    scale: 'minor',
+    tags: ['breakbeat', 'funk', 'retro', 'groove', 'street'],
+    description: 'Punchy acoustic breakbeat with ghost snares, high toms, and funky slap bass.',
+    tracks: [
+      {
+        name: 'Acoustic Kick',
+        category: 'drums',
+        presetId: 'drum_acoustic_kick',
+        volume: 0.9,
+        steps: stepsFromIndices([0, 6, 10], 0.92)
+      },
+      {
+        name: 'Breakbeat Snare',
+        category: 'drums',
+        presetId: 'drum_lofi_snare',
+        volume: 0.86,
+        steps: stepsFromIndices([4, { index: 7, velocity: 0.5 }, 12, { index: 15, velocity: 0.55 }], 0.92)
+      },
+      {
+        name: 'Funk Closed Hat',
+        category: 'drums',
+        presetId: 'drum_closed_hat',
+        volume: 0.6,
+        steps: stepsFromIndices([0, 2, 4, 6, 8, 10, 12, 14], 0.74)
+      },
+      {
+        name: 'High Tom Accent',
+        category: 'drums',
+        presetId: 'drum_high_tom',
+        volume: 0.62,
+        steps: stepsFromIndices([13, 14], 0.78)
+      }
+    ]
+  },
+  {
+    id: 'cadence_dub_steppers',
+    name: 'Deep Dub Steppers',
+    bpm: 140,
+    swing: 0.1,
+    totalSteps: 16,
+    key: 'F',
+    scale: 'minor',
+    tags: ['dub', 'steppers', 'reggae', 'bass', 'echo'],
+    description: 'Heavy echoing dub steppers with deep wobble sub and skanking rimshot.',
+    tracks: [
+      {
+        name: 'Steppers Kick',
+        category: 'drums',
+        presetId: 'drum_808_sub',
+        volume: 0.92,
+        steps: stepsFromIndices([0, 4, 8, 12], 0.92, 'F1')
+      },
+      {
+        name: 'Dub Echo Rim',
+        category: 'drums',
+        presetId: 'drum_rimshot',
+        volume: 0.82,
+        delaySend: 0.55,
+        steps: stepsFromIndices([8], 0.92)
+      },
+      {
+        name: 'Dub Shaker',
+        category: 'drums',
+        presetId: 'drum_shaker',
+        volume: 0.6,
+        steps: stepsFromIndices([2, 6, 10, 14], 0.76)
+      },
+      {
+        name: 'Wobble Sub',
+        category: 'synth',
+        presetId: 'synth_wobble_sub',
+        volume: 0.78,
+        steps: stepsFromIndices([
+          { index: 0, note: 'F1', velocity: 0.9 },
+          { index: 6, note: 'Ab1', velocity: 0.84 },
+          { index: 12, note: 'Eb1', velocity: 0.86 }
+        ])
+      }
+    ]
+  },
+  {
+    id: 'cadence_ambient_pulse',
+    name: 'Ambient Luxury Pulse',
+    bpm: 100,
+    swing: 0.08,
+    totalSteps: 16,
+    key: 'C',
+    scale: 'minor',
+    tags: ['ambient', 'luxury', 'minimal', 'glass', 'boutique'],
+    description: 'Ultra-refined spatial heartbeat with woodblock ticks and sparkling glass plucks.',
+    tracks: [
+      {
+        name: 'Soft Heartbeat Kick',
+        category: 'drums',
+        presetId: 'drum_lofi_kick',
+        volume: 0.72,
+        steps: stepsFromIndices([0, 8], 0.78)
+      },
+      {
+        name: 'Studio Woodblock',
+        category: 'drums',
+        presetId: 'drum_woodblock',
+        volume: 0.58,
+        delaySend: 0.35,
+        steps: stepsFromIndices([3, 11, 14], 0.7)
+      },
+      {
+        name: 'Glass Pluck Motif',
+        category: 'synth',
+        presetId: 'synth_glass_pluck',
+        volume: 0.66,
+        reverbSend: 0.45,
+        delaySend: 0.3,
+        steps: stepsFromIndices([
+          { index: 0, note: 'C4', velocity: 0.8 },
+          { index: 4, note: 'G4', velocity: 0.74 },
+          { index: 6, note: 'Eb4', velocity: 0.76 },
+          { index: 10, note: 'Bb4', velocity: 0.82 },
+          { index: 14, note: 'G4', velocity: 0.72 }
+        ])
       }
     ]
   }

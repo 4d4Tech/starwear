@@ -1,16 +1,24 @@
-import { useState } from 'react';
+import { useState, useMemo } from 'react';
 import PropTypes from 'prop-types';
-import { searchSoundLibrary } from '../../audio/soundLibrary';
+import {
+  searchSoundLibrary,
+  SOUNDSCAPE_PRESETS,
+  DRUM_PRESETS,
+  SYNTH_PRESETS,
+  SFX_PRESETS,
+  CADENCE_TEMPLATES,
+  CHORD_PROGRESSIONS
+} from '../../audio/soundLibrary';
 import { uploadCustomAudioSample } from '../../audio/StemBouncer';
 
 const LIB_CATEGORIES = [
-  { id: 'cadences', label: 'Beats & Cadences' },
-  { id: 'soundscape', label: 'Soundscapes' },
-  { id: 'drums', label: 'Drums' },
-  { id: 'synth', label: 'Synths' },
-  { id: 'progressions', label: 'Chords' },
-  { id: 'sfx', label: 'Spatial SFX' },
-  { id: 'upload', label: 'Upload Sample' }
+  { id: 'cadences', label: 'Beats & Cadences', count: CADENCE_TEMPLATES.length },
+  { id: 'soundscape', label: 'Soundscapes', count: SOUNDSCAPE_PRESETS.length },
+  { id: 'drums', label: 'Drums', count: DRUM_PRESETS.length },
+  { id: 'synth', label: 'Synths', count: SYNTH_PRESETS.length },
+  { id: 'progressions', label: 'Chords', count: CHORD_PROGRESSIONS.length },
+  { id: 'sfx', label: 'Spatial SFX', count: SFX_PRESETS.length },
+  { id: 'upload', label: 'Upload Sample', count: null }
 ];
 
 export default function SoundLibraryBrowser({
@@ -26,8 +34,10 @@ export default function SoundLibraryBrowser({
   const [uploadMsg, setUploadMsg] = useState('');
   const [uploadError, setUploadError] = useState('');
 
-  const items =
-    category === 'upload' ? [] : searchSoundLibrary({ category, query });
+  const items = useMemo(
+    () => (category === 'upload' ? [] : searchSoundLibrary({ category, query })),
+    [category, query]
+  );
 
   const handleFileUpload = async (e) => {
     const file = e.target.files?.[0];
@@ -65,6 +75,7 @@ export default function SoundLibraryBrowser({
             className={`s44a-pill ${category === cat.id ? 's44a-pill--active' : ''}`}
           >
             {cat.label}
+            {cat.count !== null ? ` (${cat.count})` : ''}
           </button>
         ))}
       </div>
