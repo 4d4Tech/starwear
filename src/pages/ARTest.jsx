@@ -104,7 +104,11 @@ import {
   applyGroupStatePropertiesImmediate
 } from '../interactions';
 import ProductViewer from '../components/ProductViewer';
-import { exportCurrentSceneToArApi } from '../utils/arSceneApi';
+import {
+  exportCurrentSceneToArApi,
+  importAudioToController,
+  importAnimationsToTimeline
+} from '../utils/arSceneApi';
 import { formatFontDisplayName, buildDeterministicFontsourceTTFUrl } from '../utils/text3DHelper';
 import { GEOMETRY_DEFINITIONS, MATERIAL_PRESETS, COLOR_SWATCHES, createPrimitiveMesh, INFLATION_PROFILES, sanitizeHierarchyForGLTFExport } from '../utils/geometryHelper';
 import {
@@ -3745,6 +3749,52 @@ const ARTest = () => {
       if (normalizedData.tracking.aspectRatio !== undefined) setMarkerAspectRatio(normalizedData.tracking.aspectRatio);
     }
 
+    // 12. Studio 44 Audio Engine (v1.4.0)
+    if (normalizedData.audio?.config) {
+      const audioRes = importAudioToController(normalizedData.audio, audioControllerRef.current, {
+        mode: mode === 'append' ? 'merge' : (normalizedData.audio.mode || 'replace'),
+        currentConfig: audioConfigRef.current,
+        onConfigApplied: (cfg) => {
+          setAudioConfig(cfg);
+          audioConfigRef.current = cfg;
+        }
+      });
+      if (audioRes?.ok) {
+        setIsAudioDockOpen(true);
+      }
+    }
+
+    // 13. Declarative Animation Timeline (v1.4.0)
+    if (normalizedData.animations?.config) {
+      const targetAliases = new Map();
+      (normalizedData.shapes || []).forEach((s) => {
+        if (s?.name && s?.id) targetAliases.set(String(s.name).trim().toLowerCase(), `geometry:${s.id}`);
+      });
+      (normalizedData.text3d || []).forEach((t) => {
+        if (t?.text && t?.id) targetAliases.set(String(t.text).trim().toLowerCase(), `text3d:${t.id}`);
+      });
+      (normalizedData.lighting?.customLights || []).forEach((l) => {
+        if (l?.name && l?.id) targetAliases.set(String(l.name).trim().toLowerCase(), `light:${l.id}`);
+      });
+      (normalizedData.models || []).forEach((m) => {
+        if (m?.name && m?.id) targetAliases.set(String(m.name).trim().toLowerCase(), `customModel:${m.id}`);
+      });
+
+      const mgr = animationManagerRef.current
+        || document.querySelector?.('[ar-animation-system]')?.components?.['ar-animation-system']?.manager
+        || null;
+      if (mgr) {
+        importAnimationsToTimeline(normalizedData.animations, mgr, {
+          mode: mode === 'append' ? 'merge' : (normalizedData.animations.mode || 'replace'),
+          targetAliases,
+          bpm: normalizedData.audio?.config?.bpm || audioConfigRef.current?.bpm || null
+        });
+        setTimeout(() => {
+          document.querySelector?.('[ar-animation-system]')?.components?.['ar-animation-system']?.syncSceneTargets?.();
+        }, 350);
+      }
+    }
+
     // Automatically focus selection on primary new element so 3D Gizmo and Inspector are ready
     if (normalizedData.shapes?.length > 0) {
       selectSceneObject('geometry', normalizedData.shapes[0].id);
@@ -3764,6 +3814,48 @@ const ARTest = () => {
     setSaveSuccessMsg(`Constructed "${sceneTitle}" via AR-Test API (${mode} mode)`);
     setTimeout(() => setSaveSuccessMsg(''), 5000);
   }, [selectSceneObject]);
+
+  const handleApplyAudioApi = useCallback((audioPayload, mode = 'replace') => {
+    pushUndoSnapshotRef.current?.();
+    const res = importAudioToController(audioPayload, audioControllerRef.current, {
+      mode,
+      currentConfig: audioConfigRef.current,
+      onConfigApplied: (cfg) => {
+        setAudioConfig(cfg);
+        audioConfigRef.current = cfg;
+      }
+    });
+    if (res?.ok) {
+      setIsAudioDockOpen(true);
+      setSaveSuccessMsg(
+        `Built Studio 44 audio score "${res.stats?.projectTitle || 'Score'}" (${res.stats?.tracksLoaded || 0} tracks @ ${res.stats?.bpm || 120} BPM)`
+      );
+      setTimeout(() => setSaveSuccessMsg(''), 4500);
+    }
+    return res;
+  }, []);
+
+  const handleApplyAnimationsApi = useCallback((animationsPayload, mode = 'replace') => {
+    const mgr = animationManagerRef.current
+      || document.querySelector?.('[ar-animation-system]')?.components?.['ar-animation-system']?.manager
+      || null;
+    if (!mgr) {
+      return { ok: false, errors: ['Animation Timeline is still initializing. Please try again.'], warnings: [], stats: null };
+    }
+    pushUndoSnapshotRef.current?.();
+    document.querySelector?.('[ar-animation-system]')?.components?.['ar-animation-system']?.syncSceneTargets?.();
+    const res = importAnimationsToTimeline(animationsPayload, mgr, {
+      mode,
+      bpm: audioConfigRef.current?.bpm || null
+    });
+    if (res?.ok) {
+      setSaveSuccessMsg(
+        `Hydrated ${res.stats?.clipsLoaded || 0} timeline clip(s) (${res.stats?.matchedTargets || 0} target matched)`
+      );
+      setTimeout(() => setSaveSuccessMsg(''), 4500);
+    }
+    return res;
+  }, []);
 
   const handleExportCurrentSceneForApi = useCallback(() => {
     return exportCurrentSceneToArApi({
@@ -3824,7 +3916,8 @@ const ARTest = () => {
       markerVisible,
       markerOpacity,
       markerWidth,
-      markerAspectRatio
+      markerAspectRatio,
+      audioConfig: audioConfigRef.current
     });
   }, [
     editingTemplate,
@@ -32417,6 +32510,10 @@ const ARTest = () => {
           onClose={() => setIsArApiModalOpen(false)}
           onApplyScene={handleApplyArSceneApi}
           onExportCurrentScene={handleExportCurrentSceneForApi}
+          onApplyAudio={handleApplyAudioApi}
+          onApplyAnimations={handleApplyAnimationsApi}
+          audioController={audioControllerRef.current}
+          animationManager={animationManagerRef.current}
         />
       )}
 

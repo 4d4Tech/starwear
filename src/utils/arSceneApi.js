@@ -9,23 +9,259 @@ import * as THREE from 'three';
 import { normalizeVectorPointsList } from './inflationEngine.js';
 import {
   extractMeshTopology,
-  buildBufferGeometryFromTopology,
   pokeFace,
   expandVertexToCircle,
   moveVertices,
   extrudeFace,
   insetFace,
   deleteFace,
-  deleteVertex,
-  recomputeTopologyEdges
+  deleteVertex
 } from './geometryTopologyEngine.js';
 import { createPrimitiveThreeGeometry } from './geometryHelper.js';
+import {
+  AUDIO_SCHEMA_ID,
+  SUPPORTED_STEP_COUNTS,
+  createAudioTrack,
+  createDefaultAudioConfig,
+  createReactiveBinding,
+  normalizeAudioConfig as normalizeStudioAudioConfig
+} from '../audio/audioSchema.js';
+import { ALL_PRESETS, getPresetById } from '../audio/soundLibrary.js';
 
 // =========================================================================
 // 1. API SCHEMA SPECIFICATION CONSTANTS
 // =========================================================================
 
-export const AR_SCENE_API_VERSION = '1.3.0';
+export const AR_SCENE_API_VERSION = '1.4.0';
+
+export const VALID_AUDIO_TRACK_CATEGORIES = [
+  'soundscape',
+  'drums',
+  'bass',
+  'synth',
+  'chord',
+  'sfx'
+];
+
+export const VALID_AUDIO_BINDINGS = [
+  'mindar:targetFound (loop)',
+  'shader:pulse_uniform',
+  'particle:burst_trigger',
+  'three:PositionalAudio'
+];
+
+export const VALID_AUDIO_PRESET_IDS = ALL_PRESETS.map((p) => p.id);
+
+export const VALID_ANIMATION_EASINGS = [
+  'linear',
+  'easeInQuad',
+  'easeOutQuad',
+  'easeInOutQuad',
+  'easeOutCubic',
+  'easeInOutCubic',
+  'easeOutBack'
+];
+
+export const SAMPLE_AUDIO_API_PAYLOAD = {
+  audio: {
+    schema: 'starwear-ar-audio/v2',
+    mode: 'replace',
+    project: 'Midnight Neon Drop Score',
+    bpm: 124,
+    swing: 0.12,
+    totalSteps: 16,
+    bars: 1,
+    loop: true,
+    masterVolume: 0.85,
+    lifecycle: {
+      onTargetFound: { action: 'fadeInAndPlay', durationMs: 500 },
+      onTargetLost: { action: 'fadeOutAndPause', durationMs: 700 }
+    },
+    tracks: [
+      {
+        id: 'track_pad_01',
+        name: 'Obsidian Void Pad',
+        presetId: 'scape_obsidian_void',
+        category: 'soundscape',
+        binding: 'mindar:targetFound (loop)',
+        volume: 0.72,
+        pan: 0.0,
+        muted: false,
+        solo: false,
+        steps: [0, 8],
+        notes: ['C3', 'G3', 'B3', 'E4'],
+        effects: { reverb: 0.45, delay: 0.2, filterCutoff: 2400 }
+      },
+      {
+        id: 'track_kick_01',
+        name: '808 Sub Pulse',
+        presetId: 'drum_808_sub',
+        category: 'drums',
+        binding: 'shader:pulse_uniform',
+        volume: 0.84,
+        pan: 0.0,
+        muted: false,
+        solo: false,
+        steps: [0, 4, 8, 12],
+        effects: { reverb: 0.08, delay: 0.0, filterCutoff: 12000 }
+      },
+      {
+        id: 'track_synth_01',
+        name: 'Neon Sub Lead',
+        presetId: 'synth_sub_saw',
+        category: 'synth',
+        binding: 'mindar:targetFound (loop)',
+        volume: 0.65,
+        pan: 0.15,
+        muted: false,
+        solo: false,
+        steps: [0, 3, 6, 10, 14],
+        notes: ['C3', 'Eb3', 'G3', 'Bb3', 'G3'],
+        effects: { reverb: 0.3, delay: 0.25, filterCutoff: 3600 }
+      }
+    ],
+    sfxCues: [
+      {
+        id: 'cue_portal_open',
+        name: 'Portal Whoosh',
+        presetId: 'sfx_portal_whoosh',
+        anchorTarget: 'portal',
+        volume: 0.85,
+        spatial: true
+      }
+    ]
+  }
+};
+
+export const SAMPLE_ANIMATIONS_API_PAYLOAD = {
+  animations: {
+    mode: 'replace',
+    durationSeconds: 6.0,
+    loop: true,
+    autoplay: true,
+    bpmSync: true,
+    clips: [
+      {
+        id: 'clip_hero_reveal',
+        name: 'Hero Reveal Float',
+        target: 'Emblem Core',
+        easing: 'easeOutCubic',
+        startTime: 0.0,
+        duration: 6.0,
+        loop: true,
+        keyframes: [
+          { time: 0.0, position: [0, 0.0, 0], rotation: [0, 0, 0], scale: [0.85, 0.85, 0.85], opacity: 0.0 },
+          { time: 1.2, position: [0, 0.25, 0], rotation: [0, 180, 0], scale: [1.05, 1.05, 1.05], opacity: 1.0 },
+          { time: 3.0, position: [0, 0.35, 0], rotation: [0, 360, 0], scale: [1.0, 1.0, 1.0], opacity: 1.0 },
+          { time: 6.0, position: [0, 0.0, 0], rotation: [0, 720, 0], scale: [0.85, 0.85, 0.85], opacity: 0.0 }
+        ]
+      }
+    ]
+  }
+};
+
+export function buildGeminiAudioPrompt() {
+  const byCategory = ALL_PRESETS.reduce((acc, preset) => {
+    if (!acc[preset.category]) acc[preset.category] = [];
+    acc[preset.category].push(preset.id);
+    return acc;
+  }, {});
+  const presetSummary = Object.entries(byCategory)
+    .map(([cat, ids]) => `  - ${cat}: ${ids.join(', ')}`)
+    .join('\n');
+
+  return `You are the Studio 44 Audio Architect for Star weAR (starwear-ar-audio/v2).
+Listen to the attached audio clip OR read my sound description below, analyze its tempo (BPM), groove/swing, instrumentation, energy, and mood, and output ONLY a single valid JSON block ready to paste into the Studio 44 Audio Sequencer API.
+
+Rules:
+- Output ONLY valid JSON inside a \`\`\`json block (no extra prose).
+- Estimate BPM (50–200) and swing (0.0–0.5).
+- Build 2 to 6 layered tracks covering soundscape/pad, bass, drums/cadence, melody, and/or spatial SFX.
+- Use 16-step (or 32-step) 0-based active step arrays ("steps").
+- Include MindAR lifecycle fade durations ("onTargetFound" / "onTargetLost").
+- Keep masterVolume <= 0.9 and balance individual track volumes so nothing clips.
+- Choose presetId values strictly from the built-in Studio 44 Sound Library:
+${presetSummary}
+
+Schema:
+{
+  "audio": {
+    "schema": "starwear-ar-audio/v2",
+    "mode": "replace",
+    "project": "Descriptive Track Name",
+    "bpm": 120,
+    "swing": 0.0,
+    "totalSteps": 16,
+    "bars": 1,
+    "loop": true,
+    "masterVolume": 0.85,
+    "lifecycle": {
+      "onTargetFound": { "action": "fadeInAndPlay", "durationMs": 500 },
+      "onTargetLost": { "action": "fadeOutAndPause", "durationMs": 700 }
+    },
+    "tracks": [
+      {
+        "id": "track_1",
+        "name": "Track Name",
+        "category": "soundscape | drums | bass | synth | chord | sfx",
+        "presetId": "scape_obsidian_void",
+        "binding": "mindar:targetFound (loop) | shader:pulse_uniform | particle:burst_trigger | three:PositionalAudio",
+        "volume": 0.75,
+        "pan": 0.0,
+        "muted": false,
+        "solo": false,
+        "steps": [0, 4, 8, 12],
+        "effects": { "reverb": 0.3, "delay": 0.15, "filterCutoff": 3200 }
+      }
+    ]
+  }
+}
+
+My sound description / attached clip:
+[DESCRIBE YOUR SOUND OR ATTACH AUDIO CLIP HERE]`;
+}
+
+export const GEMINI_AUDIO_SEQUENCER_PROMPT = buildGeminiAudioPrompt();
+
+export const GEMINI_ANIMATION_TIMELINE_PROMPT = `You are the Studio 44 Motion Director for Star weAR.
+Read my animation description below and translate it into ONLY a single valid JSON block formatted for the Studio 44 Animation Timeline API.
+
+Rules:
+- Output ONLY valid JSON inside a \`\`\`json block (no extra prose).
+- Units: positions in meters [x, y, z] (+X right, +Y up, -Z forward); rotations in Euler degrees [rx, ry, rz]; scale multipliers [sx, sy, sz]; opacity 0.0–1.0.
+- Sort keyframes in ascending order by "time" (seconds).
+- Match "target" exactly to the scene object/group name I provide.
+- Use smooth easing values: "linear", "easeInQuad", "easeOutQuad", "easeInOutQuad", "easeOutCubic", "easeInOutCubic", or "easeOutBack".
+
+Schema:
+{
+  "animations": {
+    "mode": "replace",
+    "durationSeconds": 6.0,
+    "loop": true,
+    "autoplay": true,
+    "bpmSync": false,
+    "clips": [
+      {
+        "id": "clip_1",
+        "name": "Clip Name",
+        "target": "Exact Object Name",
+        "easing": "easeOutCubic",
+        "startTime": 0.0,
+        "duration": 6.0,
+        "loop": true,
+        "keyframes": [
+          { "time": 0.0, "position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1], "opacity": 1.0 },
+          { "time": 3.0, "position": [0, 0.25, 0], "rotation": [0, 180, 0], "scale": [1.05, 1.05, 1.05], "opacity": 1.0 },
+          { "time": 6.0, "position": [0, 0, 0], "rotation": [0, 360, 0], "scale": [1, 1, 1], "opacity": 1.0 }
+        ]
+      }
+    ]
+  }
+}
+
+Target object name(s) and animation description:
+[DESCRIBE YOUR MOTION & TARGET NAME(S) HERE]`;
 
 export const VALID_PRIMITIVE_TYPES = [
   'box',
@@ -1127,6 +1363,36 @@ export function validateArSceneInput(data) {
     };
   }
 
+  // 12. Studio 44 Audio Engine (v1.4.0 — starwear-ar-audio/v2)
+  normalized.audio = null;
+  if (root.audio && typeof root.audio === 'object') {
+    const audioRes = normalizeAudioConfig(root.audio);
+    if (audioRes.warnings.length > 0) warnings.push(...audioRes.warnings);
+    if (audioRes.errors.length > 0) errors.push(...audioRes.errors);
+    if (audioRes.isValid && audioRes.config) {
+      normalized.audio = {
+        mode: audioRes.mode,
+        config: audioRes.config,
+        stats: audioRes.stats
+      };
+    }
+  }
+
+  // 13. Declarative Animation Timeline (v1.4.0 — AnimationManager clips & keyframes)
+  normalized.animations = null;
+  if (root.animations && typeof root.animations === 'object') {
+    const animRes = normalizeAnimationsConfig(root.animations);
+    if (animRes.warnings.length > 0) warnings.push(...animRes.warnings);
+    if (animRes.errors.length > 0) errors.push(...animRes.errors);
+    if (animRes.isValid && animRes.config) {
+      normalized.animations = {
+        mode: animRes.mode,
+        config: animRes.config,
+        stats: animRes.stats
+      };
+    }
+  }
+
   const stats = {
     shapesCount: normalized.shapes.length,
     scatterLayersCount: normalized.scatterLayers.length,
@@ -1136,7 +1402,12 @@ export function validateArSceneInput(data) {
     hasParticles: Boolean(normalized.particles),
     hasPortal: Boolean(normalized.portal),
     hasWebsite: Boolean(normalized.website),
-    modelsCount: normalized.models.length
+    modelsCount: normalized.models.length,
+    hasAudio: Boolean(normalized.audio),
+    audioTracksCount: normalized.audio?.stats?.tracksCount || 0,
+    audioBpm: normalized.audio?.config?.bpm || null,
+    hasAnimations: Boolean(normalized.animations),
+    animationClipsCount: normalized.animations?.stats?.clipsCount || 0
   };
 
   return {
@@ -1145,6 +1416,993 @@ export function validateArSceneInput(data) {
     warnings,
     normalizedData: normalized,
     stats
+  };
+}
+
+// =========================================================================
+// 3B. STUDIO 44 AUDIO ENGINE & ANIMATION TIMELINE API (v1.4.0)
+// =========================================================================
+
+function clampNum(val, min, max, fallback) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+function snapStepCount(rawSteps, bars) {
+  const candidate = Number(rawSteps) || (Number(bars) ? Math.round(Number(bars) * 16) : 16);
+  if (SUPPORTED_STEP_COUNTS.includes(candidate)) return candidate;
+  if (candidate <= 24) return 16;
+  if (candidate <= 48) return 32;
+  return 64;
+}
+
+function mapApiAudioCategoryToEngine(rawCategory, preset) {
+  const cat = String(rawCategory || '').toLowerCase().trim();
+  if (cat === 'soundscape' || cat === 'drums' || cat === 'synth' || cat === 'sfx' || cat === 'custom') {
+    return cat;
+  }
+  if (cat === 'bass' || cat === 'chord') return 'synth';
+  if (preset?.category) return preset.category;
+  return 'synth';
+}
+
+function getFallbackPresetForCategory(engineCategory, rawCategory = '') {
+  const raw = String(rawCategory || '').toLowerCase();
+  if (raw === 'bass') return getPresetById('synth_sub_saw') || ALL_PRESETS.find((p) => p.category === 'synth');
+  if (raw === 'chord') return getPresetById('synth_warm_rhodes') || ALL_PRESETS.find((p) => p.category === 'synth');
+  return ALL_PRESETS.find((p) => p.category === engineCategory) || ALL_PRESETS[0] || null;
+}
+
+/**
+ * Normalizes and validates an `ar_scene.audio` or standalone `{ "audio": { ... } }`
+ * payload into a guaranteed-valid `starwear-ar-audio/v2` configuration.
+ */
+export function normalizeAudioConfig(rawAudio) {
+  const errors = [];
+  const warnings = [];
+
+  if (!rawAudio) {
+    return { isValid: false, errors: ['Audio payload is empty.'], warnings, mode: 'replace', config: null, stats: null };
+  }
+
+  let parsed = rawAudio;
+  if (typeof rawAudio === 'string') {
+    try {
+      parsed = parseArSceneInput(rawAudio);
+    } catch (err) {
+      return { isValid: false, errors: [err.message], warnings, mode: 'replace', config: null, stats: null };
+    }
+  }
+
+  if (!parsed || typeof parsed !== 'object') {
+    return { isValid: false, errors: ['Audio payload must be a JSON object.'], warnings, mode: 'replace', config: null, stats: null };
+  }
+
+  const root = parsed.ar_scene?.audio || parsed.audio || parsed;
+  if (!root || typeof root !== 'object') {
+    return { isValid: false, errors: ['Missing audio configuration object.'], warnings, mode: 'replace', config: null, stats: null };
+  }
+
+  const mode = String(root.mode || 'replace').toLowerCase() === 'merge' ? 'merge' : 'replace';
+
+  // Clamp BPM to engine's valid 50–200 range (spec allows 40–240; warn gently if clamped)
+  let bpm = 120;
+  if (root.bpm !== undefined) {
+    const rawBpm = Number(root.bpm);
+    if (!Number.isFinite(rawBpm)) {
+      warnings.push('Invalid BPM value; defaulted to 120 BPM.');
+    } else {
+      if (rawBpm < 50 || rawBpm > 200) {
+        warnings.push(`BPM ${rawBpm} clamped to Studio 44 supported range (50–200 BPM).`);
+      }
+      bpm = Math.round(clampNum(rawBpm, 50, 200, 120));
+    }
+  }
+
+  const swing = clampNum(root.swing, 0, 0.75, 0.08);
+  const totalSteps = snapStepCount(root.totalSteps, root.bars);
+  const masterVolume = clampNum(root.masterVolume, 0, 1.0, 0.85);
+
+  const rawTracks = Array.isArray(root.tracks) ? root.tracks : [];
+  const rawSfxCues = Array.isArray(root.sfxCues) ? root.sfxCues : [];
+
+  if (rawTracks.length === 0 && rawSfxCues.length === 0) {
+    errors.push('Audio payload must include at least one track in "tracks" or cue in "sfxCues".');
+  }
+
+  const normalizedTracks = [];
+  const reactiveBindings = Array.isArray(root.reactiveBindings)
+    ? root.reactiveBindings.map(createReactiveBinding)
+    : [];
+
+  rawTracks.forEach((t, idx) => {
+    if (!t || typeof t !== 'object') return;
+
+    // Resolve presetId against soundLibrary.js with non-fatal category fallback
+    const requestedPresetId = typeof t.presetId === 'string' ? t.presetId.trim() : '';
+    let matchedPreset = requestedPresetId ? getPresetById(requestedPresetId) : null;
+    const engineCategory = mapApiAudioCategoryToEngine(t.category, matchedPreset);
+
+    if (requestedPresetId && !matchedPreset) {
+      const fallback = getFallbackPresetForCategory(engineCategory, t.category);
+      warnings.push(
+        `Track "${t.name || idx + 1}": unknown presetId "${requestedPresetId}", fell back to "${fallback?.id || 'default'}".`
+      );
+      matchedPreset = fallback;
+    } else if (!requestedPresetId && !t.customSampleUrl) {
+      matchedPreset = getFallbackPresetForCategory(engineCategory, t.category);
+    }
+
+    // Parse steps (accepts number[] indices, object[] steps, or legacy activeSteps)
+    const rawStepInput = Array.isArray(t.steps)
+      ? t.steps
+      : (Array.isArray(t.activeSteps) ? t.activeSteps : []);
+    const trackNotes = Array.isArray(t.notes)
+      ? t.notes.filter((n) => typeof n === 'string' && n.trim()).map((n) => n.trim())
+      : [];
+    const isChordLike =
+      engineCategory === 'soundscape' ||
+      String(t.category || '').toLowerCase() === 'chord' ||
+      String(matchedPreset?.id || '').includes('pad') ||
+      String(matchedPreset?.id || '').includes('rhodes');
+
+    const stepLength = Math.floor(clampNum(t.stepLength, 4, 64, totalSteps));
+    const parsedSteps = [];
+    rawStepInput.forEach((entry, sIdx) => {
+      if (typeof entry === 'number' && Number.isFinite(entry)) {
+        const index = Math.floor(entry);
+        if (index < 0 || index >= stepLength) return;
+        const note = trackNotes.length > 0
+          ? (isChordLike ? trackNotes[0] : trackNotes[sIdx % trackNotes.length])
+          : (typeof t.note === 'string' && t.note.trim() ? t.note.trim() : 'C3');
+        parsedSteps.push({
+          index,
+          velocity: 0.85,
+          note,
+          probability: 1.0,
+          ...(isChordLike && trackNotes.length > 1 ? { chordNotes: trackNotes } : {})
+        });
+      } else if (entry && typeof entry === 'object') {
+        const index = Math.floor(Number(entry.index));
+        if (!Number.isFinite(index) || index < 0 || index >= stepLength) return;
+        const fallbackNote = trackNotes.length > 0
+          ? (isChordLike ? trackNotes[0] : trackNotes[sIdx % trackNotes.length])
+          : 'C3';
+        parsedSteps.push({
+          index,
+          velocity: clampNum(entry.velocity, 0.05, 1.0, 0.85),
+          note: typeof entry.note === 'string' && entry.note.trim() ? entry.note.trim() : fallbackNote,
+          probability: clampNum(entry.probability, 0.05, 1.0, 1.0),
+          ...(Array.isArray(entry.chordNotes) && entry.chordNotes.length > 0
+            ? { chordNotes: entry.chordNotes }
+            : (isChordLike && trackNotes.length > 1 ? { chordNotes: trackNotes } : {}))
+        });
+      }
+    });
+
+    // Map nested `effects` or flat FX properties
+    const fx = t.effects && typeof t.effects === 'object' ? t.effects : {};
+    const reverbSend = t.reverbSend !== undefined ? t.reverbSend : fx.reverb;
+    const delaySend = t.delaySend !== undefined ? t.delaySend : fx.delay;
+    const filterCutoffHz = t.filterCutoffHz !== undefined ? t.filterCutoffHz : fx.filterCutoff;
+    const filterResonance = t.filterResonance !== undefined ? t.filterResonance : fx.filterResonance;
+
+    // Parse binding (string enum from API spec OR structured object from native v2 schema)
+    let bindingObj = {};
+    let spatialObj = t.spatial && typeof t.spatial === 'object' ? { ...t.spatial } : {};
+
+    if (typeof t.binding === 'string') {
+      const bStr = t.binding.trim();
+      if (bStr === 'three:PositionalAudio') {
+        spatialObj.enabled = true;
+        if (!spatialObj.anchorTargetId) spatialObj.anchorTargetId = t.anchorTarget || 'model';
+        bindingObj = { mode: engineCategory === 'sfx' ? 'one_shot_trigger' : 'lifecycle_loop', triggerEvent: 'mindar:targetFound' };
+      } else if (bStr === 'shader:pulse_uniform') {
+        bindingObj = { mode: 'lifecycle_loop', triggerEvent: 'mindar:targetFound' };
+        reactiveBindings.push(createReactiveBinding({
+          band: engineCategory === 'drums' ? 'beatHit' : 'bass',
+          targetId: t.anchorTarget || 'model',
+          property: 'emissiveIntensity',
+          min: 0.25,
+          max: 2.2
+        }));
+      } else if (bStr === 'particle:burst_trigger') {
+        bindingObj = { mode: 'lifecycle_loop', triggerEvent: 'mindar:targetFound' };
+        reactiveBindings.push(createReactiveBinding({
+          band: 'beatHit',
+          targetId: t.anchorTarget || 'model',
+          property: 'scatterShimmer',
+          min: 0.2,
+          max: 2.5
+        }));
+      } else {
+        bindingObj = {
+          mode: engineCategory === 'sfx' ? 'one_shot_trigger' : 'lifecycle_loop',
+          triggerEvent: 'mindar:targetFound'
+        };
+      }
+    } else if (t.binding && typeof t.binding === 'object') {
+      bindingObj = t.binding;
+    }
+
+    normalizedTracks.push(createAudioTrack({
+      id: t.id,
+      name: t.name || matchedPreset?.name || `Track ${idx + 1}`,
+      category: engineCategory,
+      presetId: matchedPreset?.id || null,
+      customSampleUrl: t.customSampleUrl || null,
+      volume: clampNum(t.volume, 0, 1.0, 0.78),
+      pan: clampNum(t.pan, -1, 1, 0),
+      muted: Boolean(t.muted),
+      solo: Boolean(t.solo),
+      pitchSemitones: t.pitchSemitones ?? 0,
+      filterCutoffHz: filterCutoffHz !== undefined ? filterCutoffHz : (matchedPreset?.defaultFilterHz || 14000),
+      filterResonance: filterResonance !== undefined ? filterResonance : 1.0,
+      reverbSend: reverbSend !== undefined ? reverbSend : (engineCategory === 'soundscape' ? 0.45 : 0.15),
+      delaySend: delaySend !== undefined ? delaySend : (engineCategory === 'synth' ? 0.2 : 0.05),
+      stepLength,
+      steps: parsedSteps,
+      spatial: spatialObj,
+      binding: bindingObj
+    }));
+  });
+
+  // Translate standalone `sfxCues[]` into one-shot spatial SFX tracks
+  rawSfxCues.forEach((cue, idx) => {
+    if (!cue || typeof cue !== 'object') return;
+    const requestedPresetId = typeof cue.presetId === 'string' ? cue.presetId.trim() : '';
+    let matchedPreset = requestedPresetId ? getPresetById(requestedPresetId) : null;
+    if (requestedPresetId && !matchedPreset) {
+      matchedPreset = getFallbackPresetForCategory('sfx');
+      warnings.push(
+        `SFX Cue "${cue.name || idx + 1}": unknown presetId "${requestedPresetId}", fell back to "${matchedPreset?.id || 'sfx_portal_whoosh'}".`
+      );
+    } else if (!matchedPreset) {
+      matchedPreset = getFallbackPresetForCategory('sfx');
+    }
+
+    normalizedTracks.push(createAudioTrack({
+      id: cue.id || `cue_sfx_${idx + 1}`,
+      name: cue.name || matchedPreset?.name || `SFX Cue ${idx + 1}`,
+      category: 'sfx',
+      presetId: matchedPreset?.id || null,
+      volume: clampNum(cue.volume, 0, 1.0, 0.85),
+      pan: clampNum(cue.pan, -1, 1, 0),
+      stepLength: totalSteps,
+      steps: [],
+      spatial: {
+        enabled: cue.spatial !== false,
+        anchorTargetId: typeof cue.anchorTarget === 'string' && cue.anchorTarget.trim()
+          ? cue.anchorTarget.trim()
+          : 'portal'
+      },
+      binding: {
+        mode: 'one_shot_trigger',
+        triggerEvent: 'interaction:cue',
+        interactionCueId: cue.id || `cue_sfx_${idx + 1}`
+      }
+    }));
+  });
+
+  const normalizedConfig = normalizeStudioAudioConfig(createDefaultAudioConfig({
+    schema: AUDIO_SCHEMA_ID,
+    enabled: root.enabled !== false,
+    projectTitle: root.project || root.projectTitle || 'Studio 44 Spatial Score',
+    bpm,
+    swing,
+    loop: root.loop !== false,
+    totalSteps,
+    key: root.key || 'C',
+    scale: root.scale || 'minor',
+    masterVolume,
+    masterFx: root.masterFx || {},
+    lifecycle: root.lifecycle || {},
+    reactiveBindings,
+    tracks: normalizedTracks
+  }));
+
+  return {
+    isValid: errors.length === 0,
+    errors,
+    warnings,
+    mode,
+    config: normalizedConfig,
+    stats: {
+      tracksCount: normalizedConfig.tracks.length,
+      sfxCuesCount: rawSfxCues.length,
+      reactiveBindingsCount: normalizedConfig.reactiveBindings.length,
+      bpm: normalizedConfig.bpm,
+      totalSteps: normalizedConfig.totalSteps,
+      projectTitle: normalizedConfig.projectTitle
+    }
+  };
+}
+
+/**
+ * Hydrates `AudioEngineController` (and/or React `audioConfig` host state) from an API audio payload.
+ * Supports `replace` and `merge` track modes without disturbing scene geometry.
+ */
+export function importAudioToController(audioPayload, audioController = null, options = {}) {
+  const {
+    mode: explicitMode = null,
+    currentConfig = null,
+    onConfigApplied = null
+  } = options;
+
+  const normalized = audioPayload?.config && audioPayload?.isValid !== undefined
+    ? audioPayload
+    : normalizeAudioConfig(audioPayload);
+
+  if (!normalized.isValid || !normalized.config) {
+    return {
+      ok: false,
+      errors: normalized.errors,
+      warnings: normalized.warnings,
+      config: null,
+      stats: null
+    };
+  }
+
+  const effectiveMode = explicitMode || normalized.mode || 'replace';
+  const incoming = normalized.config;
+  let finalConfig = incoming;
+
+  if (effectiveMode === 'merge') {
+    const existingRaw = audioController?.getConfig?.()?.data || currentConfig || null;
+    if (existingRaw && typeof existingRaw === 'object') {
+      const base = normalizeStudioAudioConfig(existingRaw);
+      const existingIds = new Set((base.tracks || []).map((t) => t.id));
+      const mergedTracks = [
+        ...(base.tracks || []),
+        ...(incoming.tracks || []).map((t, idx) => {
+          const id = existingIds.has(t.id) ? `${t.id}_${Date.now().toString(36)}_${idx}` : t.id;
+          existingIds.add(id);
+          return { ...t, id };
+        })
+      ];
+      const existingReactIds = new Set((base.reactiveBindings || []).map((r) => r.id));
+      const mergedReactive = [
+        ...(base.reactiveBindings || []),
+        ...(incoming.reactiveBindings || []).filter((r) => !existingReactIds.has(r.id))
+      ];
+      finalConfig = normalizeStudioAudioConfig({
+        ...base,
+        ...incoming,
+        enabled: true,
+        tracks: mergedTracks,
+        reactiveBindings: mergedReactive
+      });
+    }
+  }
+
+  if (audioController && typeof audioController.loadConfig === 'function') {
+    const res = audioController.loadConfig(finalConfig, { notifyHost: false });
+    if (!res?.ok) {
+      return {
+        ok: false,
+        errors: [res?.error || 'AudioEngineController rejected payload.'],
+        warnings: normalized.warnings,
+        config: null,
+        stats: null
+      };
+    }
+  }
+
+  if (typeof onConfigApplied === 'function') {
+    onConfigApplied(finalConfig);
+  }
+
+  return {
+    ok: true,
+    mode: effectiveMode,
+    errors: [],
+    warnings: normalized.warnings,
+    config: finalConfig,
+    stats: {
+      tracksLoaded: incoming.tracks.length,
+      totalTracks: finalConfig.tracks.length,
+      bpm: finalConfig.bpm,
+      swing: finalConfig.swing,
+      totalSteps: finalConfig.totalSteps,
+      projectTitle: finalConfig.projectTitle
+    }
+  };
+}
+
+// =========================================================================
+// ANIMATION TIMELINE NORMALIZER & BAKED EASING HYDRATOR (v1.4.0)
+// =========================================================================
+
+const EASING_FUNCTIONS = {
+  linear: (t) => t,
+  easeInQuad: (t) => t * t,
+  easeOutQuad: (t) => 1 - (1 - t) * (1 - t),
+  easeInOutQuad: (t) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2),
+  easeOutCubic: (t) => 1 - Math.pow(1 - t, 3),
+  easeInOutCubic: (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2),
+  easeOutBack: (t) => {
+    const c1 = 1.70158;
+    const c3 = c1 + 1;
+    return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+  }
+};
+
+function parseVec3Tuple(val) {
+  if (Array.isArray(val) && val.length >= 3) {
+    const x = Number(val[0]);
+    const y = Number(val[1]);
+    const z = Number(val[2]);
+    if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
+      return [x, y, z];
+    }
+  } else if (val && typeof val === 'object') {
+    const x = Number(val.x);
+    const y = Number(val.y);
+    const z = Number(val.z);
+    if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
+      return [x, y, z];
+    }
+  }
+  return null;
+}
+
+/**
+ * Normalizes and validates an `ar_scene.animations` or standalone `{ "animations": { ... } }` payload.
+ */
+export function normalizeAnimationsConfig(rawAnimations) {
+  const errors = [];
+  const warnings = [];
+
+  if (!rawAnimations) {
+    return { isValid: false, errors: ['Animations payload is empty.'], warnings, mode: 'replace', config: null, stats: null };
+  }
+
+  let parsed = rawAnimations;
+  if (typeof rawAnimations === 'string') {
+    try {
+      parsed = parseArSceneInput(rawAnimations);
+    } catch (err) {
+      return { isValid: false, errors: [err.message], warnings, mode: 'replace', config: null, stats: null };
+    }
+  }
+
+  if (!parsed || typeof parsed !== 'object') {
+    return { isValid: false, errors: ['Animations payload must be a JSON object.'], warnings, mode: 'replace', config: null, stats: null };
+  }
+
+  const root = parsed.ar_scene?.animations || parsed.animations || parsed;
+  if (!root || typeof root !== 'object') {
+    return { isValid: false, errors: ['Missing animations configuration object.'], warnings, mode: 'replace', config: null, stats: null };
+  }
+
+  const mode = String(root.mode || 'replace').toLowerCase() === 'merge' ? 'merge' : 'replace';
+  const rawClips = Array.isArray(root.clips) ? root.clips : [];
+
+  if (rawClips.length === 0) {
+    errors.push('Animations payload must contain at least one clip in "clips".');
+  }
+
+  let maxClipEnd = 0;
+  let totalKeyframes = 0;
+  const normalizedClips = [];
+
+  rawClips.forEach((clip, idx) => {
+    if (!clip || typeof clip !== 'object') return;
+    const target = typeof clip.target === 'string' && clip.target.trim() ? clip.target.trim() : '';
+    if (!target) {
+      errors.push(`Clip ${idx + 1} ("${clip.name || 'unnamed'}") is missing a "target" name.`);
+      return;
+    }
+
+    const rawEasing = typeof clip.easing === 'string' ? clip.easing.trim() : 'easeOutCubic';
+    let easing = rawEasing;
+    if (!VALID_ANIMATION_EASINGS.includes(easing)) {
+      warnings.push(`Clip "${clip.name || target}": unknown easing "${rawEasing}", defaulted to "easeOutCubic".`);
+      easing = 'easeOutCubic';
+    }
+
+    const startTime = Math.max(0, Number(clip.startTime) || 0);
+    const rawKfs = Array.isArray(clip.keyframes) ? clip.keyframes : [];
+    if (rawKfs.length === 0) {
+      warnings.push(`Clip "${clip.name || target}" has no keyframes and was skipped.`);
+      return;
+    }
+
+    const keyframes = rawKfs
+      .map((kf) => {
+        if (!kf || typeof kf !== 'object') return null;
+        const time = Math.max(0, Number(kf.time));
+        if (!Number.isFinite(time)) return null;
+        const position = parseVec3Tuple(kf.position);
+        const rotation = parseVec3Tuple(kf.rotation);
+        const scale = parseVec3Tuple(kf.scale);
+        const opacity = kf.opacity !== undefined && Number.isFinite(Number(kf.opacity))
+          ? clampNum(kf.opacity, 0, 1, 1)
+          : null;
+        if (!position && !rotation && !scale && opacity === null) return null;
+        return {
+          time: Number(time.toFixed(4)),
+          ...(position ? { position } : {}),
+          ...(rotation ? { rotation } : {}),
+          ...(scale ? { scale } : {}),
+          ...(opacity !== null ? { opacity } : {})
+        };
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.time - b.time);
+
+    if (keyframes.length === 0) {
+      warnings.push(`Clip "${clip.name || target}" had no valid keyframe values and was skipped.`);
+      return;
+    }
+
+    const lastKfTime = keyframes[keyframes.length - 1].time;
+    const duration = Math.max(
+      0.1,
+      Number.isFinite(Number(clip.duration)) && Number(clip.duration) > 0
+        ? Number(clip.duration)
+        : Math.max(lastKfTime, 1.0)
+    );
+    maxClipEnd = Math.max(maxClipEnd, startTime + duration, startTime + lastKfTime);
+    totalKeyframes += keyframes.length;
+
+    normalizedClips.push({
+      id: typeof clip.id === 'string' && clip.id.trim()
+        ? clip.id.trim()
+        : `clip_api_${Date.now().toString(36)}_${idx}`,
+      name: typeof clip.name === 'string' && clip.name.trim() ? clip.name.trim() : `${target} Motion`,
+      target,
+      easing,
+      startTime,
+      duration,
+      loop: clip.loop !== undefined ? Boolean(clip.loop) : root.loop !== false,
+      keyframes
+    });
+  });
+
+  if (rawClips.length > 0 && normalizedClips.length === 0 && errors.length === 0) {
+    errors.push('No valid animation clips could be parsed.');
+  }
+
+  const durationSeconds = clampNum(
+    root.durationSeconds,
+    0.1,
+    300,
+    Math.max(maxClipEnd, 4.0)
+  );
+
+  const normalizedConfig = {
+    mode,
+    durationSeconds: Number(Math.max(durationSeconds, maxClipEnd || 0.1).toFixed(3)),
+    loop: root.loop !== false,
+    autoplay: root.autoplay !== false,
+    bpmSync: Boolean(root.bpmSync),
+    clips: normalizedClips
+  };
+
+  return {
+    isValid: errors.length === 0,
+    errors,
+    warnings,
+    mode,
+    config: normalizedConfig,
+    stats: {
+      clipsCount: normalizedClips.length,
+      keyframesCount: totalKeyframes,
+      durationSeconds: normalizedConfig.durationSeconds,
+      targets: [...new Set(normalizedClips.map((c) => c.target))]
+    }
+  };
+}
+
+/**
+ * Samples a clip's keyframes into Three.js KeyframeTracks with baked easing sub-samples
+ * and Euler-unwrapped quaternion steps (so 0° -> 360° -> 720° spins reliably without SLERP collapse).
+ */
+function buildBakedTracksForApiClip(clip, T) {
+  const easeFn = EASING_FUNCTIONS[clip.easing] || EASING_FUNCTIONS.easeOutCubic;
+  const isLinear = clip.easing === 'linear';
+  const SUB_STEPS = isLinear ? 1 : 8;
+  const tracks = [];
+
+  // 1. Vector tracks (position, scale)
+  ['position', 'scale'].forEach((prop) => {
+    const pts = clip.keyframes.filter((k) => Array.isArray(k[prop]));
+    if (pts.length === 0) return;
+    const times = [];
+    const values = [];
+
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i];
+      if (i === pts.length - 1) {
+        times.push(a.time);
+        values.push(a[prop][0], a[prop][1], a[prop][2]);
+        break;
+      }
+      const b = pts[i + 1];
+      const dt = b.time - a.time;
+      const steps = dt <= 1e-4 ? 1 : SUB_STEPS;
+      for (let s = 0; s < steps; s++) {
+        const u = s / steps;
+        const e = easeFn(u);
+        times.push(Number((a.time + dt * u).toFixed(4)));
+        values.push(
+          a[prop][0] + (b[prop][0] - a[prop][0]) * e,
+          a[prop][1] + (b[prop][1] - a[prop][1]) * e,
+          a[prop][2] + (b[prop][2] - a[prop][2]) * e
+        );
+      }
+    }
+
+    tracks.push(
+      new T.VectorKeyframeTrack(
+        `.${prop}`,
+        new Float32Array(times),
+        new Float32Array(values),
+        T.InterpolateLinear
+      )
+    );
+  });
+
+  // 2. Rotation (Euler degrees -> subdivided baked QuaternionKeyframeTrack with hemisphere continuity)
+  const rotPts = clip.keyframes.filter((k) => Array.isArray(k.rotation));
+  if (rotPts.length > 0) {
+    const times = [];
+    const values = [];
+    const euler = new T.Euler(0, 0, 0, 'YXZ');
+    const quat = new T.Quaternion();
+    const DEG2RAD = Math.PI / 180;
+
+    const pushQuat = (tSec, rxDeg, ryDeg, rzDeg) => {
+      euler.set(rxDeg * DEG2RAD, ryDeg * DEG2RAD, rzDeg * DEG2RAD, 'YXZ');
+      quat.setFromEuler(euler).normalize();
+      if (values.length >= 4) {
+        const off = values.length - 4;
+        const dot =
+          values[off] * quat.x +
+          values[off + 1] * quat.y +
+          values[off + 2] * quat.z +
+          values[off + 3] * quat.w;
+        if (dot < 0) quat.set(-quat.x, -quat.y, -quat.z, -quat.w);
+      }
+      times.push(Number(tSec.toFixed(4)));
+      values.push(quat.x, quat.y, quat.z, quat.w);
+    };
+
+    for (let i = 0; i < rotPts.length; i++) {
+      const a = rotPts[i];
+      if (i === rotPts.length - 1) {
+        pushQuat(a.time, a.rotation[0], a.rotation[1], a.rotation[2]);
+        break;
+      }
+      const b = rotPts[i + 1];
+      const dt = b.time - a.time;
+      const maxDegDelta = Math.max(
+        Math.abs(b.rotation[0] - a.rotation[0]),
+        Math.abs(b.rotation[1] - a.rotation[1]),
+        Math.abs(b.rotation[2] - a.rotation[2])
+      );
+      const minRotSub = Math.max(1, Math.ceil(maxDegDelta / 45));
+      const steps = dt <= 1e-4 ? 1 : Math.max(SUB_STEPS, minRotSub);
+
+      for (let s = 0; s < steps; s++) {
+        const u = s / steps;
+        const e = easeFn(u);
+        pushQuat(
+          a.time + dt * u,
+          a.rotation[0] + (b.rotation[0] - a.rotation[0]) * e,
+          a.rotation[1] + (b.rotation[1] - a.rotation[1]) * e,
+          a.rotation[2] + (b.rotation[2] - a.rotation[2]) * e
+        );
+      }
+    }
+
+    tracks.push(
+      new T.QuaternionKeyframeTrack(
+        '.quaternion',
+        new Float32Array(times),
+        new Float32Array(values),
+        T.InterpolateLinear
+      )
+    );
+  }
+
+  // 3. Opacity -> `.material.opacity`
+  const opPts = clip.keyframes.filter((k) => typeof k.opacity === 'number');
+  if (opPts.length > 0) {
+    const times = [];
+    const values = [];
+    for (let i = 0; i < opPts.length; i++) {
+      const a = opPts[i];
+      if (i === opPts.length - 1) {
+        times.push(a.time);
+        values.push(clampNum(a.opacity, 0, 1, 1));
+        break;
+      }
+      const b = opPts[i + 1];
+      const dt = b.time - a.time;
+      const steps = dt <= 1e-4 ? 1 : SUB_STEPS;
+      for (let s = 0; s < steps; s++) {
+        const u = s / steps;
+        const e = easeFn(u);
+        times.push(Number((a.time + dt * u).toFixed(4)));
+        values.push(clampNum(a.opacity + (b.opacity - a.opacity) * e, 0, 1, 1));
+      }
+    }
+    tracks.push(
+      new T.NumberKeyframeTrack(
+        '.material.opacity',
+        new Float32Array(times),
+        new Float32Array(values),
+        T.InterpolateLinear
+      )
+    );
+  }
+
+  return tracks;
+}
+
+function resolveAnimationTargetKey(rawTargetName, animationManager, targetAliases = null) {
+  const clean = String(rawTargetName || '').trim();
+  const lower = clean.toLowerCase();
+  if (!clean) return null;
+
+  // 1. Direct alias map (used during full-scene imports for newly created shapes/texts/lights)
+  if (targetAliases) {
+    if (targetAliases instanceof Map) {
+      if (targetAliases.has(clean)) return targetAliases.get(clean);
+      if (targetAliases.has(lower)) return targetAliases.get(lower);
+    } else if (typeof targetAliases === 'object') {
+      if (targetAliases[clean]) return targetAliases[clean];
+      if (targetAliases[lower]) return targetAliases[lower];
+    }
+  }
+
+  if (!animationManager?.targets) return null;
+
+  // 2. Exact targetKey match
+  if (animationManager.targets.has(clean)) return clean;
+
+  // 3. Common scene aliases
+  if (['model', 'primary', 'primary model', 'root', 'hero'].includes(lower) && animationManager.targets.has('model')) {
+    return 'model';
+  }
+  if (['portal', 'ar portal'].includes(lower) && animationManager.targets.has('portal')) {
+    return 'portal';
+  }
+  if (['particles', 'particle system'].includes(lower) && animationManager.targets.has('particles')) {
+    return 'particles';
+  }
+
+  // 4. Case-insensitive display name / Three.js object name / userData.name match
+  for (const [key, entry] of animationManager.targets.entries()) {
+    const names = [
+      entry?.name,
+      entry?.object?.name,
+      entry?.object?.userData?.name,
+      entry?.object?.userData?.text
+    ]
+      .filter((n) => typeof n === 'string' && n.trim())
+      .map((n) => n.trim().toLowerCase());
+    if (names.includes(lower)) return key;
+  }
+
+  return null;
+}
+
+/**
+ * Hydrates `AnimationManager` directly from an `ar_scene.animations` or standalone `{ "animations": ... }` payload.
+ * Uses baked easing sub-samples + Euler-unwrapped quaternion steps and supports both mounted targets
+ * and pending targets created in the same full-scene import.
+ */
+export function importAnimationsToTimeline(animationsPayload, animationManager, options = {}) {
+  const {
+    mode: explicitMode = null,
+    targetAliases = null,
+    bpm = null
+  } = options;
+
+  if (!animationManager) {
+    return {
+      ok: false,
+      errors: ['AnimationManager is not initialized yet.'],
+      warnings: [],
+      stats: null
+    };
+  }
+
+  const normalized = animationsPayload?.config && animationsPayload?.isValid !== undefined
+    ? animationsPayload
+    : normalizeAnimationsConfig(animationsPayload);
+
+  if (!normalized.isValid || !normalized.config) {
+    return {
+      ok: false,
+      errors: normalized.errors,
+      warnings: normalized.warnings,
+      stats: null
+    };
+  }
+
+  const effectiveMode = explicitMode || normalized.mode || 'replace';
+  const cfg = normalized.config;
+  const warnings = [...normalized.warnings];
+  const T = animationManager.THREE_LIB || THREE;
+
+  let timelineDuration = cfg.durationSeconds;
+  if (cfg.bpmSync && Number.isFinite(Number(bpm)) && Number(bpm) > 0) {
+    const barSec = (60 / Number(bpm)) * 4;
+    const bars = Math.max(1, Math.round(timelineDuration / barSec));
+    timelineDuration = Number((bars * barSec).toFixed(3));
+  }
+
+  animationManager.duration = effectiveMode === 'merge'
+    ? Math.max(Number(animationManager.duration) || 0, timelineDuration)
+    : timelineDuration;
+  animationManager.loopMode = cfg.loop ? 'repeat' : 'once';
+  animationManager.autoPlayOnMarker = Boolean(cfg.autoplay);
+
+  // In replace mode, clear existing custom clips (preserving embedded GLTF clips)
+  if (effectiveMode === 'replace') {
+    animationManager.pendingConfigs?.clear?.();
+    animationManager.targets?.forEach((entry) => {
+      try { entry.mixer?.stopAllAction?.(); } catch { /* ignore */ }
+      entry.clips.forEach((rec) => {
+        if (!rec.isEmbedded) {
+          try {
+            if (rec.action) {
+              rec.action.stop();
+              entry.mixer?.uncacheAction?.(rec._runtimeClip || rec.clip, entry.object);
+            }
+            if (rec._runtimeClip && rec._runtimeClip !== rec.clip) {
+              entry.mixer?.uncacheClip?.(rec._runtimeClip);
+            }
+            if (rec.clip) {
+              entry.mixer?.uncacheClip?.(rec.clip);
+            }
+          } catch { /* ignore */ }
+        }
+      });
+      entry.clips = entry.clips.filter((c) => c.isEmbedded);
+      entry.activeClipId = entry.clips[0]?.id || null;
+    });
+    animationManager.timelineTargetKeys?.clear?.();
+  }
+
+  let matchedCount = 0;
+  let pendingCount = 0;
+  const unmatchedTargets = [];
+
+  cfg.clips.forEach((clipSpec) => {
+    const targetKey = resolveAnimationTargetKey(clipSpec.target, animationManager, targetAliases);
+    if (!targetKey) {
+      unmatchedTargets.push(clipSpec.target);
+      warnings.push(`Target "${clipSpec.target}" was not found in the active scene.`);
+      return;
+    }
+
+    const rawTracks = buildBakedTracksForApiClip(clipSpec, T);
+    if (rawTracks.length === 0) {
+      warnings.push(`Clip "${clipSpec.name}" produced no animatable tracks.`);
+      return;
+    }
+
+    const clipDur = Math.max(0.1, Number(clipSpec.duration) || timelineDuration);
+    const entry = animationManager.targets?.get?.(targetKey);
+
+    if (entry) {
+      // Resolve opacity track names against target mesh/material and enable transparency
+      const resolvedTracks = rawTracks.map((tr) => {
+        if (tr.name === '.material.opacity') {
+          const mesh = entry.object?.isMesh ? entry.object : entry.firstMaterialMesh;
+          const mats = mesh?.material ? (Array.isArray(mesh.material) ? mesh.material : [mesh.material]) : [];
+          mats.forEach((m) => { if (m) m.transparent = true; });
+          const resolvedName = typeof animationManager._resolveTrackName === 'function'
+            ? animationManager._resolveTrackName(entry, 'material.opacity')
+            : '.material.opacity';
+          if (resolvedName !== tr.name) {
+            return new T.NumberKeyframeTrack(resolvedName, tr.times, tr.values, tr.getInterpolation());
+          }
+        }
+        return tr;
+      });
+
+      const threeClip = new T.AnimationClip(clipSpec.name, clipDur, resolvedTracks);
+      const rec = {
+        id: clipSpec.id,
+        name: clipSpec.name,
+        isEmbedded: false,
+        customDurationLocked: true,
+        clip: threeClip,
+        duration: clipDur,
+        loopMode: clipSpec.loop ? 'repeat' : 'once',
+        clampWhenFinished: true,
+        timeScale: 1.0,
+        weight: 1.0,
+        blendMode: 'normal',
+        enabled: true,
+        boneMask: 'all',
+        trackEasing: {},
+        startOffset: Number(clipSpec.startTime) || 0,
+        endTime: null,
+        fadeIn: 0,
+        fadeOut: 0,
+        mutedTracks: {},
+        soloTracks: {},
+        action: null
+      };
+
+      const existingIdx = entry.clips.findIndex((c) => c.id === rec.id);
+      if (existingIdx !== -1) entry.clips[existingIdx] = rec;
+      else entry.clips.push(rec);
+
+      entry.activeClipId = rec.id;
+      animationManager.timelineTargetKeys?.add?.(targetKey);
+      animationManager._syncTargetActions?.(entry);
+      animationManager._evaluateTargetAtTime?.(entry, animationManager.currentTime || 0);
+      matchedCount += 1;
+    } else if (animationManager.pendingConfigs) {
+      // Queue for newly created targets that will register right after React/A-Frame mounts them
+      const threeClip = new T.AnimationClip(clipSpec.name, clipDur, rawTracks);
+      const existingPending = animationManager.pendingConfigs.get(targetKey) || {
+        activeClipId: null,
+        animateFromOrigin: false,
+        clips: []
+      };
+      const savedClip = {
+        id: clipSpec.id,
+        name: clipSpec.name,
+        isEmbedded: false,
+        customDurationLocked: true,
+        duration: clipDur,
+        loopMode: clipSpec.loop ? 'repeat' : 'once',
+        clampWhenFinished: true,
+        timeScale: 1.0,
+        weight: 1.0,
+        blendMode: 'normal',
+        enabled: true,
+        boneMask: 'all',
+        trackEasing: {},
+        startOffset: Number(clipSpec.startTime) || 0,
+        endTime: null,
+        fadeIn: 0,
+        fadeOut: 0,
+        mutedTracks: {},
+        soloTracks: {},
+        clipJSON: threeClip.toJSON()
+      };
+      existingPending.clips = [
+        ...existingPending.clips.filter((c) => c.id !== savedClip.id),
+        savedClip
+      ];
+      existingPending.activeClipId = savedClip.id;
+      animationManager.pendingConfigs.set(targetKey, existingPending);
+      animationManager.timelineTargetKeys?.add?.(targetKey);
+      pendingCount += 1;
+    }
+  });
+
+  if (typeof animationManager._notify === 'function') {
+    animationManager._notify(true);
+  }
+  if (cfg.autoplay && matchedCount > 0 && typeof animationManager.play === 'function') {
+    animationManager.seek?.(0);
+    animationManager.play();
+  }
+
+  return {
+    ok: true,
+    mode: effectiveMode,
+    errors: [],
+    warnings,
+    stats: {
+      clipsLoaded: matchedCount + pendingCount,
+      matchedTargets: matchedCount,
+      pendingTargets: pendingCount,
+      unmatchedTargets,
+      durationSeconds: timelineDuration
+    }
   };
 }
 
@@ -1345,7 +2603,48 @@ export function exportCurrentSceneToArApi(state) {
         opacity: state.markerOpacity ?? 0.85,
         width: state.markerWidth ?? 1.0,
         aspectRatio: state.markerAspectRatio ?? 1.0
-      }
+      },
+      audio: state.audioConfig && state.audioConfig.enabled && Array.isArray(state.audioConfig.tracks) && state.audioConfig.tracks.length > 0
+        ? {
+            schema: AUDIO_SCHEMA_ID,
+            mode: 'replace',
+            project: state.audioConfig.projectTitle || 'Studio 44 Spatial Score',
+            bpm: state.audioConfig.bpm ?? 124,
+            swing: state.audioConfig.swing ?? 0.08,
+            totalSteps: state.audioConfig.totalSteps ?? 16,
+            bars: Math.max(1, Math.round((state.audioConfig.totalSteps ?? 16) / 16)),
+            loop: state.audioConfig.loop !== false,
+            masterVolume: state.audioConfig.masterVolume ?? 0.85,
+            lifecycle: state.audioConfig.lifecycle || {
+              onTargetFound: { action: 'fadeInAndPlay', durationMs: 600 },
+              onTargetLost: { action: 'fadeOutAndPause', durationMs: 800 }
+            },
+            tracks: state.audioConfig.tracks.map((t) => ({
+              id: t.id,
+              name: t.name,
+              presetId: t.presetId,
+              category: t.category,
+              binding: t.spatial?.enabled ? 'three:PositionalAudio' : 'mindar:targetFound (loop)',
+              volume: t.volume,
+              pan: t.pan,
+              muted: Boolean(t.muted),
+              solo: Boolean(t.solo),
+              steps: (t.steps || []).map((s) => ({
+                index: s.index,
+                velocity: s.velocity,
+                note: s.note,
+                probability: s.probability,
+                ...(Array.isArray(s.chordNotes) && s.chordNotes.length > 0 ? { chordNotes: s.chordNotes } : {})
+              })),
+              effects: {
+                reverb: t.reverbSend ?? 0.15,
+                delay: t.delaySend ?? 0.05,
+                filterCutoff: t.filterCutoffHz ?? 14000
+              }
+            }))
+          }
+        : null,
+      animations: state.animationsExport || null
     }
   };
 }

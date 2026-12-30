@@ -1,5 +1,6 @@
+/* eslint-disable react/no-unescaped-entities */
 // src/pages/AdminArApiDocs.jsx
-import React, { useState, useMemo } from 'react';
+import { useState, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import {
   BUILTIN_API_PRESETS,
@@ -12,8 +13,17 @@ import {
   VALID_PORTAL_PRESETS,
   VALID_SCENE_ENV_PRESETS,
   VALID_PROCEDURAL_PATTERNS,
-  VALID_SCATTER_DISTRIBUTIONS
+  VALID_SCATTER_DISTRIBUTIONS,
+  VALID_AUDIO_TRACK_CATEGORIES,
+  VALID_AUDIO_BINDINGS,
+  VALID_AUDIO_PRESET_IDS,
+  VALID_ANIMATION_EASINGS,
+  SAMPLE_AUDIO_API_PAYLOAD,
+  SAMPLE_ANIMATIONS_API_PAYLOAD,
+  GEMINI_AUDIO_SEQUENCER_PROMPT,
+  GEMINI_ANIMATION_TIMELINE_PROMPT
 } from '../utils/arSceneApi';
+import { ALL_PRESETS, CADENCE_TEMPLATES, CHORD_PROGRESSIONS } from '../audio/soundLibrary';
 
 export default function AdminArApiDocs() {
   const [copiedSection, setCopiedSection] = useState('');
@@ -32,7 +42,7 @@ export default function AdminArApiDocs() {
   // ---------------------------------------------------------------------------
   const GEMINI_SYSTEM_PROMPT = `### ROLE & MISSION
 You are the Lead 3D Spatial Computing Architect and Vision Reconstruction AI for Star weAR's WebAR engine ("AR-Test").
-Your mission is to look at any 2D photograph, illustration, logo, or concept art (e.g., a tree, vehicle, chair, statue, sneaker, emblem, building, or fantasy environment), analyze its visual geometry, materials, and lighting, and translate it into an executable 3D AR Scene specification strictly formatted in AR-Test API JSON (v1.3.0).
+Your mission is to look at any 2D photograph, illustration, logo, or concept art (e.g., a tree, vehicle, chair, statue, sneaker, emblem, building, or fantasy environment), analyze its visual geometry, materials, and lighting, and translate it into an executable 3D AR Scene specification strictly formatted in AR-Test API JSON (v1.4.0).
 
 ---
 
@@ -207,19 +217,15 @@ When humans look at an image, they see continuous surfaces. In 3D AR:
 - Particle Presets (particles.preset):
   ["cosmic-stardust", "mystic-fireflies", "amber-embers", "cyber-matrix", "cherry-blossom", "winter-snowfall", "golden-sparkles", "toxic-spores", "deep-ocean", "electric-storm"]
 - Portal Presets (portal.preset):
-  ["cosmic-nebula", "cyber-grid", "emerald-forest", "sunset-horizon", "deep-ocean", "quantum-void"]
-- Scatter Distributions (scatterLayers[].distribution):
-  ["random", "grid", "hex-grid"]
-- Scatter Prototypes (scatterLayers[].prototype):
-  ["leaf", "grass", "flower", "clover", "pine", "pebble", "crystal", "box", "sphere", "cone", "cylinder"]
-- Font Families (text3d[].fontFamily):
-  ["helvetiker_bold", "helvetiker_regular", "optimer_bold", "optimer_regular", "gentilis_bold", "gentilis_regular", "droid_sans_bold", "droid_sans_regular", "droid_serif_bold", "droid_serif_regular"]
-- Light Types (lighting.customLights[].type):
-  ["point", "spot", "directional", "hemisphere"]
-- Particle Presets (particles.preset):
-  ["cosmic-stardust", "mystic-fireflies", "amber-embers", "cyber-matrix", "cherry-blossom", "winter-snowfall", "golden-sparkles", "toxic-spores", "deep-ocean", "electric-storm"]
-- Portal Presets (portal.preset):
-  ["cosmic-nebula", "cyber-grid", "emerald-forest", "sunset-horizon", "deep-ocean", "quantum-void"]
+  ["cosmic-nebula", "cyber-matrix", "virtual-window", "luxury-gallery", "stargate-ring", "inferno-rift", "aurora-sanctuary", "synthwave-arcade"]
+- Audio Track Categories (audio.tracks[].category):
+  ["soundscape", "drums", "bass", "synth", "chord", "sfx"]
+- Audio Bindings (audio.tracks[].binding):
+  ["mindar:targetFound (loop)", "shader:pulse_uniform", "particle:burst_trigger", "three:PositionalAudio"]
+- Audio Presets (audio.tracks[].presetId):
+  [${VALID_AUDIO_PRESET_IDS.map((id) => `"${id}"`).join(', ')}]
+- Animation Easings (animations.clips[].easing):
+  ["linear", "easeInQuad", "easeOutQuad", "easeInOutQuad", "easeOutCubic", "easeInOutCubic", "easeOutBack"]
 
 ---
 
@@ -253,7 +259,7 @@ Follow this root structure:
   "ar_scene": {
     "metadata": {
       "name": "Descriptive Scene Title",
-      "version": "1.1.0",
+      "version": "1.4.0",
       "description": "Deconstructed analysis of the 2D input image"
     },
     "scene": {
@@ -288,6 +294,8 @@ Follow this root structure:
     "particles": null,
     "portal": null,
     "website": null,
+    "audio": null,
+    "animations": null,
     "tracking": {
       "visible": true,
       "opacity": 0.85,
@@ -1217,6 +1225,22 @@ Follow this root structure:
   const DESIGNER_BADGE_CASE_STUDY_JSON = JSON.stringify(BUILTIN_API_PRESETS[7]?.payload || {}, null, 2);
   const DIAGRAM_FRUSTUM_CASE_STUDY_JSON = JSON.stringify(BUILTIN_API_PRESETS[8]?.payload || {}, null, 2);
   const SVG_CYBER_CASE_STUDY_JSON = JSON.stringify(BUILTIN_API_PRESETS[9]?.payload || {}, null, 2);
+  const AUDIO_SEQUENCER_EXAMPLE_JSON = JSON.stringify(SAMPLE_AUDIO_API_PAYLOAD, null, 2);
+  const ANIMATION_TIMELINE_EXAMPLE_JSON = JSON.stringify(SAMPLE_ANIMATIONS_API_PAYLOAD, null, 2);
+
+  const AUDIO_LIBRARY_SUMMARY = useMemo(() => {
+    const counts = ALL_PRESETS.reduce((acc, p) => {
+      acc[p.category] = (acc[p.category] || 0) + 1;
+      return acc;
+    }, {});
+    return [
+      { label: 'Soundscapes', count: counts.soundscape || 0, samples: 'scape_obsidian_void, scape_cyber_rain, scape_astral_cathedral' },
+      { label: 'Drums & Percussion', count: counts.drums || 0, samples: 'drum_808_sub, drum_punch_kick, drum_trap_snare, drum_layered_clap' },
+      { label: 'Cadence Templates', count: CADENCE_TEMPLATES.length, samples: 'cadence_trap_808, cadence_afrotech, cadence_synthwave, cadence_house_drive' },
+      { label: 'Melodic Synths & Chords', count: (counts.synth || 0) + CHORD_PROGRESSIONS.length, samples: 'synth_sub_saw, synth_neon_arp, synth_warm_rhodes, prog_dark_luxury' },
+      { label: 'Spatial AR SFX', count: counts.sfx || 0, samples: 'sfx_portal_whoosh, sfx_hologram_materialize, sfx_diamond_sparkle' }
+    ];
+  }, []);
 
   // ---------------------------------------------------------------------------
   // 4. NOTEBOOK LM FULL SINGLE-PAGE RAW MARKDOWN DUMP GENERATOR
@@ -1251,6 +1275,8 @@ The resulting JSON is pasted directly into AR-Test Studio ("🤖 AI Scene API") 
 - AR Portal gateways into foreign dimensions (portal)
 - Interactive 3D web viewports (website)
 - Target image tracking alignment (tracking)
+- Studio 44 Procedural Audio Engine (audio): Multi-track Web Audio step sequencer (\`starwear-ar-audio/v2\`), 66+ built-in soundscapes/drums/cadences/synths/SFX, MindAR lifecycle fades, and spatial \`THREE.PositionalAudio\` cues
+- Declarative Animation Timeline (animations): Keyframed motion clips (\`position\`, \`rotation\`, \`scale\`, \`opacity\`), easing curves, and optional BPM sync targeting any scene object or group
 
 ---
 
@@ -1293,14 +1319,14 @@ ${TREE_CASE_STUDY_JSON}
 The Pen Tool and Vector Mesh synthesizer in AR-Test enables precise construction of custom 3D geometries that cannot be represented by simple primitive boxes or spheres.
 
 ### Universal Input Specifications (Across All 5 Modes):
-1. **Direct SVG Bezier Path String (\`svgPath\`\)**:
+1. **Direct SVG Bezier Path String (\`svgPath\`)**:
    - Provide an SVG \`d="..."\` string (e.g. \`"M 0 0 C 0.2 0.5, 0.4 0.8, 0.5 1.0 Z"\`).
    - Parsed directly by Three.js \`SVGLoader\` into smooth cubic and quadratic Bezier curves.
-2. **Bezier Anchor Points with Tangent Control Handles (\`points\`\)**:
+2. **Bezier Anchor Points with Tangent Control Handles (\`points\`)**:
    - Provide an array of points: \`[ { x: 0, y: 0, type: "corner" }, { x: 0.5, y: 1.0, type: "smooth", handleIn: { x: -0.1, y: -0.2 }, handleOut: { x: 0.1, y: 0.2 } } ]\`.
-3. **Coordinate Pairs (\`points\`\)**:
+3. **Coordinate Pairs (\`points\`)**:
    - Provide an array of 2D vertices: \`[ [x1, y1], [x2, y2], ... ]\`.
-4. **Metric Space & Origin Preservation (\`preserveOrigin: true\`\)**:
+4. **Metric Space & Origin Preservation (\`preserveOrigin: true\`)**:
    - When coordinates are between -10.0 and +10.0, the engine treats them directly as METERS (\`scaleFactor: 1.0\`).
    - Setting \`"preserveOrigin": true\` standardizes Cartesian +Y as UP and disables auto-centering (\`geom.center()\`), allowing multi-part assemblies sharing the same coordinate space to align with ZERO seams at \`posX: 0, posY: 0\`.
 
@@ -1412,6 +1438,10 @@ ${PARAMETER_DICTIONARY.map(
 - Font Families: ${VALID_FONT_FAMILIES.join(', ')}
 - Particle Presets: ${VALID_PARTICLE_PRESETS.join(', ')}
 - Portal Presets: ${VALID_PORTAL_PRESETS.join(', ')}
+- Audio Track Categories: ${VALID_AUDIO_TRACK_CATEGORIES.join(', ')}
+- Audio Bindings: ${VALID_AUDIO_BINDINGS.join(', ')}
+- Audio Presets (${VALID_AUDIO_PRESET_IDS.length}): ${VALID_AUDIO_PRESET_IDS.join(', ')}
+- Animation Easings: ${VALID_ANIMATION_EASINGS.join(', ')}
 
 ---
 
@@ -1462,6 +1492,36 @@ Demonstrates direct embedded SVG vector XML code ingestion:
 
 \`\`\`json
 ${SVG_CYBER_CASE_STUDY_JSON}
+\`\`\`
+
+---
+
+## 12. STUDIO 44 AUDIO SEQUENCER & TRACK MIXER EXAMPLE (\`ar_scene.audio\` / \`starwear-ar-audio/v2\`)
+Demonstrates procedural multi-track audio scoring with MindAR target lifecycle fades, step sequencer patterns, audio-reactive shader bindings, and spatial AR SFX cues.
+
+### Executable Audio JSON Payload:
+\`\`\`json
+${AUDIO_SEQUENCER_EXAMPLE_JSON}
+\`\`\`
+
+### Gemini Audio Sequencer Prompt (Prompt A):
+\`\`\`text
+${GEMINI_AUDIO_SEQUENCER_PROMPT}
+\`\`\`
+
+---
+
+## 13. ANIMATION TIMELINE KEYFRAME EXAMPLE (\`ar_scene.animations\`)
+Demonstrates declarative keyframed motion clips with baked easing curves, multi-rotation Euler degree unwrapping, opacity fades, and optional BPM bar synchronization.
+
+### Executable Animation Timeline JSON Payload:
+\`\`\`json
+${ANIMATION_TIMELINE_EXAMPLE_JSON}
+\`\`\`
+
+### Gemini Animation Timeline Prompt (Prompt B):
+\`\`\`text
+${GEMINI_ANIMATION_TIMELINE_PROMPT}
 \`\`\`
 `;
   };
@@ -1557,6 +1617,12 @@ ${SVG_CYBER_CASE_STUDY_JSON}
             </span>
             <span className="px-2.5 py-1 rounded-md bg-neutral-900/80 border border-neutral-700/60 text-amber-300 flex items-center gap-1">
               <span className="w-1.5 h-1.5 rounded-full bg-amber-400"></span> 10 Particle Presets & Multi-Light
+            </span>
+            <span className="px-2.5 py-1 rounded-md bg-neutral-900/80 border border-violet-500/40 text-violet-300 flex items-center gap-1">
+              <span className="w-1.5 h-1.5 rounded-full bg-violet-400"></span> Studio 44 Audio Engine (v2)
+            </span>
+            <span className="px-2.5 py-1 rounded-md bg-neutral-900/80 border border-sky-500/40 text-sky-300 flex items-center gap-1">
+              <span className="w-1.5 h-1.5 rounded-full bg-sky-400"></span> Keyframed Animation Timeline
             </span>
           </div>
         </div>
@@ -2497,6 +2563,267 @@ ${SVG_CYBER_CASE_STUDY_JSON}
               </div>
               <pre className="p-3.5 rounded-xl bg-neutral-950 text-xs font-mono text-cyan-300 overflow-x-auto whitespace-pre-wrap max-h-72 scrollbar-thin">
                 {SVG_CYBER_CASE_STUDY_JSON}
+              </pre>
+            </div>
+          </div>
+        </section>
+
+        {/* SECTION 5B: STUDIO 44 AUDIO ENGINE API (v1.4.0) */}
+        <section id="audio-engine-api" className="p-6 rounded-2xl bg-neutral-900/90 border border-violet-500/30 space-y-5 shadow-xl shadow-violet-950/15">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <span className="w-7 h-7 rounded-lg bg-violet-500/20 text-violet-300 flex items-center justify-center font-mono font-bold text-xs">
+                5B
+              </span>
+              <div>
+                <h2 className="text-lg font-bold text-white tracking-wide">
+                  Studio 44 Audio Engine API (<code className="text-violet-300 text-sm">ar_scene.audio</code> / <code className="text-violet-300 text-sm">starwear-ar-audio/v2</code>)
+                </h2>
+                <p className="text-xs text-neutral-400">
+                  Translate text mood descriptions or attached song clips into multi-track Web Audio step sequencers, MindAR lifecycle fades, and spatial AR cues.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => copyToClipboard(GEMINI_AUDIO_SEQUENCER_PROMPT, 'docs-audio-prompt')}
+              className="px-3.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-md shadow-violet-600/25 transition-all cursor-pointer"
+            >
+              <span className="material-symbols-outlined text-sm">
+                {copiedSection === 'docs-audio-prompt' ? 'done' : 'content_copy'}
+              </span>
+              <span>{copiedSection === 'docs-audio-prompt' ? 'Copied Audio Prompt!' : 'Copy Gemini Audio Prompt'}</span>
+            </button>
+          </div>
+
+          {/* Schema Reference Table */}
+          <div className="overflow-x-auto rounded-xl border border-neutral-800">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-neutral-950 text-neutral-400 font-mono uppercase text-[10px] border-b border-neutral-800">
+                <tr>
+                  <th className="px-3 py-2.5">Field</th>
+                  <th className="px-3 py-2.5">Type / Range</th>
+                  <th className="px-3 py-2.5">Description</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-neutral-800/80 text-neutral-300">
+                <tr>
+                  <td className="px-3 py-2 font-mono text-violet-300">bpm / swing</td>
+                  <td className="px-3 py-2 font-mono">50–200 / 0.0–0.75</td>
+                  <td className="px-3 py-2">Sequencer tempo in beats per minute and rhythmic shuffle offset.</td>
+                </tr>
+                <tr>
+                  <td className="px-3 py-2 font-mono text-violet-300">totalSteps / bars</td>
+                  <td className="px-3 py-2 font-mono">16 | 32 | 64</td>
+                  <td className="px-3 py-2">Step grid resolution (defaults to 16 steps / 1 bar when omitted).</td>
+                </tr>
+                <tr>
+                  <td className="px-3 py-2 font-mono text-violet-300">masterVolume / loop</td>
+                  <td className="px-3 py-2 font-mono">0.0–1.0 / boolean</td>
+                  <td className="px-3 py-2">Master bus gain ceiling (keep ≤ 0.9 to prevent clipping) and loop playback flag.</td>
+                </tr>
+                <tr>
+                  <td className="px-3 py-2 font-mono text-violet-300">lifecycle</td>
+                  <td className="px-3 py-2 font-mono">onTargetFound / onTargetLost</td>
+                  <td className="px-3 py-2">MindAR tracking fade-in (<code className="text-neutral-200">fadeInAndPlay</code>) and fade-out (<code className="text-neutral-200">fadeOutAndPause</code>) durations in ms.</td>
+                </tr>
+                <tr>
+                  <td className="px-3 py-2 font-mono text-violet-300">tracks[]</td>
+                  <td className="px-3 py-2 font-mono">Array&lt;Track&gt;</td>
+                  <td className="px-3 py-2">Layered tracks with <code className="text-neutral-200">presetId</code>, <code className="text-neutral-200">category</code>, <code className="text-neutral-200">binding</code>, <code className="text-neutral-200">volume</code>, <code className="text-neutral-200">pan</code>, 0-based <code className="text-neutral-200">steps</code>, optional <code className="text-neutral-200">notes</code>, and <code className="text-neutral-200">effects</code>.</td>
+                </tr>
+                <tr>
+                  <td className="px-3 py-2 font-mono text-violet-300">tracks[].effects</td>
+                  <td className="px-3 py-2 font-mono">reverb, delay, filterCutoff</td>
+                  <td className="px-3 py-2">Per-track reverb send (0–1), delay send (0–1), and low-pass filter cutoff in Hz (80–18000).</td>
+                </tr>
+                <tr>
+                  <td className="px-3 py-2 font-mono text-violet-300">sfxCues[]</td>
+                  <td className="px-3 py-2 font-mono">Array&lt;SfxCue&gt;</td>
+                  <td className="px-3 py-2">One-shot spatial AR sound effects (<code className="text-neutral-200">presetId</code>, <code className="text-neutral-200">anchorTarget</code>, <code className="text-neutral-200">volume</code>, <code className="text-neutral-200">spatial</code>) hydrated as triggerable SFX tracks.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          {/* Built-in Sound Library Categories Summary */}
+          <div className="space-y-2">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-violet-300">
+              Built-In Studio 44 Sound Library ({ALL_PRESETS.length + CADENCE_TEMPLATES.length + CHORD_PROGRESSIONS.length} Presets, Cadences &amp; Progressions)
+            </h3>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
+              {AUDIO_LIBRARY_SUMMARY.map((cat) => (
+                <div key={cat.label} className="p-3 rounded-xl bg-neutral-950 border border-neutral-800 space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-white">{cat.label}</span>
+                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-300">
+                      {cat.count}
+                    </span>
+                  </div>
+                  <p className="text-[11px] font-mono text-neutral-400 break-words">{cat.samples}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Executable JSON Example + Prompt A */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-neutral-200">Executable Audio JSON Example</span>
+                <button
+                  type="button"
+                  onClick={() => copyToClipboard(AUDIO_SEQUENCER_EXAMPLE_JSON, 'docs-audio-json')}
+                  className="px-2.5 py-1 rounded bg-neutral-800 hover:bg-neutral-700 text-neutral-300 text-xs font-medium flex items-center gap-1 cursor-pointer border border-neutral-700"
+                >
+                  <span className="material-symbols-outlined text-xs">
+                    {copiedSection === 'docs-audio-json' ? 'done' : 'content_copy'}
+                  </span>
+                  <span>{copiedSection === 'docs-audio-json' ? 'Copied!' : 'Copy JSON'}</span>
+                </button>
+              </div>
+              <pre className="p-3.5 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-mono text-violet-200 overflow-x-auto whitespace-pre-wrap max-h-80">
+                {AUDIO_SEQUENCER_EXAMPLE_JSON}
+              </pre>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-neutral-200">Prompt A — Studio 44 Audio Sequencer</span>
+                <button
+                  type="button"
+                  onClick={() => copyToClipboard(GEMINI_AUDIO_SEQUENCER_PROMPT, 'docs-audio-prompt-card')}
+                  className="px-2.5 py-1 rounded bg-violet-600/30 hover:bg-violet-600/50 text-violet-200 text-xs font-medium flex items-center gap-1 cursor-pointer border border-violet-500/40"
+                >
+                  <span className="material-symbols-outlined text-xs">
+                    {copiedSection === 'docs-audio-prompt-card' ? 'done' : 'content_copy'}
+                  </span>
+                  <span>{copiedSection === 'docs-audio-prompt-card' ? 'Copied!' : 'Copy Prompt'}</span>
+                </button>
+              </div>
+              <pre className="p-3.5 rounded-xl bg-neutral-950 border border-neutral-800 text-[11px] font-mono text-neutral-300 overflow-x-auto whitespace-pre-wrap max-h-80">
+                {GEMINI_AUDIO_SEQUENCER_PROMPT}
+              </pre>
+            </div>
+          </div>
+        </section>
+
+        {/* SECTION 5C: ANIMATION TIMELINE API (v1.4.0) */}
+        <section id="animation-timeline-api" className="p-6 rounded-2xl bg-neutral-900/90 border border-sky-500/30 space-y-5 shadow-xl shadow-sky-950/15">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <span className="w-7 h-7 rounded-lg bg-sky-500/20 text-sky-300 flex items-center justify-center font-mono font-bold text-xs">
+                5C
+              </span>
+              <div>
+                <h2 className="text-lg font-bold text-white tracking-wide">
+                  Animation Timeline API (<code className="text-sky-300 text-sm">ar_scene.animations</code>)
+                </h2>
+                <p className="text-xs text-neutral-400">
+                  Convert natural-language choreography descriptions into keyframed timeline clips with baked easing curves and seamless multi-spin rotations.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => copyToClipboard(GEMINI_ANIMATION_TIMELINE_PROMPT, 'docs-anim-prompt')}
+              className="px-3.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-md shadow-sky-600/25 transition-all cursor-pointer"
+            >
+              <span className="material-symbols-outlined text-sm">
+                {copiedSection === 'docs-anim-prompt' ? 'done' : 'content_copy'}
+              </span>
+              <span>{copiedSection === 'docs-anim-prompt' ? 'Copied Animation Prompt!' : 'Copy Gemini Animation Prompt'}</span>
+            </button>
+          </div>
+
+          {/* Schema Reference Table */}
+          <div className="overflow-x-auto rounded-xl border border-neutral-800">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-neutral-950 text-neutral-400 font-mono uppercase text-[10px] border-b border-neutral-800">
+                <tr>
+                  <th className="px-3 py-2.5">Field</th>
+                  <th className="px-3 py-2.5">Type / Range</th>
+                  <th className="px-3 py-2.5">Description</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-neutral-800/80 text-neutral-300">
+                <tr>
+                  <td className="px-3 py-2 font-mono text-sky-300">mode</td>
+                  <td className="px-3 py-2 font-mono">&quot;replace&quot; | &quot;merge&quot;</td>
+                  <td className="px-3 py-2">Clears existing custom clips before importing or merges alongside active clips.</td>
+                </tr>
+                <tr>
+                  <td className="px-3 py-2 font-mono text-sky-300">durationSeconds / loop / autoplay</td>
+                  <td className="px-3 py-2 font-mono">0.1–300 / boolean / boolean</td>
+                  <td className="px-3 py-2">Global timeline length in seconds, repeat mode, and automatic playback on import or marker lock.</td>
+                </tr>
+                <tr>
+                  <td className="px-3 py-2 font-mono text-sky-300">bpmSync</td>
+                  <td className="px-3 py-2 font-mono">boolean</td>
+                  <td className="px-3 py-2">When enabled alongside a Studio 44 audio score, snaps duration to the nearest 4-beat musical bar multiple.</td>
+                </tr>
+                <tr>
+                  <td className="px-3 py-2 font-mono text-sky-300">clips[].target</td>
+                  <td className="px-3 py-2 font-mono">string</td>
+                  <td className="px-3 py-2">Exact scene object, shape, 3D text, light, group name, or alias (<code className="text-neutral-200">model</code>, <code className="text-neutral-200">portal</code>, <code className="text-neutral-200">particles</code>).</td>
+                </tr>
+                <tr>
+                  <td className="px-3 py-2 font-mono text-sky-300">clips[].easing</td>
+                  <td className="px-3 py-2 font-mono">{VALID_ANIMATION_EASINGS.join(' | ')}</td>
+                  <td className="px-3 py-2">Easing curve baked into smooth sub-sampled tracks so motion and overshoot export faithfully to GLB.</td>
+                </tr>
+                <tr>
+                  <td className="px-3 py-2 font-mono text-sky-300">clips[].keyframes[]</td>
+                  <td className="px-3 py-2 font-mono">time, position, rotation, scale, opacity</td>
+                  <td className="px-3 py-2">Ascending-time keyframes: meters <code className="text-neutral-200">[x, y, z]</code>, Euler degrees <code className="text-neutral-200">[rx, ry, rz]</code>, scale multipliers <code className="text-neutral-200">[sx, sy, sz]</code>, opacity <code className="text-neutral-200">0.0–1.0</code>.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div className="p-3 rounded-xl bg-sky-950/30 border border-sky-500/25 text-xs text-sky-200">
+            <strong>Coordinate &amp; Rotation Rules:</strong> Positions are in real-world meters (+X right, +Y up, -Z forward), rotations are in Euler degrees (multi-turn spins like <code className="text-white">0 → 360 → 720</code> are automatically subdivided into continuous quaternion segments), and keyframes must be ordered by ascending <code className="text-white">time</code> in seconds.
+          </div>
+
+          {/* Executable JSON Example + Prompt B */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-neutral-200">Executable Animation JSON Example</span>
+                <button
+                  type="button"
+                  onClick={() => copyToClipboard(ANIMATION_TIMELINE_EXAMPLE_JSON, 'docs-anim-json')}
+                  className="px-2.5 py-1 rounded bg-neutral-800 hover:bg-neutral-700 text-neutral-300 text-xs font-medium flex items-center gap-1 cursor-pointer border border-neutral-700"
+                >
+                  <span className="material-symbols-outlined text-xs">
+                    {copiedSection === 'docs-anim-json' ? 'done' : 'content_copy'}
+                  </span>
+                  <span>{copiedSection === 'docs-anim-json' ? 'Copied!' : 'Copy JSON'}</span>
+                </button>
+              </div>
+              <pre className="p-3.5 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-mono text-sky-200 overflow-x-auto whitespace-pre-wrap max-h-80">
+                {ANIMATION_TIMELINE_EXAMPLE_JSON}
+              </pre>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-neutral-200">Prompt B — Studio 44 Animation Timeline</span>
+                <button
+                  type="button"
+                  onClick={() => copyToClipboard(GEMINI_ANIMATION_TIMELINE_PROMPT, 'docs-anim-prompt-card')}
+                  className="px-2.5 py-1 rounded bg-sky-600/30 hover:bg-sky-600/50 text-sky-200 text-xs font-medium flex items-center gap-1 cursor-pointer border border-sky-500/40"
+                >
+                  <span className="material-symbols-outlined text-xs">
+                    {copiedSection === 'docs-anim-prompt-card' ? 'done' : 'content_copy'}
+                  </span>
+                  <span>{copiedSection === 'docs-anim-prompt-card' ? 'Copied!' : 'Copy Prompt'}</span>
+                </button>
+              </div>
+              <pre className="p-3.5 rounded-xl bg-neutral-950 border border-neutral-800 text-[11px] font-mono text-neutral-300 overflow-x-auto whitespace-pre-wrap max-h-80">
+                {GEMINI_ANIMATION_TIMELINE_PROMPT}
               </pre>
             </div>
           </div>
