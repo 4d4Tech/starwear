@@ -6,6 +6,7 @@ import {
   formatCompactCount,
   formatMB
 } from '../optimizer/budgetPresets';
+import HeaviestAssetsList from './HeaviestAssetsList';
 
 const STATUS_DOT_STYLES = {
   green: 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.75)]',
@@ -25,11 +26,14 @@ export default function PerformanceHudOverlay({
   onChangeBudgetPreset,
   isPreviewOptimized = false,
   onSelectOffender,
+  onOptimizeAsset,
+  busyAssetKey = null,
+  optimizedAssetMap = {},
+  isOptimizerRunning = false,
   onOpenOptimizer,
   onClose
 }) {
   const [expanded, setExpanded] = useState(false);
-  const [offenderTab, setOffenderTab] = useState('meshes'); // 'meshes' | 'textures'
 
   const health = useMemo(
     () => evaluateBudgetHealth(metrics, budgetPresetId),
@@ -107,9 +111,9 @@ export default function PerformanceHudOverlay({
         )}
       </div>
 
-      {/* Expandable Budget Breakdown & Top 5 Heaviest Assets Drawer */}
+      {/* Expandable Budget Breakdown & Top Heaviest Assets Drawer */}
       {expanded && (
-        <div className="pointer-events-auto w-80 max-w-[92vw] rounded-xl bg-neutral-950/95 backdrop-blur-xl border border-neutral-700/80 shadow-2xl p-3 space-y-2.5 text-xs text-neutral-200">
+        <div className="pointer-events-auto w-[340px] max-w-[92vw] rounded-xl bg-neutral-950/95 backdrop-blur-xl border border-neutral-700/80 shadow-2xl p-3 space-y-2.5 text-xs text-neutral-200">
           {/* Header + Preset Selector */}
           <div className="flex items-center justify-between gap-2 pb-2 border-b border-neutral-800">
             <div className="flex items-center gap-1.5 min-w-0">
@@ -192,101 +196,17 @@ export default function PerformanceHudOverlay({
             </div>
           </div>
 
-          {/* Top 5 Heaviest Assets Tabs */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-1">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-400">
-                Top Heaviest Assets
-              </span>
-              <div className="flex items-center gap-1 bg-neutral-900 p-0.5 rounded-lg border border-neutral-800">
-                <button
-                  type="button"
-                  onClick={() => setOffenderTab('meshes')}
-                  className={`px-2 py-0.5 rounded text-[9px] font-bold cursor-pointer transition-colors ${
-                    offenderTab === 'meshes'
-                      ? 'bg-indigo-600 text-white'
-                      : 'text-neutral-400 hover:text-white'
-                  }`}
-                >
-                  Meshes ({metrics.heaviestMeshes.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setOffenderTab('textures')}
-                  className={`px-2 py-0.5 rounded text-[9px] font-bold cursor-pointer transition-colors ${
-                    offenderTab === 'textures'
-                      ? 'bg-indigo-600 text-white'
-                      : 'text-neutral-400 hover:text-white'
-                  }`}
-                >
-                  Textures ({metrics.heaviestTextures.length})
-                </button>
-              </div>
-            </div>
-
-            {offenderTab === 'meshes' ? (
-              metrics.heaviestMeshes.length === 0 ? (
-                <div className="text-[10px] text-neutral-500 text-center py-2">
-                  No meshes in scene
-                </div>
-              ) : (
-                <div className="space-y-1 max-h-36 overflow-y-auto pr-0.5">
-                  {metrics.heaviestMeshes.map((item, idx) => (
-                    <button
-                      key={`${item.uuid}-${idx}`}
-                      type="button"
-                      onClick={() => onSelectOffender?.(item)}
-                      className="w-full px-2 py-1.5 rounded-lg bg-neutral-900/80 hover:bg-indigo-950/60 border border-neutral-800 hover:border-indigo-500/50 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer group"
-                      title="Click to select & focus this mesh in the viewport"
-                    >
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-[9px] font-mono text-neutral-500 w-3 shrink-0">#{idx + 1}</span>
-                        <span className="text-[11px] font-semibold text-neutral-200 group-hover:text-white truncate">
-                          {item.name}
-                        </span>
-                        {item.isSkinned && (
-                          <span className="text-[8px] px-1 py-0.2 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30 font-mono shrink-0">
-                            RIG
-                          </span>
-                        )}
-                      </div>
-                      <span className="text-[10px] font-mono text-amber-300 shrink-0">
-                        {formatCompactCount(item.triangles)} tris
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )
-            ) : metrics.heaviestTextures.length === 0 ? (
-              <div className="text-[10px] text-neutral-500 text-center py-2">
-                No active textures in scene
-              </div>
-            ) : (
-              <div className="space-y-1 max-h-36 overflow-y-auto pr-0.5">
-                {metrics.heaviestTextures.map((tex, idx) => (
-                  <button
-                    key={`${tex.uuid}-${idx}`}
-                    type="button"
-                    onClick={() => onSelectOffender?.(tex)}
-                    className="w-full px-2 py-1.5 rounded-lg bg-neutral-900/80 hover:bg-indigo-950/60 border border-neutral-800 hover:border-indigo-500/50 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer group"
-                    title="Click to select & focus the mesh using this texture"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-[11px] font-semibold text-neutral-200 group-hover:text-white truncate">
-                        {tex.name}
-                      </div>
-                      <div className="text-[9px] font-mono text-neutral-500">
-                        {tex.width}×{tex.height}px • {tex.slot}
-                      </div>
-                    </div>
-                    <span className="text-[10px] font-mono text-sky-300 shrink-0">
-                      {formatMB(tex.vramBytes)}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
+          {/* Top Heaviest Assets (Interactive Per-Asset Actions) */}
+          <HeaviestAssetsList
+            metrics={metrics}
+            maxItems={5}
+            compact={true}
+            disabled={isOptimizerRunning}
+            busyAssetKey={busyAssetKey}
+            optimizedAssetMap={optimizedAssetMap}
+            onSelectAsset={onSelectOffender}
+            onOptimizeAsset={onOptimizeAsset}
+          />
         </div>
       )}
     </div>

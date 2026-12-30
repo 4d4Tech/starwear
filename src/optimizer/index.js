@@ -30,7 +30,7 @@ export {
   cancelActiveSimplificationJobs
 } from './MeshSimplifier.js';
 
-export { optimizeTexturesForMeshes } from './TextureOptimizer.js';
+export { optimizeTexturesForMeshes, optimizeSingleTexture } from './TextureOptimizer.js';
 
 export {
   buildMaterialSignature,

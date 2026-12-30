@@ -296,39 +296,36 @@ export class SceneMetricsCollector {
         }
 
         const desc = identifyMeshDescriptor(node);
-        this._meshEntries.push({
-          uuid: node.uuid,
-          name: desc.label,
-          rawName: node.name || '',
-          triangles: effectiveTris,
-          baseTriangles: baseTris,
-          vertices: effectiveVerts,
-          isSkinned: Boolean(node.isSkinnedMesh),
-          isInstanced: Boolean(node.isInstancedMesh),
-          instanceCount: instanceMult,
-          targetType: desc.targetType,
-          targetId: desc.targetId,
-          object: node
-        });
 
         // Collect unique materials & textures
         const mats = Array.isArray(node.material) ? node.material : (node.material ? [node.material] : []);
+        let meshTexCount = 0;
+        let meshWireframe = false;
+        const meshSeenTex = new Set();
         for (let m = 0; m < mats.length; m++) {
           const mat = mats[m];
           if (!mat) continue;
+          if (mat.wireframe) meshWireframe = true;
           this._seenMaterials.add(mat.uuid);
 
           for (let s = 0; s < MATERIAL_TEXTURE_SLOTS.length; s++) {
             const slot = MATERIAL_TEXTURE_SLOTS[s];
             const tex = mat[slot];
             if (!tex || !tex.isTexture || tex.isVideoTexture) continue;
+            if (!meshSeenTex.has(tex.uuid)) {
+              meshSeenTex.add(tex.uuid);
+              meshTexCount += 1;
+            }
             if (!this._seenTextures.has(tex.uuid)) {
               const { width, height } = getTextureDimensions(tex);
               const vramBytes = estimateTextureVramBytes(tex);
               const texInfo = {
                 uuid: tex.uuid,
+                sourceKey: tex.userData?.__sourceTextureKey || tex.uuid,
                 name: tex.name || `${desc.label} (${slot})`,
                 slot,
+                slotsUsed: [slot],
+                materialCount: 1,
                 width,
                 height,
                 vramBytes,
@@ -341,9 +338,32 @@ export class SceneMetricsCollector {
               };
               this._seenTextures.set(tex.uuid, texInfo);
               this._textureEntries.push(texInfo);
+            } else {
+              const existing = this._seenTextures.get(tex.uuid);
+              existing.materialCount += 1;
+              if (!existing.slotsUsed.includes(slot)) existing.slotsUsed.push(slot);
             }
           }
         }
+
+        this._meshEntries.push({
+          uuid: node.uuid,
+          name: desc.label,
+          rawName: node.name || '',
+          triangles: effectiveTris,
+          baseTriangles: baseTris,
+          vertices: effectiveVerts,
+          materialCount: mats.length,
+          textureCount: meshTexCount,
+          wireframe: meshWireframe,
+          isSkinned: Boolean(node.isSkinnedMesh),
+          isInstanced: Boolean(node.isInstancedMesh),
+          isLodChild: Boolean(node.parent?.isLOD || node.userData?.__lodTierIndex !== undefined),
+          instanceCount: instanceMult,
+          targetType: desc.targetType,
+          targetId: desc.targetId,
+          object: node
+        });
       }
 
       if (Array.isArray(node.children) && node.children.length > 0) {
@@ -390,8 +410,8 @@ export class SceneMetricsCollector {
     m.rendererGeometries = Number(renderer?.info?.memory?.geometries) || meshCount;
     m.rendererTextures = Number(renderer?.info?.memory?.textures) || this._textureEntries.length;
     m.estimatedGlbBytes = geomBytesEst + compressedTexDiskEst;
-    m.heaviestMeshes = this._meshEntries.slice(0, 5);
-    m.heaviestTextures = this._textureEntries.slice(0, 5);
+    m.heaviestMeshes = this._meshEntries.slice(0, 8);
+    m.heaviestTextures = this._textureEntries.slice(0, 8);
     m.timestamp = performance.now();
 
     // Return a shallow copy so React detects updates while reusing internal scratch maps/arrays

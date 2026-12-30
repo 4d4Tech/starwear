@@ -7,14 +7,23 @@
 import * as THREE from 'three';
 import {
   SceneMetricsCollector,
-  collectTargetMeshes
+  MATERIAL_TEXTURE_SLOTS,
+  collectTargetMeshes,
+  getGeometryTriVertCounts,
+  getTextureDimensions,
+  estimateTextureVramBytes
 } from './SceneMetricsCollector.js';
 import {
   simplifyBufferGeometry,
   assignGeometryPreservingSkin,
   cancelActiveSimplificationJobs
 } from './MeshSimplifier.js';
-import { optimizeTexturesForMeshes } from './TextureOptimizer.js';
+import { optimizeTexturesForMeshes, optimizeSingleTexture } from './TextureOptimizer.js';
+import {
+  formatCompactCount,
+  formatMB,
+  formatSavedPct
+} from './budgetPresets.js';
 import {
   buildOptimizedMaterialsForMeshes,
   buildStaticMergedMeshes
@@ -54,6 +63,574 @@ export class AssetOptimizerSession {
     this._wireframeOverlay = false;
     this._wireframeBackup = new Map(); // materialUuid -> originalWireframeBool
     this._lodPreviewDistance = null;
+    this._meshOriginals = new Map(); // meshUuid -> { mesh, geometry, material, visible, parent, activeLod, originalTriangles, badge, lastAction }
+    this._textureOriginals = new Map(); // sourceKey -> { originalTexture, currentTexture, bindings, beforeWidth, beforeHeight, beforeVramBytes, badge, lastAction }
+  }
+
+  /**
+   * Returns a plain snapshot map of all individually optimized assets (`{ [assetKey]: { action, badge, originalSummary } }`).
+   */
+  getOptimizedAssetSnapshot() {
+    const out = {};
+    this._meshOriginals.forEach((rec, key) => {
+      if (rec.badge) {
+        out[key] = {
+          kind: 'mesh',
+          action: rec.lastAction,
+          badge: rec.badge,
+          originalTriangles: rec.originalTriangles,
+          hasLod: Boolean(rec.activeLod && rec.activeLod.parent)
+        };
+      }
+    });
+    this._textureOriginals.forEach((rec, key) => {
+      if (rec.badge) {
+        out[key] = {
+          kind: 'texture',
+          action: rec.lastAction,
+          badge: rec.badge,
+          beforeWidth: rec.beforeWidth,
+          beforeHeight: rec.beforeHeight,
+          beforeVramBytes: rec.beforeVramBytes
+        };
+      }
+    });
+    return out;
+  }
+
+  /**
+   * Performs a granular, undoable optimization action on a single mesh asset.
+   * Always reads from the pristine original geometry when re-decimating so repeated tweaks never compound artifacts.
+   */
+  async optimizeSingleMesh(sceneObj, targetMesh, action, options = {}, { THREE_LIB = THREE } = {}) {
+    if (!targetMesh || !targetMesh.isMesh) return null;
+
+    // If user clicked a mesh that is currently a child of a per-mesh LOD, resolve back to its source mesh
+    let mesh = targetMesh;
+    const lodSourceUuid = targetMesh.parent?.isLOD ? targetMesh.parent.userData?.__sourceMeshUuid : null;
+    if (lodSourceUuid && this._meshOriginals.has(lodSourceUuid)) {
+      mesh = this._meshOriginals.get(lodSourceUuid).mesh;
+    }
+
+    // Record pristine original state once
+    if (!this._meshOriginals.has(mesh.uuid)) {
+      const { triangles } = getGeometryTriVertCounts(mesh.geometry);
+      this._meshOriginals.set(mesh.uuid, {
+        mesh,
+        geometry: mesh.geometry,
+        material: mesh.material,
+        visible: mesh.visible,
+        parent: mesh.parent,
+        activeLod: null,
+        originalTriangles: triangles,
+        badge: null,
+        lastAction: null
+      });
+    }
+    const rec = this._meshOriginals.get(mesh.uuid);
+    const meshName = mesh.name || 'Mesh';
+
+    if (action === 'wireframe') {
+      const activeObj = rec.activeLod?.parent ? rec.activeLod : mesh;
+      const mats = [];
+      activeObj.traverse((node) => {
+        if (node.isMesh && node.material) {
+          const list = Array.isArray(node.material) ? node.material : [node.material];
+          list.forEach((m) => { if (m && m.wireframe !== undefined) mats.push(m); });
+        }
+      });
+      const nextWireframe = !mats.some((m) => m.wireframe);
+      mats.forEach((m) => {
+        m.wireframe = nextWireframe;
+        m.needsUpdate = true;
+      });
+      return {
+        assetKey: mesh.uuid,
+        action: 'wireframe',
+        wireframe: nextWireframe,
+        message: `${meshName}: Wireframe ${nextWireframe ? 'ON' : 'OFF'}`,
+        cmd: null
+      };
+    }
+
+    if (action === 'visibility') {
+      const targetNode = rec.activeLod?.parent ? rec.activeLod : mesh;
+      const prevVisible = targetNode.visible;
+      const nextVisible = !prevVisible;
+      const prevBadge = rec.badge;
+      const prevAction = rec.lastAction;
+
+      const apply = (vis, badge, act) => {
+        targetNode.visible = vis;
+        rec.badge = badge;
+        rec.lastAction = act;
+      };
+      const nextBadge = nextVisible ? prevBadge : 'Hidden';
+      apply(nextVisible, nextBadge, nextVisible ? prevAction : 'visibility');
+
+      return {
+        assetKey: mesh.uuid,
+        action: 'visibility',
+        message: `${meshName}: ${nextVisible ? 'Shown' : 'Hidden'}`,
+        cmd: {
+          undo: () => apply(prevVisible, prevBadge, prevAction),
+          redo: () => apply(nextVisible, nextBadge, nextVisible ? prevAction : 'visibility'),
+          dispose: () => {}
+        }
+      };
+    }
+
+    if (action === 'revert') {
+      const prevGeom = mesh.geometry;
+      const prevMat = mesh.material;
+      const prevVisible = mesh.visible;
+      const prevLod = rec.activeLod;
+      const prevLodParent = prevLod?.parent || null;
+      const prevBadge = rec.badge;
+      const prevAction = rec.lastAction;
+
+      const applyRevert = () => {
+        if (prevLod && prevLod.parent) prevLod.parent.remove(prevLod);
+        rec.activeLod = null;
+        assignGeometryPreservingSkin(mesh, rec.geometry);
+        mesh.material = rec.material;
+        mesh.visible = rec.visible;
+        rec.badge = null;
+        rec.lastAction = null;
+      };
+
+      const applyRestore = () => {
+        if (prevLod && prevLodParent) {
+          prevLodParent.add(prevLod);
+          mesh.visible = false;
+          rec.activeLod = prevLod;
+        } else {
+          assignGeometryPreservingSkin(mesh, prevGeom);
+          mesh.material = prevMat;
+          mesh.visible = prevVisible;
+        }
+        rec.badge = prevBadge;
+        rec.lastAction = prevAction;
+      };
+
+      applyRevert();
+      return {
+        assetKey: mesh.uuid,
+        action: 'revert',
+        message: `Reverted "${meshName}" to original (${formatCompactCount(rec.originalTriangles)} tris)`,
+        cmd: { undo: applyRestore, redo: applyRevert, dispose: () => {} }
+      };
+    }
+
+    if (action === 'decimate') {
+      const targetRatio = Math.max(0.05, Math.min(0.99, Number(options.targetRatio ?? 0.5)));
+      const preserveUvSeams = options.preserveUvSeams !== false;
+      const { triangles: beforeTris } = getGeometryTriVertCounts(mesh.geometry);
+
+      // Always decimate from the pristine original geometry so repeated slider tweaks stay crisp
+      const simplified = await simplifyBufferGeometry(rec.geometry, {
+        targetRatio,
+        preserveUvSeams
+      }, THREE_LIB);
+
+      if (!simplified) {
+        return {
+          assetKey: mesh.uuid,
+          action: 'decimate',
+          unchanged: true,
+          message: `"${meshName}" is already at minimum polygon count.`,
+          cmd: null
+        };
+      }
+
+      const { triangles: afterTris } = getGeometryTriVertCounts(simplified);
+      const prevGeom = mesh.geometry;
+      const prevVisible = mesh.visible;
+      const prevLod = rec.activeLod;
+      const prevLodParent = prevLod?.parent || null;
+      const prevBadge = rec.badge;
+      const prevAction = rec.lastAction;
+      const nextBadge = `${Math.round(targetRatio * 100)}%`;
+
+      const applyNew = () => {
+        if (prevLod && prevLod.parent) prevLod.parent.remove(prevLod);
+        rec.activeLod = null;
+        mesh.visible = true;
+        assignGeometryPreservingSkin(mesh, simplified);
+        rec.badge = nextBadge;
+        rec.lastAction = 'decimate';
+      };
+
+      const applyOld = () => {
+        if (prevLod && prevLodParent) {
+          prevLodParent.add(prevLod);
+          mesh.visible = false;
+          rec.activeLod = prevLod;
+        } else {
+          assignGeometryPreservingSkin(mesh, prevGeom);
+          mesh.visible = prevVisible;
+        }
+        rec.badge = prevBadge;
+        rec.lastAction = prevAction;
+      };
+
+      applyNew();
+      const savedStr = formatSavedPct(rec.originalTriangles, afterTris);
+      return {
+        assetKey: mesh.uuid,
+        action: 'decimate',
+        beforeTris,
+        afterTris,
+        message: `${meshName}: ${formatCompactCount(beforeTris)} → ${formatCompactCount(afterTris)} tris (${savedStr})`,
+        cmd: {
+          undo: applyOld,
+          redo: applyNew,
+          dispose: () => safeDisposeGeometry(simplified)
+        }
+      };
+    }
+
+    if (action === 'lod') {
+      const lod1Dist = Number(options.lod1Dist ?? 15) || 15;
+      const lod2Dist = Number(options.lod2Dist ?? 40) || 40;
+      const tiers = [
+        { label: 'LOD0', ratio: 1.0, distance: 0 },
+        { label: 'LOD1', ratio: 0.5, distance: lod1Dist },
+        { label: 'LOD2', ratio: 0.2, distance: lod2Dist }
+      ];
+      const lodEntry = await buildLODForMesh(mesh, {
+        tiers,
+        baseGeometry: mesh.geometry,
+        materialOverride: mesh.material,
+        preserveUvSeams: options.preserveUvSeams !== false
+      }, THREE_LIB);
+
+      if (!lodEntry || !lodEntry.parent) {
+        return {
+          assetKey: mesh.uuid,
+          action: 'lod',
+          unchanged: true,
+          message: `"${meshName}" has too few triangles for 3-Tier LOD.`,
+          cmd: null
+        };
+      }
+
+      const prevLod = rec.activeLod;
+      const prevLodParent = prevLod?.parent || null;
+      const prevVisible = mesh.visible;
+      const prevBadge = rec.badge;
+      const prevAction = rec.lastAction;
+
+      const applyLod = () => {
+        if (prevLod && prevLod.parent) prevLod.parent.remove(prevLod);
+        mesh.visible = false;
+        lodEntry.parent.add(lodEntry.lod);
+        lodEntry.parent.updateMatrixWorld(true);
+        rec.activeLod = lodEntry.lod;
+        rec.badge = '3-LOD';
+        rec.lastAction = 'lod';
+      };
+
+      const revertLod = () => {
+        if (lodEntry.lod.parent) lodEntry.lod.parent.remove(lodEntry.lod);
+        if (prevLod && prevLodParent) {
+          prevLodParent.add(prevLod);
+          mesh.visible = false;
+          rec.activeLod = prevLod;
+        } else {
+          mesh.visible = prevVisible;
+          rec.activeLod = null;
+        }
+        rec.badge = prevBadge;
+        rec.lastAction = prevAction;
+      };
+
+      applyLod();
+      const tierSummary = lodEntry.tierStats.map((t) => `${t.label}:${formatCompactCount(t.triangles)}`).join(' / ');
+      return {
+        assetKey: mesh.uuid,
+        action: 'lod',
+        message: `${meshName}: Generated 3-Tier LOD (${tierSummary})`,
+        cmd: {
+          undo: revertLod,
+          redo: applyLod,
+          dispose: () => {
+            if (lodEntry.lod.parent) lodEntry.lod.parent.remove(lodEntry.lod);
+            lodEntry.createdGeometries.forEach(safeDisposeGeometry);
+          }
+        }
+      };
+    }
+
+    if (action === 'textures') {
+      const maxTextureSize = Number(options.maxTextureSize ?? 512) || 512;
+      const format = options.format || 'webp';
+      const quality = Number(options.quality ?? 0.85) || 0.85;
+
+      const texResult = await optimizeTexturesForMeshes([mesh], {
+        maxTextureSize,
+        format,
+        quality,
+        snapToPOT: true,
+        deduplicate: true
+      }, THREE_LIB);
+
+      if (!texResult || texResult.textureMap.size === 0) {
+        return {
+          assetKey: mesh.uuid,
+          action: 'textures',
+          unchanged: true,
+          message: `"${meshName}" textures are already at or below ${maxTextureSize}px.`,
+          cmd: null
+        };
+      }
+
+      const matResult = buildOptimizedMaterialsForMeshes([mesh], {
+        deduplicate: false,
+        textureMap: texResult.textureMap
+      });
+      const nextMat = matResult.meshMaterialMap.get(mesh.uuid);
+      if (!nextMat) {
+        texResult.createdTextures.forEach(safeDisposeTexture);
+        return null;
+      }
+
+      const prevMat = mesh.material;
+      const prevBadge = rec.badge;
+      const prevAction = rec.lastAction;
+      const nextBadge = `Tex ${maxTextureSize}px`;
+
+      const applyTex = () => {
+        mesh.material = nextMat;
+        if (rec.activeLod) {
+          rec.activeLod.levels.forEach((lvl) => {
+            if (lvl?.object?.isMesh) lvl.object.material = nextMat;
+          });
+        }
+        rec.badge = nextBadge;
+        rec.lastAction = 'textures';
+      };
+
+      const revertTex = () => {
+        mesh.material = prevMat;
+        if (rec.activeLod) {
+          rec.activeLod.levels.forEach((lvl) => {
+            if (lvl?.object?.isMesh) lvl.object.material = prevMat;
+          });
+        }
+        rec.badge = prevBadge;
+        rec.lastAction = prevAction;
+      };
+
+      applyTex();
+      const savedVram = formatSavedPct(texResult.stats.originalVramBytes, texResult.stats.optimizedVramBytes);
+      return {
+        assetKey: mesh.uuid,
+        action: 'textures',
+        message: `${meshName} textures: ${formatMB(texResult.stats.originalVramBytes)} → ${formatMB(texResult.stats.optimizedVramBytes)} (${savedVram})`,
+        cmd: {
+          undo: revertTex,
+          redo: applyTex,
+          dispose: () => {
+            texResult.createdTextures.forEach(safeDisposeTexture);
+            matResult.createdMaterials.forEach(safeDisposeMaterial);
+          }
+        }
+      };
+    }
+
+    return null;
+  }
+
+  /**
+   * Performs a granular, undoable optimization action on a single texture asset across all materials using it.
+   * Always resamples from the stored pristine original texture so repeated resizes never double-compress.
+   */
+  async optimizeSingleTextureAsset(sceneObj, targetTex, action, options = {}, { THREE_LIB = THREE } = {}) {
+    if (!sceneObj || !targetTex) return null;
+
+    const sourceKey = targetTex.userData?.__sourceTextureKey || targetTex.uuid;
+
+    // Collect every material + slot currently referencing this texture in the scene
+    const findBindings = (texToMatch) => {
+      const bindings = [];
+      const seenPairs = new Set();
+      sceneObj.traverse((node) => {
+        if (!node.isMesh || !node.material) return;
+        const mats = Array.isArray(node.material) ? node.material : [node.material];
+        mats.forEach((mat) => {
+          if (!mat) return;
+          MATERIAL_TEXTURE_SLOTS.forEach((slot) => {
+            const t = mat[slot];
+            if (!t) return;
+            const tKey = t.userData?.__sourceTextureKey || t.uuid;
+            if (t === texToMatch || t.uuid === texToMatch.uuid || tKey === sourceKey) {
+              const pairId = `${mat.uuid}:${slot}`;
+              if (!seenPairs.has(pairId)) {
+                seenPairs.add(pairId);
+                bindings.push({ material: mat, slot });
+              }
+            }
+          });
+        });
+      });
+      return bindings;
+    };
+
+    if (!this._textureOriginals.has(sourceKey)) {
+      const { width, height } = getTextureDimensions(targetTex);
+      const beforeVramBytes = estimateTextureVramBytes(targetTex);
+      this._textureOriginals.set(sourceKey, {
+        originalTexture: targetTex,
+        currentTexture: targetTex,
+        bindings: findBindings(targetTex),
+        beforeWidth: width,
+        beforeHeight: height,
+        beforeVramBytes,
+        badge: null,
+        lastAction: null
+      });
+    } else {
+      // Refresh bindings in case new meshes/cloned materials now reference this texture
+      const rec = this._textureOriginals.get(sourceKey);
+      const liveBindings = findBindings(rec.currentTexture || targetTex);
+      if (liveBindings.length > 0) {
+        const existingIds = new Set(rec.bindings.map((b) => `${b.material.uuid}:${b.slot}`));
+        liveBindings.forEach((b) => {
+          const id = `${b.material.uuid}:${b.slot}`;
+          if (!existingIds.has(id)) rec.bindings.push(b);
+        });
+      }
+    }
+
+    const rec = this._textureOriginals.get(sourceKey);
+    const texName = targetTex.name || rec.bindings[0]?.slot || 'Texture';
+    if (!rec.bindings || rec.bindings.length === 0) {
+      return {
+        assetKey: sourceKey,
+        action,
+        unchanged: true,
+        message: `Could not locate active material binding for "${texName}".`,
+        cmd: null
+      };
+    }
+
+    const applyTextureToBindings = (texValue) => {
+      rec.bindings.forEach(({ material, slot }) => {
+        material[slot] = texValue;
+        material.needsUpdate = true;
+      });
+      rec.currentTexture = texValue;
+    };
+
+    if (action === 'revert') {
+      const prevTex = rec.currentTexture;
+      const prevBadge = rec.badge;
+      const prevAction = rec.lastAction;
+
+      const doRevert = () => {
+        applyTextureToBindings(rec.originalTexture);
+        rec.badge = null;
+        rec.lastAction = null;
+      };
+      const doRestore = () => {
+        applyTextureToBindings(prevTex);
+        rec.badge = prevBadge;
+        rec.lastAction = prevAction;
+      };
+
+      doRevert();
+      return {
+        assetKey: sourceKey,
+        action: 'revert',
+        message: `Reverted "${texName}" to original (${rec.beforeWidth}×${rec.beforeHeight})`,
+        cmd: { undo: doRestore, redo: doRevert, dispose: () => {} }
+      };
+    }
+
+    if (action === 'remove') {
+      const prevTex = rec.currentTexture;
+      const prevBadge = rec.badge;
+      const prevAction = rec.lastAction;
+
+      const doRemove = () => {
+        applyTextureToBindings(null);
+        rec.badge = 'Stripped';
+        rec.lastAction = 'remove';
+      };
+      const doUndo = () => {
+        applyTextureToBindings(prevTex);
+        rec.badge = prevBadge;
+        rec.lastAction = prevAction;
+      };
+
+      doRemove();
+      return {
+        assetKey: sourceKey,
+        action: 'remove',
+        message: `Stripped "${texName}" from ${rec.bindings.length} material slot${rec.bindings.length === 1 ? '' : 's'} (freed ${formatMB(rec.beforeVramBytes)})`,
+        cmd: { undo: doUndo, redo: doRemove, dispose: () => {} }
+      };
+    }
+
+    if (action === 'optimize') {
+      const maxTextureSize = Number(options.maxTextureSize ?? 512) || 512;
+      const format = options.format || 'webp';
+      const quality = Number(options.quality ?? 0.85) || 0.85;
+      const slot = options.slot || rec.bindings[0]?.slot || 'map';
+
+      // Always resample from pristine originalTexture so repeated adjustments stay clean
+      const res = await optimizeSingleTexture(rec.originalTexture, {
+        maxTextureSize,
+        format,
+        quality,
+        snapToPOT: true,
+        slot
+      }, THREE_LIB);
+
+      if (!res || res.unchanged || !res.texture) {
+        return {
+          assetKey: sourceKey,
+          action: 'optimize',
+          unchanged: true,
+          message: `"${texName}" is already optimized at ${rec.beforeWidth}×${rec.beforeHeight}.`,
+          cmd: null
+        };
+      }
+
+      const prevTex = rec.currentTexture;
+      const prevBadge = rec.badge;
+      const prevAction = rec.lastAction;
+      const nextBadge = `${res.afterWidth}×${res.afterHeight}`;
+
+      const doApply = () => {
+        applyTextureToBindings(res.texture);
+        rec.badge = nextBadge;
+        rec.lastAction = 'optimize';
+      };
+      const doUndo = () => {
+        applyTextureToBindings(prevTex);
+        rec.badge = prevBadge;
+        rec.lastAction = prevAction;
+      };
+
+      doApply();
+      const savedPct = formatSavedPct(rec.beforeVramBytes, res.afterVramBytes);
+      return {
+        assetKey: sourceKey,
+        action: 'optimize',
+        beforeVramBytes: rec.beforeVramBytes,
+        afterVramBytes: res.afterVramBytes,
+        message: `${texName}: ${rec.beforeWidth}×${rec.beforeHeight} → ${res.afterWidth}×${res.afterHeight} (${formatMB(rec.beforeVramBytes)} → ${formatMB(res.afterVramBytes)}, ${savedPct})`,
+        cmd: {
+          undo: doUndo,
+          redo: doApply,
+          dispose: () => safeDisposeTexture(res.texture)
+        }
+      };
+    }
+
+    return null;
   }
 
   get hasPreview() {

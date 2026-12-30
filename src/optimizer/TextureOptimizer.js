@@ -308,6 +308,7 @@ export async function optimizeTexturesForMeshes(meshes, options = {}, THREE_LIB 
     newTex.userData = {
       ...(srcTex.userData || {}),
       __optimizerCreated: true,
+      __sourceTextureKey: srcTex.userData?.__sourceTextureKey || srcTex.uuid,
       __optimizedFormat: encoded.mime,
       __originalDimensions: [width, height],
       __optimizedDimensions: [targetW, targetH]
@@ -331,5 +332,120 @@ export async function optimizeTexturesForMeshes(meshes, options = {}, THREE_LIB 
       originalVramBytes,
       optimizedVramBytes
     }
+  };
+}
+
+/**
+ * Optimizes a single THREE.Texture (resize + POT snap + alpha check + WebP/JPEG transcode).
+ * Preserves a stable `__sourceTextureKey` in userData so repeated per-asset optimizations
+ * can always trace back to the pristine original texture.
+ */
+export async function optimizeSingleTexture(srcTex, options = {}, THREE_LIB = THREE) {
+  if (!srcTex || !srcTex.isTexture || srcTex.isVideoTexture || srcTex.isCompressedTexture) {
+    return null;
+  }
+
+  const {
+    maxTextureSize = 1024,
+    format = 'webp', // 'webp' | 'jpeg' | 'keep'
+    quality = 0.85,
+    snapToPOT = true,
+    slot = 'map'
+  } = options;
+
+  const { width, height } = getTextureDimensions(srcTex);
+  const origVram = estimateTextureVramBytes(srcTex);
+  if (width <= 0 || height <= 0 || !srcTex.image) {
+    return null;
+  }
+
+  let targetW = width;
+  let targetH = height;
+  const needsResize = width > maxTextureSize || height > maxTextureSize;
+  if (needsResize) {
+    const ratio = width / height;
+    if (width >= height) {
+      targetW = maxTextureSize;
+      targetH = Math.max(16, Math.round(maxTextureSize / ratio));
+    } else {
+      targetH = maxTextureSize;
+      targetW = Math.max(16, Math.round(maxTextureSize * ratio));
+    }
+  }
+  if (snapToPOT && (needsResize || (targetW & (targetW - 1)) !== 0 || (targetH & (targetH - 1)) !== 0)) {
+    targetW = nearestPowerOfTwoCapped(targetW, maxTextureSize);
+    targetH = nearestPowerOfTwoCapped(targetH, maxTextureSize);
+  }
+
+  const canvasObj = createCanvas2D(targetW, targetH);
+  if (!canvasObj) return null;
+
+  try {
+    canvasObj.ctx.imageSmoothingEnabled = true;
+    canvasObj.ctx.imageSmoothingQuality = 'high';
+    canvasObj.ctx.drawImage(srcTex.image, 0, 0, targetW, targetH);
+  } catch {
+    return null;
+  }
+
+  const usesAlpha = slot === 'alphaMap' ? true : detectUsesAlpha(canvasObj.ctx, targetW, targetH);
+  const shouldTranscode = format !== 'keep';
+  const didResize = targetW !== width || targetH !== height;
+
+  if (!didResize && !shouldTranscode) {
+    return {
+      texture: srcTex,
+      unchanged: true,
+      beforeWidth: width,
+      beforeHeight: height,
+      afterWidth: width,
+      afterHeight: height,
+      beforeVramBytes: origVram,
+      afterVramBytes: origVram,
+      mime: 'original'
+    };
+  }
+
+  const encoded = await transcodeCanvasToImage(canvasObj, {
+    format,
+    quality: Number(quality) || 0.85,
+    usesAlpha
+  });
+
+  const newTex = new THREE_LIB.Texture(encoded.image);
+  newTex.name = srcTex.name || `opt_${slot}`;
+  newTex.wrapS = srcTex.wrapS;
+  newTex.wrapT = srcTex.wrapT;
+  if (srcTex.repeat && newTex.repeat) newTex.repeat.copy(srcTex.repeat);
+  if (srcTex.offset && newTex.offset) newTex.offset.copy(srcTex.offset);
+  if (srcTex.center && newTex.center) newTex.center.copy(srcTex.center);
+  newTex.rotation = srcTex.rotation || 0;
+  newTex.flipY = srcTex.flipY;
+  if (srcTex.colorSpace !== undefined) newTex.colorSpace = srcTex.colorSpace;
+  newTex.anisotropy = srcTex.anisotropy || 1;
+  newTex.generateMipmaps = srcTex.generateMipmaps !== false;
+  newTex.minFilter = srcTex.minFilter;
+  newTex.magFilter = srcTex.magFilter;
+  newTex.userData = {
+    ...(srcTex.userData || {}),
+    __optimizerCreated: true,
+    __sourceTextureKey: srcTex.userData?.__sourceTextureKey || srcTex.uuid,
+    __optimizedFormat: encoded.mime,
+    __originalDimensions: [width, height],
+    __optimizedDimensions: [targetW, targetH]
+  };
+  newTex.needsUpdate = true;
+
+  const afterVram = Math.round(targetW * targetH * 4 * 1.33);
+  return {
+    texture: newTex,
+    unchanged: false,
+    beforeWidth: width,
+    beforeHeight: height,
+    afterWidth: targetW,
+    afterHeight: targetH,
+    beforeVramBytes: origVram,
+    afterVramBytes: afterVram,
+    mime: encoded.mime
   };
 }

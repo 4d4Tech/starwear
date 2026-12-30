@@ -10343,6 +10343,8 @@ const ARTest = () => {
   const [optimizerIsPreviewActive, setOptimizerIsPreviewActive] = useState(false);
   const [optimizerIsExportingGlb, setOptimizerIsExportingGlb] = useState(false);
   const [optimizerLastExportReport, setOptimizerLastExportReport] = useState(null);
+  const [optimizerBusyAssetKey, setOptimizerBusyAssetKey] = useState(null);
+  const [optimizedAssetMap, setOptimizedAssetMap] = useState({});
 
   const metricsCollectorRef = useRef(null);
   if (!metricsCollectorRef.current) {
@@ -10473,6 +10475,59 @@ const ARTest = () => {
       }, 60);
     }
   }, [selectSceneObject, focusCameraOnSelectedObject]);
+
+  const handleOptimizeSingleAsset = useCallback(async ({ kind, item, action, options = {} }) => {
+    const sceneEl = sceneRef.current;
+    const sceneObj = sceneEl?.object3D;
+    const session = optimizerSessionRef.current;
+    if (!sceneObj || !session || !item) return null;
+
+    const THREE_LIB = (typeof window !== 'undefined' && window.AFRAME?.THREE) || THREE;
+    const assetKey = kind === 'texture'
+      ? (item.sourceKey || item.uuid)
+      : (item.object?.parent?.isLOD && item.object.parent.userData?.__sourceMeshUuid
+        ? item.object.parent.userData.__sourceMeshUuid
+        : item.uuid);
+
+    setOptimizerBusyAssetKey(assetKey);
+    try {
+      let result = null;
+      if (kind === 'mesh') {
+        result = await session.optimizeSingleMesh(sceneObj, item.object, action, options, { THREE_LIB });
+      } else if (kind === 'texture') {
+        result = await session.optimizeSingleTextureAsset(sceneObj, item.texture, action, options, { THREE_LIB });
+      }
+
+      if (result?.cmd) {
+        undoStackRef.current.push({ __isOptimizerCommand: true, cmd: result.cmd });
+        if (undoStackRef.current.length > MAX_UNDO_STACK) {
+          undoStackRef.current.shift();
+        }
+        redoStackRef.current = [];
+        setCanUndo(true);
+        setCanRedo(false);
+      }
+
+      setOptimizedAssetMap(session.getOptimizedAssetSnapshot());
+      refreshLivePerformanceMetrics();
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('starwear-scene-objects-updated'));
+      }
+      if (result?.message) {
+        setSaveSuccessMsg(result.message);
+        setTimeout(() => setSaveSuccessMsg(''), 3500);
+      }
+      return result;
+    } catch (err) {
+      console.error('[ARTest] Per-asset optimization error:', err);
+      const msg = err?.message || 'Could not optimize selected asset';
+      setSaveSuccessMsg(`Optimization notice: ${msg}`);
+      setTimeout(() => setSaveSuccessMsg(''), 3500);
+      throw err;
+    } finally {
+      setOptimizerBusyAssetKey(null);
+    }
+  }, [refreshLivePerformanceMetrics]);
 
   const handleRunOptimizePreview = useCallback(async (config) => {
     const sceneEl = sceneRef.current;
@@ -11491,6 +11546,9 @@ const ARTest = () => {
       redoStackRef.current.push(topEntry);
       setCanUndo(undoStackRef.current.length > 0);
       setCanRedo(redoStackRef.current.length > 0);
+      if (optimizerSessionRef.current) {
+        setOptimizedAssetMap(optimizerSessionRef.current.getOptimizedAssetSnapshot());
+      }
       refreshLivePerformanceMetrics();
       setSaveSuccessMsg('Undo: Restored pre-optimization meshes & textures');
       setTimeout(() => setSaveSuccessMsg(''), 2500);
@@ -11522,6 +11580,9 @@ const ARTest = () => {
       undoStackRef.current.push(topEntry);
       setCanUndo(undoStackRef.current.length > 0);
       setCanRedo(redoStackRef.current.length > 0);
+      if (optimizerSessionRef.current) {
+        setOptimizedAssetMap(optimizerSessionRef.current.getOptimizedAssetSnapshot());
+      }
       refreshLivePerformanceMetrics();
       setSaveSuccessMsg('Redo: Re-applied asset optimization');
       setTimeout(() => setSaveSuccessMsg(''), 2500);
@@ -30729,6 +30790,10 @@ const ARTest = () => {
               onRevert={handleRevertOptimization}
               onApplyToScene={handleApplyOptimizationToScene}
               onExportOptimizedGlb={handleExportOptimizedGlb}
+              onSelectOffender={handleSelectHudOffender}
+              onOptimizeAsset={handleOptimizeSingleAsset}
+              busyAssetKey={optimizerBusyAssetKey}
+              optimizedAssetMap={optimizedAssetMap}
               isRunning={optimizerIsRunning}
               progress={optimizerProgress}
               previewSummary={optimizerPreviewSummary}
@@ -32199,6 +32264,10 @@ const ARTest = () => {
             onChangeBudgetPreset={setOptimizerBudgetPreset}
             isPreviewOptimized={optimizerIsPreviewActive}
             onSelectOffender={handleSelectHudOffender}
+            onOptimizeAsset={handleOptimizeSingleAsset}
+            busyAssetKey={optimizerBusyAssetKey}
+            optimizedAssetMap={optimizedAssetMap}
+            isOptimizerRunning={optimizerIsRunning}
             onOpenOptimizer={() => setActiveTab('optimize')}
             onClose={() => setShowPerformanceHud(false)}
           />

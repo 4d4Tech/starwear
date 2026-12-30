@@ -8,6 +8,7 @@ import {
   formatBytes,
   formatSavedPct
 } from '../optimizer';
+import HeaviestAssetsList from './HeaviestAssetsList';
 
 export default function AssetOptimizerPanel({
   budgetPresetId,
@@ -26,6 +27,10 @@ export default function AssetOptimizerPanel({
   onRevert,
   onApplyToScene,
   onExportOptimizedGlb,
+  onSelectOffender,
+  onOptimizeAsset,
+  busyAssetKey,
+  optimizedAssetMap,
   isRunning,
   progress,
   previewSummary,
@@ -242,6 +247,22 @@ export default function AssetOptimizerPanel({
           </div>
         </div>
       </div>
+
+      {/* Granular Per-Asset Top Heaviest Assets Inspector & Quick Actions */}
+      {liveMetrics && (
+        <div className="p-3 rounded-xl bg-neutral-900/75 border border-neutral-800">
+          <HeaviestAssetsList
+            metrics={liveMetrics}
+            maxItems={8}
+            compact={false}
+            disabled={isRunning}
+            busyAssetKey={busyAssetKey}
+            optimizedAssetMap={optimizedAssetMap}
+            onSelectAsset={onSelectOffender}
+            onOptimizeAsset={onOptimizeAsset}
+          />
+        </div>
+      )}
 
       {/* 1. Mesh Decimation Controls */}
       <div className="p-3 rounded-xl bg-neutral-900/75 border border-neutral-800 space-y-2.5">
